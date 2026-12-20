@@ -3,6 +3,7 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
     dialog_footer, dialog_header, dialog_title_block,
 };
+use crate::components::form::{SelectConfig, emoji_select_pairs};
 use crate::components::{
     app_tooltip, badge_pill_el, lucide_icon, maybe_scroll_box, modal_backdrop, proxy_target_colors,
 };
@@ -107,7 +108,7 @@ impl RulesPageView {
                         st_close.update(cx, |s, cx| s.close_active_modal(cx));
                     }),
                 ))
-                .child(self.render_split_add_section(&p, &route_options, &selected_route, cx))
+                .child(self.render_split_add_section(&p, &route_options, cx))
                 .when(!active_procs.is_empty(), |col| {
                     col.child(self.render_split_active_procs(
                         &p,
@@ -150,85 +151,71 @@ impl RulesPageView {
         &self,
         p: &QzyriumPalette,
         route_options: &[String],
-        selected_route: &str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selected_route = selected_route.to_string();
-        let many = route_options.len() > 8;
-        let inner = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .gap(px(5.0))
-            .children(route_options.iter().enumerate().map(|(i, r)| {
-                let active = i == (self.split_route_idx % route_options.len().max(1));
-                div()
-                    .id(("split-route", i))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(if active {
-                        p.primary.opacity(0.16)
-                    } else {
-                        p.background
-                    })
-                    .border_1()
-                    .border_color(if active { p.primary } else { p.border })
-                    .text_size(px(11.0))
-                    .text_color(if active { p.primary } else { p.foreground })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.split_route_idx = i;
-                        cx.notify();
-                    }))
-                    .child(crate::components::flag_text(r))
-            }));
+        let cur_idx = self.split_route_idx % route_options.len().max(1);
+        let route_items: Vec<(usize, String)> = route_options
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, r.clone()))
+            .collect();
+        let emoji_paths = self.state.read(cx).emoji_paths.clone();
+        let view_sel = cx.entity().clone();
+        let add_hover_bg = p.primary.opacity(0.88);
 
-        // Add custom app row + route selector
+        // Add custom app row with inline route selector
         div()
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_center()
             .gap(px(8.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(180.0))
+                    .child(Input::new(&self.split_app_input)),
+            )
+            .child(emoji_select_pairs(
+                "split-route-select",
+                cur_idx,
+                route_items,
+                emoji_paths,
+                SelectConfig {
+                    width: Some(px(172.0)),
+                    height: px(32.0),
+                    menu_min_w: px(200.0),
+                    menu_max_h: px(260.0),
+                    ..Default::default()
+                },
+                move |idx, cx| {
+                    view_sel.update(cx, |this, cx| {
+                        this.split_route_idx = idx;
+                        cx.notify();
+                    });
+                },
+            ))
+            .child(
+                div()
+                    .id("split-add-btn")
+                    .flex_shrink_0()
+                    .h(px(32.0))
+                    .px(px(14.0))
+                    .rounded(px(8.0))
+                    .bg(p.primary)
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(Input::new(&self.split_app_input)),
-                    )
-                    .child({
-                        let add_hover_bg = p.primary.opacity(0.88);
-                        div()
-                            .id("split-add-btn")
-                            .flex_shrink_0()
-                            .px(px(14.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.primary)
-                            .text_xs()
-                            .font_medium()
-                            .whitespace_nowrap()
-                            .text_color(p.primary_foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(add_hover_bg))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let _ = &selected_route;
-                                this.add_split_entry_from_input(window, cx);
-                            }))
-                            .child(cx.t("rules", "add"))
-                    }),
+                    .justify_center()
+                    .text_xs()
+                    .font_medium()
+                    .whitespace_nowrap()
+                    .text_color(p.primary_foreground)
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(add_hover_bg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_split_entry_from_input(window, cx);
+                    }))
+                    .child(cx.t("rules", "add")),
             )
-            .child(maybe_scroll_box(
-                "split-route-list-wrap",
-                "split-route-list",
-                many,
-                px(104.0),
-                inner,
-            ))
     }
 
     fn render_split_active_procs(
