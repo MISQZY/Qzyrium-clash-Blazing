@@ -781,6 +781,7 @@ pub fn badge_pill_el(
         .rounded(px(4.0))
         .bg(bg)
         .text_size(px(10.0))
+        .whitespace_nowrap()
         .text_color(fg)
         .when(monospace, |el| {
             el.font_family(crate::theme::default_mono_font_family())

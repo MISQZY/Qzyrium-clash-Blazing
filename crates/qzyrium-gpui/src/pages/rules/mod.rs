@@ -347,8 +347,9 @@ impl Render for RulesPageView {
                                         .w_full()
                                         .overflow_hidden()
                                         .child(
-                                            list(self.rows.clone(), move |pos, _, _| {
+                                            list(self.rows.clone(), move |pos, _, cx| {
                                                 let emoji_paths = emoji_arc.clone();
+                                                let mono = crate::theme::mono_font(cx);
                                                 let idx = indices[pos];
                                                 let r = &rules[idx];
                                                 let payload_copy = r.payload.clone();
@@ -380,7 +381,7 @@ impl Render for RulesPageView {
                                                             .flex_shrink_0()
                                                             .px(px(16.0))
                                                             .text_xs()
-                                                            .font_family(crate::theme::default_mono_font_family())
+                                                            .font_family(mono.clone())
                                                             .text_color(
                                                                 p_c.muted_foreground.opacity(0.75),
                                                             )
@@ -401,6 +402,7 @@ impl Render for RulesPageView {
                                                                     BadgeTone::Muted,
                                                                     true,
                                                                 )
+                                                                .font_family(mono.clone())
                                                                 .px(px(8.0))
                                                                 .py(px(0.0)),
                                                             ),
@@ -418,9 +420,12 @@ impl Render for RulesPageView {
                                                             .text_xs()
                                                             .text_color(p_c.foreground)
                                                             .overflow_hidden()
-                                                            .cursor_pointer()
-                                                            .hover(move |st| {
-                                                                st.text_color(p_h2.primary)
+                                                            .when(!r.payload.is_empty(), |el| {
+                                                                el.cursor_pointer().hover(
+                                                                    move |st| {
+                                                                        st.text_color(p_h2.primary)
+                                                                    },
+                                                                )
                                                             })
                                                             .on_click(move |_, _, cx| {
                                                                 if !payload_copy.is_empty() {
@@ -440,7 +445,7 @@ impl Render for RulesPageView {
                                                                 div()
                                                                     .min_w(px(0.0))
                                                                     .truncate()
-                                                                    .font_family(crate::theme::default_mono_font_family())
+                                                                    .font_family(mono.clone())
                                                                     .child(if r.payload.is_empty() {
                                                                         "—".to_string()
                                                                     } else {
