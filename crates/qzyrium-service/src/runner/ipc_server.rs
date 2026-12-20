@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -48,21 +49,94 @@ fn read_status_nonblocking(
     }
 }
 
+const MUTATION_PENDING: u8 = 0;
+const MUTATION_COMPLETED: u8 = 1;
+const MUTATION_ABANDONED: u8 = 2;
+
+struct MutationCancel {
+    abandoned: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
+}
+
+impl MutationCancel {
+    fn new() -> (Self, Arc<AtomicBool>, Arc<AtomicU8>) {
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(AtomicU8::new(MUTATION_PENDING));
+        (
+            Self {
+                abandoned: abandoned.clone(),
+                state: state.clone(),
+            },
+            abandoned,
+            state,
+        )
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// Atomically commit mutation completion before returning the response.
+    /// Returns `false` if the IPC caller already timed out and claimed abandonment.
+    fn try_complete(&self) -> bool {
+        self.state
+            .compare_exchange(
+                MUTATION_PENDING,
+                MUTATION_COMPLETED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+}
+
 /// Run a core state mutation in a detached non-cancellable task so an IPC timeout never
 /// drops a live `Child` mid-start/stop without `graceful_teardown_tun()`.
-async fn run_detached_mutation<F>(timeout: Duration, label: &'static str, fut: F) -> ServiceResponse
+///
+/// On timeout, marks `abandoned = true` and transitions state to `MUTATION_ABANDONED` so
+/// the detached worker can abort early or stop any newly spawned core instead of leaving
+/// an orphaned Mihomo running with a `runtime_secret` the client never received.
+async fn run_detached_mutation<F, Fut>(
+    timeout: Duration,
+    label: &'static str,
+    make_fut: F,
+) -> ServiceResponse
 where
-    F: Future<Output = ServiceResponse> + Send + 'static,
+    F: FnOnce(MutationCancel) -> Fut,
+    Fut: Future<Output = ServiceResponse> + Send + 'static,
 {
-    let op = tokio::spawn(fut);
-    match tokio::time::timeout(timeout, op).await {
+    let (cancel, abandoned, state) = MutationCancel::new();
+    let mut op = tokio::spawn(make_fut(cancel));
+    match tokio::time::timeout(timeout, &mut op).await {
         Ok(Ok(resp)) => resp,
         Ok(Err(join_err)) => ServiceResponse::Error {
             message: format!("Core {label} task failed: {join_err}"),
         },
-        Err(_) => ServiceResponse::Error {
-            message: format!("Timed out waiting for core {label}"),
-        },
+        Err(_) => {
+            abandoned.store(true, Ordering::Release);
+            if state
+                .compare_exchange(
+                    MUTATION_PENDING,
+                    MUTATION_ABANDONED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                ServiceResponse::Error {
+                    message: format!("Timed out waiting for core {label}"),
+                }
+            } else {
+                // Worker already committed MUTATION_COMPLETED right as the timeout fired;
+                // deliver its response rather than returning a spurious timeout error.
+                match op.await {
+                    Ok(resp) => resp,
+                    Err(join_err) => ServiceResponse::Error {
+                        message: format!("Core {label} task failed: {join_err}"),
+                    },
+                }
+            }
+        }
     }
 }
 
@@ -103,13 +177,30 @@ async fn handle_pipe_client(
             custom_rules,
         } => {
             let mgr = manager.clone();
-            run_detached_mutation(IPC_MUTATION_WAIT_TIMEOUT, "startup", async move {
+            run_detached_mutation(IPC_MUTATION_WAIT_TIMEOUT, "startup", move |cancel| async move {
                 let mut guard = mgr.lock().await;
+                if cancel.is_abandoned() {
+                    return ServiceResponse::Error {
+                        message: "Core startup cancelled after IPC timeout".to_string(),
+                    };
+                }
                 match guard
-                    .start_or_restart(&profile_yaml, settings, &custom_rules)
+                    .start_or_restart(&profile_yaml, settings, &custom_rules, &cancel.abandoned)
                     .await
                 {
-                    Ok(info) => ServiceResponse::CoreStarted(info),
+                    Ok(info) => {
+                        if !cancel.try_complete() {
+                            warn!(
+                                "Core startup finished after IPC timeout; stopping orphaned core (pid {})",
+                                info.pid
+                            );
+                            guard.stop_core().await;
+                            return ServiceResponse::Error {
+                                message: "Timed out waiting for core startup".to_string(),
+                            };
+                        }
+                        ServiceResponse::CoreStarted(info)
+                    }
                     Err(e) => ServiceResponse::Error {
                         message: format!("{:#}", e),
                     },
@@ -123,13 +214,40 @@ async fn handle_pipe_client(
             custom_rules,
         } => {
             let mgr = manager.clone();
-            run_detached_mutation(IPC_MUTATION_WAIT_TIMEOUT, "reload", async move {
+            run_detached_mutation(IPC_MUTATION_WAIT_TIMEOUT, "reload", move |cancel| async move {
                 let mut guard = mgr.lock().await;
+                if cancel.is_abandoned() {
+                    return ServiceResponse::Error {
+                        message: "Core reload cancelled after IPC timeout".to_string(),
+                    };
+                }
+                let prev_identity = guard.running_identity();
                 match guard
-                    .reload_core(&profile_yaml, settings, &custom_rules)
+                    .reload_core(&profile_yaml, settings, &custom_rules, &cancel.abandoned)
                     .await
                 {
-                    Ok(info) => ServiceResponse::CoreReloaded(info),
+                    Ok(info) => {
+                        if !cancel.try_complete() {
+                            let same_running_core =
+                                prev_identity.as_ref() == Some(&(info.pid, info.secret.clone()));
+                            if !same_running_core {
+                                warn!(
+                                    "Core reload spawned new process (pid {}) after IPC timeout; stopping orphaned core",
+                                    info.pid
+                                );
+                                guard.stop_core().await;
+                            } else {
+                                warn!(
+                                    "In-place hot reload finished after IPC timeout; leaving existing core (pid {}) intact",
+                                    info.pid
+                                );
+                            }
+                            return ServiceResponse::Error {
+                                message: "Timed out waiting for core reload".to_string(),
+                            };
+                        }
+                        ServiceResponse::CoreReloaded(info)
+                    }
                     Err(e) => ServiceResponse::Error {
                         message: format!("{:#}", e),
                     },
@@ -139,9 +257,10 @@ async fn handle_pipe_client(
         }
         ServiceRequest::StopCore => {
             let mgr = manager.clone();
-            run_detached_mutation(Duration::from_secs(12), "stop", async move {
+            run_detached_mutation(Duration::from_secs(12), "stop", move |cancel| async move {
                 let mut guard = mgr.lock().await;
                 guard.stop_core().await;
+                let _ = cancel.try_complete();
                 ServiceResponse::Stopped
             })
             .await
@@ -265,4 +384,66 @@ pub async fn run_ipc_server(
     shutdown_rx: watch::Receiver<bool>,
 ) -> Result<()> {
     run_ipc_server_with_ready(root, pipe_name, shutdown_rx, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn run_detached_mutation_marks_abandoned_and_triggers_cleanup_on_timeout() {
+        let cleaned_up = Arc::new(AtomicBool::new(false));
+        let observed_abandoned = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(Notify::new());
+
+        let cleaned_bg = cleaned_up.clone();
+        let observed_bg = observed_abandoned.clone();
+        let done_bg = done.clone();
+
+        let resp = run_detached_mutation(Duration::from_millis(40), "startup", move |cancel| async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            observed_bg.store(cancel.is_abandoned(), Ordering::SeqCst);
+            if !cancel.try_complete() {
+                cleaned_bg.store(true, Ordering::SeqCst);
+            }
+            done_bg.notify_one();
+            ServiceResponse::Stopped
+        })
+        .await;
+
+        match resp {
+            ServiceResponse::Error { message } => {
+                assert!(
+                    message.contains("Timed out waiting for core startup"),
+                    "unexpected error message: {message}"
+                );
+            }
+            other => panic!("expected timeout Error, got {other:?}"),
+        }
+
+        tokio::time::timeout(Duration::from_secs(2), done.notified())
+            .await
+            .expect("detached worker must finish cleanup");
+        assert!(
+            observed_abandoned.load(Ordering::SeqCst),
+            "detached worker must observe abandoned=true after timeout"
+        );
+        assert!(
+            cleaned_up.load(Ordering::SeqCst),
+            "detached worker must run orphan cleanup when try_complete() fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_detached_mutation_returns_result_when_completed_in_time() {
+        let resp = run_detached_mutation(Duration::from_secs(1), "stop", move |cancel| async move {
+            assert!(!cancel.is_abandoned());
+            assert!(cancel.try_complete());
+            ServiceResponse::Stopped
+        })
+        .await;
+
+        assert!(matches!(resp, ServiceResponse::Stopped));
+    }
 }

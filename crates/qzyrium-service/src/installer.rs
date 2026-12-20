@@ -9,7 +9,9 @@ mod imp {
         service_root_dir, service_run_dir, spawn_elevated_process,
     };
     use anyhow::{bail, Context, Result};
-    use qzyrium_core::atomic::{is_transient_windows_lock, sha256_file, write_atomic};
+    use qzyrium_core::atomic::{
+        is_transient_windows_lock, is_valid_sha256_hex, sha256_file, verify_sha256, write_atomic,
+    };
     use qzyrium_core::geo::{sync_geo_file, GEO_FILES};
     use qzyrium_core::process::{hidden_std_command, system32_binary};
     use std::os::windows::io::AsRawHandle;
@@ -161,7 +163,12 @@ mod imp {
 
     const MAX_INSTALL_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 
-    pub(crate) fn install_binary_with_limit(src: &Path, dst: &Path, max_bytes: u64) -> Result<()> {
+    pub(crate) fn install_binary_with_limit(
+        src: &Path,
+        dst: &Path,
+        max_bytes: u64,
+        expected_sha256: Option<&str>,
+    ) -> Result<()> {
         use std::io::Read;
 
         reject_reparse_point(src)?;
@@ -192,12 +199,15 @@ mod imp {
                 max_bytes
             );
         }
+        if let Some(expected) = expected_sha256 {
+            verify_sha256(&data, expected, &src.display().to_string())?;
+        }
         write_atomic(dst, &data, false)
             .with_context(|| format!("Failed to install binary to {}", dst.display()))
     }
 
-    fn install_binary(src: &Path, dst: &Path) -> Result<()> {
-        install_binary_with_limit(src, dst, MAX_INSTALL_BINARY_BYTES)
+    fn install_binary(src: &Path, dst: &Path, expected_sha256: Option<&str>) -> Result<()> {
+        install_binary_with_limit(src, dst, MAX_INSTALL_BINARY_BYTES, expected_sha256)
     }
 
     pub(crate) fn resolve_owner_sid_for_update(root: &Path) -> Result<Option<String>> {
@@ -240,12 +250,18 @@ mod imp {
         source_mihomo: &Path,
         geo_dir: Option<&Path>,
         owner_sid: Option<&str>,
+        expected_sha256: Option<&str>,
     ) -> Result<()> {
         if !is_elevated() {
             bail!("Administrator privileges are required to install Qzyrium TUN Service");
         }
         if !source_mihomo.is_file() {
             bail!("Source mihomo.exe not found at {}", source_mihomo.display());
+        }
+        if let Some(exp) = expected_sha256 {
+            if !is_valid_sha256_hex(exp.trim()) {
+                bail!("Invalid expected SHA-256 checksum for source mihomo.exe");
+            }
         }
         let validated_sid = owner_sid
             .filter(|s| is_valid_sid_string(s))
@@ -272,9 +288,9 @@ mod imp {
             .zip(std::fs::canonicalize(&dst_service).ok())
             .is_some_and(|(a, b)| a == b);
         if !same_exe {
-            install_binary(&self_exe, &dst_service)?;
+            install_binary(&self_exe, &dst_service, None)?;
         }
-        install_binary(source_mihomo, &dst_mihomo)?;
+        install_binary(source_mihomo, &dst_mihomo, expected_sha256)?;
         sync_geo_files(geo_dir, &run_dir);
 
         // 4. Write pinned SHA-256 manifest
@@ -353,12 +369,17 @@ mod imp {
     }
 
     /// Update only the pinned `mihomo.exe` inside the admin-only service root and restart the service.
-    pub fn update_mihomo(source_mihomo: &Path) -> Result<()> {
+    pub fn update_mihomo(source_mihomo: &Path, expected_sha256: Option<&str>) -> Result<()> {
         if !is_elevated() {
             bail!("Administrator privileges are required to update service mihomo.exe");
         }
         if !source_mihomo.is_file() {
             bail!("Source mihomo.exe not found at {}", source_mihomo.display());
+        }
+        if let Some(exp) = expected_sha256 {
+            if !is_valid_sha256_hex(exp.trim()) {
+                bail!("Invalid expected SHA-256 checksum for source mihomo.exe");
+            }
         }
         let root = service_root_dir();
         let owner_sid = resolve_owner_sid_for_update(&root)?;
@@ -367,7 +388,7 @@ mod imp {
         stop_existing_service(&scm)?;
         lock_service_dirs()?;
         let dst_mihomo = service_mihomo_path();
-        install_binary(source_mihomo, &dst_mihomo)?;
+        install_binary(source_mihomo, &dst_mihomo, expected_sha256)?;
         write_service_manifest(&dst_mihomo, owner_sid)?;
 
         let svc = scm
@@ -465,10 +486,12 @@ mod imp {
         geo_dir: Option<&Path>,
     ) -> Result<()> {
         let sid = current_user_sid_string()?;
+        let expected_sha256 = sha256_file(mihomo_exe)?;
         let mut args = format!(
-            "--install --source-mihomo {} --owner-sid {}",
+            "--install --source-mihomo {} --owner-sid {} --expected-sha256 {}",
             quote_arg(&mihomo_exe.to_string_lossy()),
-            quote_arg(&sid)
+            quote_arg(&sid),
+            quote_arg(&expected_sha256)
         );
         if let Some(gdir) = geo_dir {
             args.push_str(&format!(" --geo-dir {}", quote_arg(&gdir.to_string_lossy())));
@@ -477,9 +500,11 @@ mod imp {
     }
 
     pub fn request_update_mihomo_via_uac(service_exe: &Path, mihomo_exe: &Path) -> Result<()> {
+        let expected_sha256 = sha256_file(mihomo_exe)?;
         let args = format!(
-            "--update-mihomo {}",
-            quote_arg(&mihomo_exe.to_string_lossy())
+            "--update-mihomo {} --expected-sha256 {}",
+            quote_arg(&mihomo_exe.to_string_lossy()),
+            quote_arg(&expected_sha256)
         );
         run_elevated_helper(service_exe, &args)
     }
@@ -507,10 +532,15 @@ mod stub {
     pub fn is_service_starting_or_running() -> bool {
         false
     }
-    pub fn install_service(_: &Path, _: Option<&Path>, _: Option<&str>) -> Result<()> {
+    pub fn install_service(
+        _: &Path,
+        _: Option<&Path>,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<()> {
         bail!("Windows TUN Service is not supported on this OS")
     }
-    pub fn update_mihomo(_: &Path) -> Result<()> {
+    pub fn update_mihomo(_: &Path, _: Option<&str>) -> Result<()> {
         bail!("Windows TUN Service is not supported on this OS")
     }
     pub fn uninstall_service() -> Result<()> {
@@ -592,11 +622,50 @@ mod tests {
         let src = dir.join("src.exe");
         let dst = dir.join("dst.exe");
         std::fs::write(&src, b"0123456789abcdef0").unwrap();
-        assert!(install_binary_with_limit(&src, &dst, 16).is_err());
+        assert!(install_binary_with_limit(&src, &dst, 16, None).is_err());
         assert!(!dst.exists());
 
-        install_binary_with_limit(&src, &dst, 32).unwrap();
+        install_binary_with_limit(&src, &dst, 32, None).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"0123456789abcdef0");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_binary_verifies_expected_sha256_before_writing() {
+        let dir = std::env::temp_dir().join(format!(
+            "qzyrium-installer-sha-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src = dir.join("src.exe");
+        let dst = dir.join("dst.exe");
+        let payload = b"fake-mihomo-binary-payload";
+        std::fs::write(&src, payload).unwrap();
+        let actual_sha = qzyrium_core::atomic::sha256_hex(payload);
+        let wrong_sha = "0".repeat(64);
+
+        // Mismatched digest must fail closed without creating dst
+        let err = install_binary_with_limit(&src, &dst, 1024, Some(&wrong_sha)).unwrap_err();
+        assert!(
+            err.to_string().contains("SHA-256 mismatch"),
+            "unexpected error: {err:#}"
+        );
+        assert!(!dst.exists());
+
+        // Invalid hex must fail closed without creating dst
+        assert!(install_binary_with_limit(&src, &dst, 1024, Some("not-valid-hex")).is_err());
+        assert!(!dst.exists());
+
+        // Matching digest (case-insensitive) succeeds and writes exact bytes
+        install_binary_with_limit(&src, &dst, 1024, Some(&actual_sha.to_ascii_uppercase())).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), payload);
+
+        // Matching lowercase digest also succeeds
+        install_binary_with_limit(&src, &dst, 1024, Some(&actual_sha)).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), payload);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

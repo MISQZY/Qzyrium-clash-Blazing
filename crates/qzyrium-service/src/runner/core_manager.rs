@@ -8,6 +8,7 @@ use qzyrium_core::settings::{generate_controller_secret, validate_settings_value
 use qzyrium_core::MihomoApiClient;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -117,6 +118,10 @@ impl CoreManager {
         st
     }
 
+    pub(super) fn running_identity(&self) -> Option<(u32, String)> {
+        self.running.as_ref().map(|c| (c.pid, c.secret.clone()))
+    }
+
     pub(super) async fn stop_core(&mut self) {
         let Some(mut core) = self.running.take() else {
             self.publish_snapshot();
@@ -198,7 +203,15 @@ impl CoreManager {
         runtime_secret: String,
         low_mem: bool,
         already_promoted: bool,
+        abandoned: &AtomicBool,
     ) -> Result<CoreHandleInfo> {
+        if abandoned.load(Ordering::Acquire) {
+            if !already_promoted {
+                prepared.stager.cleanup_staged();
+            }
+            bail!("Core startup cancelled after IPC client timeout");
+        }
+
         let rollback_if_needed = |stager: &ConfigStager, had_backup: bool| {
             if had_backup {
                 if let Err(rb_err) = stager.rollback() {
@@ -259,13 +272,20 @@ impl CoreManager {
             Some(runtime_secret.clone()),
         );
         let mut exit_status = None;
+        let mut abandoned_during_wait = false;
         let ready = api
-            .wait_ready(Duration::from_secs(10), || match child.try_wait() {
-                Ok(Some(status)) => {
-                    exit_status = Some(status);
-                    false
+            .wait_ready(Duration::from_secs(10), || {
+                if abandoned.load(Ordering::Acquire) {
+                    abandoned_during_wait = true;
+                    return false;
                 }
-                _ => true,
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        exit_status = Some(status);
+                        false
+                    }
+                    _ => true,
+                }
             })
             .await;
         let ver = match ready {
@@ -284,14 +304,24 @@ impl CoreManager {
                     rollback_if_needed(&prepared.stager, had_backup);
                     bail!("Mihomo exited during startup ({}): {}", exit, tail);
                 }
-                // Gracefully tear down TUN before killing on timeout
+                // Gracefully tear down TUN before killing on timeout or client abandonment
                 api.graceful_teardown_tun().await;
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
                 rollback_if_needed(&prepared.stager, had_backup);
+                if abandoned_during_wait {
+                    bail!("Core startup cancelled after IPC client timeout");
+                }
                 return Err(err);
             }
         };
+        if abandoned.load(Ordering::Acquire) {
+            api.graceful_teardown_tun().await;
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+            rollback_if_needed(&prepared.stager, had_backup);
+            bail!("Core startup cancelled after IPC client timeout");
+        }
         // Delete backup only AFTER wait_ready confirms the new config started cleanly.
         prepared.stager.cleanup_backup();
         self.mihomo_version = Some(ver);
@@ -317,7 +347,11 @@ impl CoreManager {
         profile_yaml: &str,
         settings: serde_json::Value,
         custom_rules: &[CustomRuleItem],
+        abandoned: &AtomicBool,
     ) -> Result<CoreHandleInfo> {
+        if abandoned.load(Ordering::Acquire) {
+            bail!("Core startup cancelled after IPC client timeout");
+        }
         let low_mem = settings["general"]["lowMemoryMode"]
             .as_bool()
             .unwrap_or(false);
@@ -333,7 +367,12 @@ impl CoreManager {
             .await?
             .expect("prepare_and_validate_config with no required port always returns Some");
 
-        self.start_with_prepared(prepared, runtime_secret, low_mem, false)
+        if abandoned.load(Ordering::Acquire) {
+            prepared.stager.cleanup_staged();
+            bail!("Core startup cancelled after IPC client timeout");
+        }
+
+        self.start_with_prepared(prepared, runtime_secret, low_mem, false, abandoned)
             .await
     }
 
@@ -389,20 +428,24 @@ impl CoreManager {
         profile_yaml: &str,
         settings: serde_json::Value,
         custom_rules: &[CustomRuleItem],
+        abandoned: &AtomicBool,
     ) -> Result<CoreHandleInfo> {
+        if abandoned.load(Ordering::Acquire) {
+            bail!("Core reload cancelled after IPC client timeout");
+        }
         self.check_alive();
         let low_mem = settings["general"]["lowMemoryMode"]
             .as_bool()
             .unwrap_or(false);
         let Some(ref core) = self.running else {
             return self
-                .start_or_restart(profile_yaml, settings, custom_rules)
+                .start_or_restart(profile_yaml, settings, custom_rules, abandoned)
                 .await;
         };
         // Process env vars (GOGC/GOMEMLIMIT) only take effect on spawn
         if core.low_mem != low_mem {
             return self
-                .start_or_restart(profile_yaml, settings, custom_rules)
+                .start_or_restart(profile_yaml, settings, custom_rules, abandoned)
                 .await;
         }
         // Preserve the active runtime secret & verify whether controller port changed
@@ -420,9 +463,14 @@ impl CoreManager {
             .await?
         else {
             return self
-                .start_or_restart(profile_yaml, settings, custom_rules)
+                .start_or_restart(profile_yaml, settings, custom_rules, abandoned)
                 .await;
         };
+
+        if abandoned.load(Ordering::Acquire) {
+            prepared.stager.cleanup_staged();
+            bail!("Core reload cancelled after IPC client timeout");
+        }
 
         if let Some(info) = self
             .apply_promoted_reload(
@@ -436,7 +484,7 @@ impl CoreManager {
             return Ok(info);
         }
         // Core exited during reload; reuse the already-validated & promoted config without running mihomo -t twice
-        self.start_with_prepared(prepared, runtime_secret, low_mem, true)
+        self.start_with_prepared(prepared, runtime_secret, low_mem, true, abandoned)
             .await
     }
 }
@@ -612,8 +660,14 @@ mod tests {
                 "tun": { "enable": false }
             }
         });
+        let abandoned = AtomicBool::new(false);
         let err = mgr
-            .reload_core("proxies: []\nrules:\n  - MATCH,DIRECT\n", settings, &[])
+            .reload_core(
+                "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+                settings,
+                &[],
+                &abandoned,
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("500"));
@@ -689,8 +743,9 @@ mod tests {
             },
         };
 
+        let abandoned = AtomicBool::new(false);
         let err = mgr
-            .start_with_prepared(prepared, "secret".into(), false, false)
+            .start_with_prepared(prepared, "secret".into(), false, false, &abandoned)
             .await
             .unwrap_err();
         assert!(
@@ -707,6 +762,67 @@ mod tests {
             "config.yaml.prev must be cleaned up after rollback"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn start_with_prepared_aborts_without_touching_running_core_when_abandoned() {
+        let root = std::env::temp_dir().join(format!(
+            "qzyrium-core-mgr-abandoned-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let run_dir = root.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let active_cfg = run_dir.join("config.yaml");
+        std::fs::write(&active_cfg, b"mode: rule\n# running-active\n").unwrap();
+
+        let mut mgr = make_manager_with_running_dummy(root.clone(), "0".repeat(64), 19095, 17895);
+        let prev_identity = mgr.running_identity().expect("running core identity");
+
+        let stager = ConfigStager::new(&run_dir, &active_cfg);
+        stager.stage(b"mode: global\n# abandoned-candidate\n").unwrap();
+
+        let prepared = PreparedConfig {
+            mihomo_bin: root.join("unused.exe"),
+            stager,
+            effective: EffectiveCoreSummary {
+                mixed_port: 17896,
+                mixed_port_source: "override".into(),
+                controller_port: 19096,
+                log_level: "info".into(),
+                log_level_source: "override".into(),
+                mode: "global".into(),
+                tun_enabled: false,
+                allow_lan: false,
+            },
+        };
+
+        let abandoned = AtomicBool::new(true);
+        let err = mgr
+            .start_with_prepared(prepared, "new-secret".into(), false, false, &abandoned)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("cancelled"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            mgr.running_identity(),
+            Some(prev_identity),
+            "previous running core must remain untouched when start is already abandoned"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&active_cfg).unwrap(),
+            "mode: rule\n# running-active\n",
+            "active config must remain untouched"
+        );
+        assert!(
+            !run_dir.join("config.candidate.yaml").exists(),
+            "staged candidate must be cleaned up"
+        );
+
+        mgr.stop_core().await;
         let _ = std::fs::remove_dir_all(&root);
     }
 }

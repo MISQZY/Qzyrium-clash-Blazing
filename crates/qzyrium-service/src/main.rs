@@ -10,6 +10,20 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
+fn optional_expected_sha256(args: &[String]) -> Result<Option<String>> {
+    let Some(pos) = args.iter().position(|a| a == "--expected-sha256") else {
+        return Ok(None);
+    };
+    let Some(val) = args.get(pos + 1) else {
+        bail!("Missing --expected-sha256 <sha256>");
+    };
+    let trimmed = val.trim();
+    if !qzyrium_core::atomic::is_valid_sha256_hex(trimmed) {
+        bail!("Invalid --expected-sha256 value: expected 64-character hex SHA-256");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 fn run() -> Result<()> {
     security::harden_dll_search_order();
     let _ = tracing_subscriber::fmt()
@@ -29,17 +43,20 @@ fn run() -> Result<()> {
         };
         let geo_dir = arg_value(&args, "--geo-dir").map(PathBuf::from);
         let owner_sid = arg_value(&args, "--owner-sid");
+        let expected_sha256 = optional_expected_sha256(&args)?;
         return installer::install_service(
             &PathBuf::from(mihomo),
             geo_dir.as_deref(),
             owner_sid.as_deref(),
+            expected_sha256.as_deref(),
         );
     }
     if args.iter().any(|a| a == "--update-mihomo") {
         let Some(mihomo) = arg_value(&args, "--update-mihomo") else {
             bail!("Missing --update-mihomo <path>");
         };
-        return installer::update_mihomo(&PathBuf::from(mihomo));
+        let expected_sha256 = optional_expected_sha256(&args)?;
+        return installer::update_mihomo(&PathBuf::from(mihomo), expected_sha256.as_deref());
     }
     if args.iter().any(|a| a == "--uninstall") {
         return installer::uninstall_service();
@@ -51,7 +68,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    bail!("Usage: qzyrium-service [--run-service | --run-console | --install --source-mihomo <path> [--geo-dir <path>] [--owner-sid <sid>] | --update-mihomo <path> | --uninstall | --status]")
+    bail!("Usage: qzyrium-service [--run-service | --run-console | --install --source-mihomo <path> [--geo-dir <path>] [--owner-sid <sid>] [--expected-sha256 <sha256>] | --update-mihomo <path> [--expected-sha256 <sha256>] | --uninstall | --status]")
 }
 
 fn main() {
