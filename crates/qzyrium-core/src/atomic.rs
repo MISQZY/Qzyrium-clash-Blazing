@@ -266,10 +266,25 @@ pub fn copy_file_atomic_with_hash(
 
 /// Persist a sibling file without unlinking the destination on rename failure.
 pub fn write_atomic(path: &Path, content: &[u8], keep_backup: bool) -> Result<()> {
+    write_atomic_checked(path, content, keep_backup, |_| true)
+}
+
+/// Persist a sibling file without unlinking the destination on rename failure.
+/// When `keep_backup` is true and `path` exists, the existing bytes are copied to
+/// `.bak` only if `validate_backup` returns `true` so a corrupt primary file can
+/// never overwrite a valid last-known-good backup.
+pub fn write_atomic_checked(
+    path: &Path,
+    content: &[u8],
+    keep_backup: bool,
+    validate_backup: impl Fn(&[u8]) -> bool,
+) -> Result<()> {
     let file = stage(path, content)?;
     if keep_backup && path.try_exists()? {
         let old = fs::read(path)?;
-        persist_with_retry(stage(path, &old)?, &backup_path(path))?;
+        if validate_backup(&old) {
+            persist_with_retry(stage(path, &old)?, &backup_path(path))?;
+        }
     }
     persist_with_retry(file, path)
 }
@@ -433,5 +448,32 @@ mod tests {
         assert!(!is_safe_identifier("con"));
         assert!(!is_safe_identifier("LPT1"));
         assert!(is_safe_identifier("profile_1-ok"));
+    }
+
+    #[test]
+    fn write_atomic_checked_preserves_valid_backup_when_primary_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("state.json");
+        let bak = backup_path(&target);
+        fs::write(&bak, br#"{"good":1}"#).unwrap();
+        fs::write(&target, b"{corrupt").unwrap();
+
+        let is_json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).is_ok();
+
+        // Simulate read_checked recovering from .bak while primary stayed corrupt (e.g. failed repair)
+        let recovered = read_checked(&target, |s| serde_json::from_str::<serde_json::Value>(s).ok());
+        assert_eq!(recovered.unwrap()["good"], 1);
+        // Re-corrupt primary to simulate failed repair write
+        fs::write(&target, b"{corrupt").unwrap();
+
+        // Subsequent write must NOT copy corrupt primary over the valid .bak
+        write_atomic_checked(&target, br#"{"good":2}"#, true, is_json).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), br#"{"good":2}"#);
+        assert_eq!(fs::read(&bak).unwrap(), br#"{"good":1}"#);
+
+        // Next write after primary is valid again updates .bak normally
+        write_atomic_checked(&target, br#"{"good":3}"#, true, is_json).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), br#"{"good":3}"#);
+        assert_eq!(fs::read(&bak).unwrap(), br#"{"good":2}"#);
     }
 }

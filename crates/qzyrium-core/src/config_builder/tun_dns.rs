@@ -16,7 +16,8 @@ fn default_sniffer_config() -> Json {
 }
 
 fn is_unsafe_dns_listen(raw: &str, strip_port_53: bool) -> bool {
-    let mut t = raw.trim();
+    let lower = raw.trim().to_ascii_lowercase();
+    let mut t = lower.as_str();
     if t.is_empty() {
         return true;
     }
@@ -149,6 +150,7 @@ pub(super) fn apply_tun_and_fakeip(
             "exclude-uid-range",
             "exclude-package",
             "include-uid",
+            "include-uid-range",
             "include-package",
             "file-descriptor",
         ];
@@ -287,9 +289,11 @@ pub(super) fn apply_tun_and_fakeip(
             if !has_dns_override {
                 if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
                     strip_unsafe_dns_listen(dns_map, true);
-                    if !ipv6 {
-                        dns_map.insert("ipv6".to_string(), json!(false));
-                    }
+                }
+            }
+            if !ipv6 {
+                if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
+                    dns_map.insert("ipv6".to_string(), json!(false));
                 }
             }
             if doc.get("sniffer").is_none() {
@@ -428,6 +432,7 @@ tun:
   exclude-uid-range: ["1000:2000"]
   exclude-package: ["com.example"]
   include-uid: [1001]
+  include-uid-range: ["1000:2000"]
   include-package: ["com.other"]
   file-descriptor: 99
 dns:
@@ -455,6 +460,7 @@ rules:
             "exclude-uid-range",
             "exclude-package",
             "include-uid",
+            "include-uid-range",
             "include-package",
             "file-descriptor",
         ] {
@@ -468,5 +474,49 @@ rules:
             .filter_map(|v| v.as_str())
             .collect();
         assert_eq!(filters, vec!["*.lan"]);
+    }
+
+    #[test]
+    fn uppercase_dns_listen_schemes_stripped_and_mobile_power_save_enforces_ipv6_false() {
+        for wildcard in ["UDP://0.0.0.0:53", "Tcp://[::]:53", "UDP://:1053"] {
+            let settings = json!({
+                "kernel": {
+                    "mixedPort": 7895,
+                    "controllerPort": 9095,
+                    "tun": { "enable": false },
+                    "dns": {
+                        "enable": true,
+                        "listen": wildcard
+                    }
+                }
+            });
+            let rendered = ActiveConfigBuilder::from_settings(settings)
+                .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+                .unwrap();
+            let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+            assert!(
+                doc["dns"].get("listen").is_none(),
+                "listen {wildcard:?} must be stripped case-insensitively"
+            );
+        }
+
+        let mobile_settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "ipv6": false,
+                "mobilePowerSave": true,
+                "tun": { "enable": false },
+                "dns": {
+                    "enable": true,
+                    "ipv6": true
+                }
+            }
+        });
+        let rendered = ActiveConfigBuilder::from_settings(mobile_settings)
+            .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+            .unwrap();
+        let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(doc["dns"]["ipv6"], false);
     }
 }

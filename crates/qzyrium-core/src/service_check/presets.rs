@@ -132,7 +132,7 @@ pub fn validate_service_check_targets(targets: &[ServiceCheckTarget]) -> Result<
         if !is_safe_identifier(&t.id) || !ids.insert(t.id.clone()) {
             bail!("Invalid or duplicate service id: {}", t.id);
         }
-        if t.name.trim().is_empty() || t.name.len() > 80 {
+        if t.name.trim().is_empty() || t.name.chars().count() > 80 {
             bail!("Service name must contain 1-80 characters");
         }
         if t.url.len() > 2048 {

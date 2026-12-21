@@ -1,4 +1,4 @@
-use crate::atomic::{ensure_safe_identifier, read_checked, write_atomic, WriteBatch};
+use crate::atomic::{ensure_safe_identifier, read_checked, write_atomic, write_atomic_checked, WriteBatch};
 use crate::converter::{
     compute_hwid_header, convert_subscription, extract_yaml_comment_title, parse_clash_deep_link,
     parse_metadata, SubscriptionMetadata,
@@ -577,9 +577,17 @@ impl ProfileManager {
     async fn save_profiles_locked(&self, list: &[ProfileItem]) -> Result<()> {
         let serialized = serde_json::to_vec_pretty(list)?;
         let path = self.profiles_file.clone();
-        tokio::task::spawn_blocking(move || write_atomic(&path, &serialized, true))
-            .await
-            .context("Profiles save task panicked")?
+        tokio::task::spawn_blocking(move || {
+            write_atomic_checked(&path, &serialized, true, |bytes| {
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .map(|s| s.strip_prefix('\u{feff}').unwrap_or(s))
+                    .and_then(|s| serde_json::from_str::<Vec<ProfileItem>>(s).ok())
+                    .is_some_and(|profiles| validate_profile_ids(&profiles).is_ok())
+            })
+        })
+        .await
+        .context("Profiles save task panicked")?
     }
 }
 

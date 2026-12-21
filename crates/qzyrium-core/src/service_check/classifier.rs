@@ -54,12 +54,26 @@ fn is_challenge_body(body_lower: &str) -> bool {
 
 pub(super) async fn check_single_target(
     client: &Client,
-    follow_client: &Client,
+    follow_redirects: bool,
     target: &ServiceCheckTarget,
     region_hint: Option<String>,
 ) -> ServiceCheckResult {
     let start = Instant::now();
-    let resp = match client.get(&target.url).send().await {
+    let resp_result = if follow_redirects {
+        super::runner::send_following_redirects_safe(
+            client,
+            &target.url,
+            super::runner::MAX_CHECK_REDIRECTS,
+        )
+        .await
+    } else {
+        client
+            .get(&target.url)
+            .send()
+            .await
+            .map_err(anyhow::Error::from)
+    };
+    let resp = match resp_result {
         Ok(r) => r,
         Err(e) => {
             return ServiceCheckResult {
@@ -85,7 +99,13 @@ pub(super) async fn check_single_target(
         classify_service_check_response(target, code, &body, &final_url, region_hint);
     if classified.needs_netflix_originals_probe {
         // Probe Netflix Originals title 80197526 to distinguish Originals-only vs Blocked
-        match follow_client.get(NETFLIX_ORIGINALS_PROBE_URL).send().await {
+        match super::runner::send_following_redirects_safe(
+            client,
+            NETFLIX_ORIGINALS_PROBE_URL,
+            super::runner::MAX_CHECK_REDIRECTS,
+        )
+        .await
+        {
             Ok(orig_resp) if orig_resp.status().as_u16() == 200 => {
                 classified.status = "restricted".into();
                 classified.details = Some("Originals only".into());

@@ -1,4 +1,4 @@
-use crate::atomic::{read_checked, write_atomic};
+use crate::atomic::{read_checked, write_atomic_checked};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -177,7 +177,6 @@ const REPLACE_WHOLE_KEYS: &[&str] = &[
     "options",
     "serviceCheckTargets",
     "shortcuts",
-    "selectedGroupProxies",
     "customLocalizations",
 ];
 
@@ -341,7 +340,7 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
                 bail!("kernel.tun must be an object");
             }
             require_enum(tun, "stack", &["gvisor", "system", "mixed"])?;
-            require_u64_range(tun, "mtu", 576, 65535, "")?;
+            require_u64_range(tun, "mtu", 1280, 65535, "")?;
         }
     }
     if let Some(general) = val.get("general") {
@@ -480,6 +479,14 @@ fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
     }
 }
 
+fn is_valid_settings_bytes(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .map(|s| s.strip_prefix('\u{feff}').unwrap_or(s))
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|v| normalize_settings(&v).is_ok())
+}
+
 pub fn normalize_settings(val: &Value) -> Result<Value> {
     let mut base = default_app_config_json();
     deep_merge(&mut base, val);
@@ -522,7 +529,12 @@ impl SettingService {
         }
         if rotated_legacy_secret && config_path.exists() {
             if let Ok(serialized) = serde_json::to_string_pretty(&initial_value) {
-                let _ = write_atomic(&config_path, serialized.as_bytes(), true);
+                let _ = write_atomic_checked(
+                    &config_path,
+                    serialized.as_bytes(),
+                    true,
+                    is_valid_settings_bytes,
+                );
             }
         }
 
@@ -543,10 +555,12 @@ impl SettingService {
     async fn persist_value(&self, value: &Value) -> Result<()> {
         let serialized = serde_json::to_string_pretty(value)?;
         let path = self.config_path.clone();
-        tokio::task::spawn_blocking(move || write_atomic(&path, serialized.as_bytes(), true))
-            .await
-            .context("Settings save task panicked")?
-            .with_context(|| format!("Failed to save config to {:?}", self.config_path))
+        tokio::task::spawn_blocking(move || {
+            write_atomic_checked(&path, serialized.as_bytes(), true, is_valid_settings_bytes)
+        })
+        .await
+        .context("Settings save task panicked")?
+        .with_context(|| format!("Failed to save config to {:?}", self.config_path))
     }
 
     pub async fn update_value(&self, patch: Value) -> Result<Value> {
@@ -619,5 +633,41 @@ mod tests {
         raw["general"]["pinnedProxies"] = json!("not-an-array");
         let fallback = normalize_settings(&raw).expect("valid settings");
         assert_eq!(fallback["general"]["pinnedProxies"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn update_value_deep_merges_selected_group_proxies() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = SettingService::new(dir.path());
+        svc.update_value(json!({ "selectedGroupProxies": { "GroupA": "Node1" } }))
+            .await
+            .unwrap();
+        let updated = svc
+            .update_value(json!({ "selectedGroupProxies": { "GroupB": "Node2" } }))
+            .await
+            .unwrap();
+        assert_eq!(updated["selectedGroupProxies"]["GroupA"], "Node1");
+        assert_eq!(updated["selectedGroupProxies"]["GroupB"], "Node2");
+    }
+
+    #[test]
+    fn tun_mtu_minimum_matches_1280() {
+        assert!(validate_settings_value(&json!({ "kernel": { "tun": { "mtu": 1279 } } })).is_err());
+        assert!(validate_settings_value(&json!({ "kernel": { "tun": { "mtu": 1280 } } })).is_ok());
+    }
+
+    #[tokio::test]
+    async fn persist_value_does_not_overwrite_valid_backup_with_corrupt_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = SettingService::new(dir.path());
+        let valid_bak = serde_json::to_string_pretty(&default_app_config_json()).unwrap();
+        let bak_path = dir.path().join("settings.json.bak");
+        std::fs::write(&bak_path, &valid_bak).unwrap();
+        std::fs::write(svc.config_path(), b"{not-valid-json").unwrap();
+
+        svc.update_value(json!({ "general": { "language": "en" } }))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), valid_bak);
     }
 }

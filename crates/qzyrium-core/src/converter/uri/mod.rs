@@ -104,10 +104,6 @@ const URL_SCHEME_SPECS: &[UrlSchemeSpec] = &[
     },
 ];
 
-fn noop_url_parser(_ctx: &UrlContext, _node: &mut Value) -> Option<()> {
-    Some(())
-}
-
 pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
     let raw = raw.trim();
     if raw.is_empty() || raw.starts_with('#') {
@@ -126,17 +122,16 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
 
     let spec = URL_SCHEME_SPECS
         .iter()
-        .find(|s| s.schemes.contains(&scheme.as_str()));
+        .find(|s| s.schemes.contains(&scheme.as_str()))?;
 
-    let default_port = spec.map(|s| s.default_port).unwrap_or(0);
-    let port = url.port().unwrap_or(default_port);
+    let port = url.port().unwrap_or(spec.default_port);
     if port == 0 || server.is_empty() {
         return None;
     }
 
-    let kind = spec.map(|s| s.kind).unwrap_or(scheme.as_str()).to_string();
-    let supports_tls_fields = spec.map(|s| s.supports_tls_fields).unwrap_or(true);
-    let parser: UrlParser = spec.map(|s| s.parser).unwrap_or(noop_url_parser);
+    let kind = spec.kind.to_string();
+    let supports_tls_fields = spec.supports_tls_fields;
+    let parser: UrlParser = spec.parser;
 
     let name = decode_url(url.fragment().unwrap_or(""));
     let mut node = base_node(&kind, server, port, &name);
@@ -148,4 +143,32 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
     }
 
     Some(node)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_schemes_return_none() {
+        for raw in [
+            "ftp://example.com:21/file",
+            "rtsp://example.com:554/stream",
+            "file:///etc/passwd",
+        ] {
+            assert!(parse_proxy_uri(raw).is_none(), "expected None for {raw}");
+        }
+    }
+
+    #[test]
+    fn httpupgrade_maps_network_to_ws_with_upgrade_flag() {
+        let node = parse_proxy_uri(
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443?type=httpupgrade&path=/up&host=cdn.example.com#HU",
+        )
+        .expect("valid vless httpupgrade uri");
+        assert_eq!(node["network"], "ws");
+        assert_eq!(node["ws-opts"]["v2ray-http-upgrade"], true);
+        assert_eq!(node["ws-opts"]["path"], "/up");
+        assert_eq!(node["ws-opts"]["headers"]["Host"], "cdn.example.com");
+    }
 }

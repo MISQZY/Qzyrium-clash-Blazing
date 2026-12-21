@@ -324,7 +324,17 @@ pub fn validate_external_open_url(raw: &str) -> Result<String> {
     if matches!(scheme, "https" | "http") && parsed.host_str().is_none_or(str::is_empty) {
         return Err(SecurityPolicyError::new("URL is missing hostname").into());
     }
-    Ok(trimmed.to_string())
+    if scheme == "tg"
+        && trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
+    {
+        return Err(
+            SecurityPolicyError::new("tg URL contains disallowed whitespace or quote characters")
+                .into(),
+        );
+    }
+    Ok(parsed.as_str().to_string())
 }
 
 pub async fn resolve_and_validate_external_url(
@@ -366,7 +376,7 @@ pub async fn resolve_and_validate_external_url(
     Ok(resolved)
 }
 
-fn resolve_redirect_url(current_url: &Url, location: &str) -> Result<Url> {
+pub(crate) fn resolve_redirect_url(current_url: &Url, location: &str) -> Result<Url> {
     let next_url = current_url
         .join(location)
         .context("Invalid redirect Location URL")?;
@@ -872,12 +882,19 @@ mod tests {
             "https://user:pass@example.com/",
             "https://example.com/\r\nInjected: 1",
             "https://",
+            "tg://resolve?domain=foo bar",
+            "tg://resolve?domain=foo\"bar",
+            "tg://resolve?domain=foo'bar",
         ] {
             assert!(
                 validate_external_open_url(bad).is_err(),
                 "expected {bad:?} to be rejected"
             );
         }
+        assert_eq!(
+            validate_external_open_url("https://EXAMPLE.COM/support").unwrap(),
+            "https://example.com/support"
+        );
     }
 
     #[test]

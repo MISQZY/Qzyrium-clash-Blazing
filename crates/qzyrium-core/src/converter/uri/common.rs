@@ -110,6 +110,7 @@ pub(super) fn apply_transport(
             }
         }
         "httpupgrade" => {
+            node["network"] = json!("ws");
             node["ws-opts"] = json!({
                 "path": if path.is_empty() { "/" } else { path },
                 "v2ray-http-upgrade": true

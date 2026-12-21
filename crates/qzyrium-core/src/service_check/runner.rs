@@ -13,6 +13,39 @@ use std::time::{Duration, Instant};
 
 const CHECK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MAX_IP_INFO_JSON_BYTES: usize = 256 * 1024;
+pub(super) const MAX_CHECK_REDIRECTS: usize = 5;
+
+/// Follow up to `max_redirects` HTTP redirects manually, resolving relative `Location`
+/// headers against the current URL and validating every hop with `validate_external_url`
+/// (blocking SSRF and HTTPS -> HTTP downgrades) before issuing the next request.
+pub(super) async fn send_following_redirects_safe(
+    client: &Client,
+    initial_url: &str,
+    max_redirects: usize,
+) -> Result<reqwest::Response> {
+    let mut current = reqwest::Url::parse(initial_url).context("Invalid service check URL")?;
+    for hop in 0..=max_redirects {
+        let resp = client.get(current.clone()).send().await?;
+        if resp.status().is_redirection() {
+            if hop == max_redirects {
+                bail!("Too many redirects");
+            }
+            let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            else {
+                return Ok(resp);
+            };
+            let next = crate::net::resolve_redirect_url(&current, loc)?;
+            crate::net::validate_external_url(&next, false)?;
+            current = next;
+            continue;
+        }
+        return Ok(resp);
+    }
+    bail!("Too many redirects")
+}
 
 /// Check proxy exit IP info via ipwho.is through the configured proxy client.
 pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
@@ -20,7 +53,9 @@ pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
 }
 
 async fn fetch_proxy_ip_info_from_url(client: &Client, url: &str) -> Option<ProxyIpInfo> {
-    let resp = client.get(url).send().await.ok()?;
+    let resp = send_following_redirects_safe(client, url, MAX_CHECK_REDIRECTS)
+        .await
+        .ok()?;
     let bytes = read_response_capped(resp, MAX_IP_INFO_JSON_BYTES).await.ok()?;
     let val: Value = serde_json::from_slice(&bytes).ok()?;
     let ip = val["ip"].as_str()?.to_string();
@@ -143,17 +178,10 @@ pub async fn run_checks_via_proxy(
         user_agent: Some(CHECK_USER_AGENT),
         timeout: Some(Duration::from_secs(8)),
         proxy_url: Some(&proxy_url),
-        ..Default::default()
-    })
-    .context("Failed to initialize proxied HTTP client")?;
-    let no_redirect_client = build_client(HttpClientOpts {
-        user_agent: Some(CHECK_USER_AGENT),
-        timeout: Some(Duration::from_secs(8)),
-        proxy_url: Some(&proxy_url),
         follow_redirects: false,
         ..Default::default()
     })
-    .unwrap_or_else(|_| client.clone());
+    .context("Failed to initialize proxied HTTP client")?;
 
     let ip_info = fetch_proxy_ip_info(&client).await;
     let region_hint = ip_info.as_ref().and_then(|i| i.country_code.clone());
@@ -161,18 +189,14 @@ pub async fn run_checks_via_proxy(
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut handles = Vec::with_capacity(targets.len());
     for target in targets {
-        let cli = if target.kind.as_deref().unwrap_or("http") == "http" {
-            no_redirect_client.clone()
-        } else {
-            client.clone()
-        };
-        let follow_cli = client.clone();
+        let cli = client.clone();
+        let follow_redirects = target.kind.as_deref().unwrap_or("http") != "http";
         let t = target.clone();
         let reg = region_hint.clone();
         let permit_sem = sem.clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit_sem.acquire().await;
-            check_single_target(&cli, &follow_cli, &t, reg).await
+            check_single_target(&cli, follow_redirects, &t, reg).await
         }));
     }
 
@@ -227,23 +251,39 @@ pub async fn run_service_checks_for_node(
             .map(|g| g.now)
     });
 
-    let switched_global = if api.select_proxy("GLOBAL", node_name).await.is_ok() {
-        if prev_mode.as_deref() != Some("global") {
-            let _ = api
-                .patch_configs(serde_json::json!({ "mode": "global" }))
-                .await;
-        }
-        true
-    } else {
-        false
-    };
+    if let Err(err) = api.select_proxy("GLOBAL", node_name).await {
+        return (
+            None,
+            unreachable_results(
+                targets,
+                &format!("Failed to select node '{}' for service check: {}", node_name, err),
+            ),
+        );
+    }
 
     let mut restore_guard = RoutingRestoreGuard {
         api: api.clone(),
         prev_global_now,
-        prev_mode,
-        active: switched_global,
+        prev_mode: None,
+        active: true,
     };
+
+    if prev_mode.as_deref() != Some("global") {
+        if let Err(err) = api
+            .patch_configs(serde_json::json!({ "mode": "global" }))
+            .await
+        {
+            restore_guard.restore_now().await;
+            return (
+                None,
+                unreachable_results(
+                    targets,
+                    &format!("Failed to switch core to global mode for service check: {}", err),
+                ),
+            );
+        }
+        restore_guard.prev_mode = prev_mode;
+    }
 
     let outcome = run_checks_via_proxy(mixed_port, targets).await;
     restore_guard.restore_now().await;
@@ -414,5 +454,107 @@ mod tests {
         let info = fetch_proxy_ip_info_from_url(&client, &format!("http://{addr}/")).await;
         assert!(info.is_none(), "oversized ipwho.is JSON must be rejected");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirect_loop_blocks_ssrf_and_bounds_hops() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // 1st request: redirect to loopback IP
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = sock.shutdown().await;
+
+            // 2nd request: redirect to relative path beyond hop cap
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = sock.shutdown().await;
+        });
+
+        let client = build_client(HttpClientOpts {
+            no_proxy: true,
+            follow_redirects: false,
+            timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let err = send_following_redirects_safe(&client, &format!("http://{addr}/start"), MAX_CHECK_REDIRECTS)
+            .await
+            .unwrap_err();
+        assert!(crate::net::is_security_policy_error(&err), "expected SSRF error, got: {err:#}");
+
+        // Relative hop validated against non-https base URL is also rejected
+        let err2 = send_following_redirects_safe(&client, &format!("http://{addr}/loop"), MAX_CHECK_REDIRECTS)
+            .await
+            .unwrap_err();
+        assert!(crate::net::is_security_policy_error(&err2), "expected policy error, got: {err2:#}");
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_service_checks_for_node_restores_global_when_mode_patch_fails() {
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let reqs_bg = requests.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                reqs_bg.lock().unwrap().push(format!("{first_line}|{}", req.lines().last().unwrap_or("")));
+
+                let (status, body) = if first_line.starts_with("GET /configs") {
+                    ("200 OK", r#"{"mode":"rule"}"#)
+                } else if first_line.starts_with("GET /proxies") {
+                    ("200 OK", r#"{"proxies":{"GLOBAL":{"type":"Selector","now":"OldNode","all":["OldNode","TargetNode"]}}}"#)
+                } else if first_line.starts_with("PUT /proxies/GLOBAL") {
+                    ("204 No Content", "")
+                } else if first_line.starts_with("PATCH /configs") {
+                    ("500 Internal Server Error", "")
+                } else {
+                    ("404 Not Found", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let api = MihomoApiClient::new(addr.port(), None);
+        let targets = vec![ServiceCheckTarget::http("ok", "OK", "https://example.com/", "200")];
+        let (ip, results) = run_service_checks_for_node(&api, 17895, "TargetNode", &targets).await;
+        server.await.unwrap();
+
+        assert!(ip.is_none());
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, "unreachable");
+        assert!(results[0].details.as_deref().unwrap_or("").contains("global mode"));
+        let log = requests.lock().unwrap();
+        assert_eq!(log.len(), 5, "expected 5 requests, got: {log:?}");
+        assert!(log[4].starts_with("PUT /proxies/GLOBAL"));
+        assert!(log[4].contains("OldNode"));
     }
 }

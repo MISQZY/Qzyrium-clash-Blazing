@@ -19,7 +19,7 @@ use crate::net::{
     build_client, fetch_external_safe, is_security_policy_error, read_response_capped,
     shared_client, validate_external_url, with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
 };
-#[cfg(feature = "backup-zip")]
+#[cfg(any(feature = "backup-zip", test))]
 use anyhow::bail;
 use anyhow::{Context, Result};
 #[cfg(feature = "backup-zip")]
@@ -315,6 +315,47 @@ async fn fetch_official_core_sha256(
     )
 }
 
+#[cfg(any(feature = "backup-zip", test))]
+fn extract_matching_asset_from_url(parsed: &reqwest::Url, expected_prefix: &str) -> Option<String> {
+    let raw_seg = parsed.path_segments().and_then(|mut s| s.next_back())?;
+    let decoded_seg = urlencoding::decode(raw_seg)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| raw_seg.to_string());
+    let seg_lower = decoded_seg.to_ascii_lowercase();
+    if seg_lower.starts_with(expected_prefix)
+        && (seg_lower.ends_with(".zip") || seg_lower.ends_with(".gz"))
+    {
+        Some(decoded_seg)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(feature = "backup-zip", test))]
+fn extract_core_asset_name(parsed: &reqwest::Url, asset_prefix: &str) -> Result<String> {
+    let expected_prefix = format!("{}-", asset_prefix.to_ascii_lowercase());
+    if let Some(name) = extract_matching_asset_from_url(parsed, &expected_prefix) {
+        return Ok(name);
+    }
+    for (k, v) in parsed.query_pairs() {
+        if k.eq_ignore_ascii_case("url") {
+            if let Ok(inner_url) = reqwest::Url::parse(v.trim()) {
+                if validate_external_url(&inner_url, false).is_ok() {
+                    if let Some(name) =
+                        extract_matching_asset_from_url(&inner_url, &expected_prefix)
+                    {
+                        return Ok(name);
+                    }
+                }
+            }
+        }
+    }
+    bail!(
+        "Core download URL does not point to a recognized '{}' archive",
+        asset_prefix
+    )
+}
+
 /// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
 /// and extract the executable atomically to `dest_binary`, with optional fallback local proxy.
 #[cfg(feature = "backup-zip")]
@@ -327,24 +368,7 @@ pub async fn download_and_install_core_for_source_with_proxy(
     let parsed = reqwest::Url::parse(download_url).context("Invalid core download URL")?;
     validate_external_url(&parsed, false).context("Core download URL failed security validation")?;
 
-    let expected_prefix = format!("{}-", source.asset_prefix.to_ascii_lowercase());
-    let raw_seg = parsed
-        .path_segments()
-        .and_then(|mut s| s.next_back())
-        .context("Core download URL is missing filename segment")?;
-    let decoded_seg = urlencoding::decode(raw_seg)
-        .map(|s| s.into_owned())
-        .unwrap_or_else(|_| raw_seg.to_string());
-    let seg_lower = decoded_seg.to_ascii_lowercase();
-    if !seg_lower.starts_with(&expected_prefix)
-        || (!seg_lower.ends_with(".zip") && !seg_lower.ends_with(".gz"))
-    {
-        bail!(
-            "Core download URL does not point to a recognized '{}' archive",
-            source.asset_prefix
-        );
-    }
-    let asset_name = decoded_seg;
+    let asset_name = extract_core_asset_name(&parsed, &source.asset_prefix)?;
 
     let expected_sha256 =
         fetch_official_core_sha256(source, &asset_name, fallback_proxy).await?;
@@ -383,5 +407,32 @@ mod tests {
         .await
         .unwrap_err();
         assert!(is_security_policy_error(&err), "{err:#}");
+    }
+
+    #[test]
+    fn extract_core_asset_name_handles_direct_and_query_url_mirror() {
+        let direct = reqwest::Url::parse(
+            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-windows-amd64-v1-v1.19.0.zip",
+        )
+        .unwrap();
+        assert_eq!(
+            extract_core_asset_name(&direct, "mihomo").unwrap(),
+            "mihomo-windows-amd64-v1-v1.19.0.zip"
+        );
+
+        let query_mirror = reqwest::Url::parse(
+            "https://mirror.example.com/dl?url=https%3A%2F%2Fgithub.com%2FMetaCubeX%2Fmihomo%2Freleases%2Fdownload%2Fv1.19.0%2Fmihomo-linux-amd64-v1-v1.19.0.gz",
+        )
+        .unwrap();
+        assert_eq!(
+            extract_core_asset_name(&query_mirror, "mihomo").unwrap(),
+            "mihomo-linux-amd64-v1-v1.19.0.gz"
+        );
+
+        let bad = reqwest::Url::parse(
+            "https://mirror.example.com/dl?url=https%3A%2F%2Fexample.com%2Fnot-mihomo.exe",
+        )
+        .unwrap();
+        assert!(extract_core_asset_name(&bad, "mihomo").is_err());
     }
 }

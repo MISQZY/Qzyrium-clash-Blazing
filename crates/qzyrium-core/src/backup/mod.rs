@@ -226,6 +226,9 @@ pub async fn import_backup_json(
         if let Some(raw_url) = profile.support_url.as_deref() {
             profile.support_url = crate::net::validate_external_open_url(raw_url).ok();
         }
+        if let Some(raw_url) = profile.home_url.as_deref() {
+            profile.home_url = crate::net::validate_external_open_url(raw_url).ok();
+        }
     }
     let active_id = match &normalized["activeProfileId"] {
         Value::Null => archive.profiles.first().map(|p| p.id.clone()),
@@ -278,7 +281,7 @@ pub async fn import_backup_json(
             .iter()
             .map(|p| p.id.to_ascii_lowercase())
             .collect();
-        if let Ok(entries) = std::fs::read_dir(data_dir_owned.join("profiles")) {
+        if let Ok(entries) = std::fs::read_dir(profile_data_dir.join("profiles")) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {

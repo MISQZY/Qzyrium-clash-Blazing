@@ -1,4 +1,6 @@
-use qzyrium_core::backup::{export_backup_json, export_diagnostics_zip, import_backup_json, redact_diagnostic_text};
+use qzyrium_core::backup::{export_backup_json, import_backup_json};
+#[cfg(feature = "backup-zip")]
+use qzyrium_core::backup::{export_diagnostics_zip, redact_diagnostic_text};
 use qzyrium_core::converter::{
     compute_hwid_header, compute_subscription_health, convert_subscription,
     is_probable_subscription_url, parse_clash_deep_link, parse_metadata, parse_proxy_uri,
@@ -13,9 +15,10 @@ use qzyrium_core::service_check::{
 };
 use qzyrium_core::{
     ActiveConfigBuilder, AddProfileDto, CustomLocalizationPack, CustomLocalizationStore,
-    CustomRuleItem, CustomThemePack, LogMessage, LogSource, ProfileManager, QuotaHealth,
-    SettingService, ThemeStore,
+    CustomRuleItem, CustomThemePack, ProfileManager, QuotaHealth, SettingService, ThemeStore,
 };
+#[cfg(feature = "backup-zip")]
+use qzyrium_core::{LogMessage, LogSource};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::json;
 use std::collections::HashMap;
@@ -48,7 +51,7 @@ fn test_rule_top(
 
 #[test]
 fn test_rule_editor_33_types_validation_and_overrides() {
-    assert_eq!(RULE_DEFINITIONS.len(), 33);
+    assert_eq!(RULE_DEFINITIONS.len(), 34);
 
     // Validation
     assert!(validate_rule_payload("DOMAIN-SUFFIX", "example.com").is_ok());
@@ -269,29 +272,32 @@ async fn test_backup_diagnostics_themes_and_localizations() {
     assert_eq!(ThemeStore::new(dir2.path()).load_all().len(), 1);
 
     // Diagnostics zip + secret redaction
-    let redacted = redact_diagnostic_text("ok line\nAuthorization: Bearer topsecret\n");
-    assert!(redacted.contains("[REDACTED LINE]"));
-    assert!(!redacted.contains("topsecret"));
+    #[cfg(feature = "backup-zip")]
+    {
+        let redacted = redact_diagnostic_text("ok line\nAuthorization: Bearer topsecret\n");
+        assert!(redacted.contains("[REDACTED LINE]"));
+        assert!(!redacted.contains("topsecret"));
 
-    let diag_zip = dir.path().join("diag.zip");
-    let s_val = settings.get_value().await;
-    export_diagnostics_zip(
-        &diag_zip,
-        &s_val,
-        "0.1.0",
-        "v1.19.0",
-        false,
-        &[LogMessage {
-            log_type: "info".into(),
-            payload: "test log".into(),
-            time: "2026-12-12 00:00:00".into(),
-            source: LogSource::Mihomo,
-            timestamp_ms: 0,
-        }],
-        &[],
-    )
-    .expect("export diagnostics");
-    assert!(diag_zip.exists());
+        let diag_zip = dir.path().join("diag.zip");
+        let s_val = settings.get_value().await;
+        export_diagnostics_zip(
+            &diag_zip,
+            &s_val,
+            "0.1.0",
+            "v1.19.0",
+            false,
+            &[LogMessage {
+                log_type: "info".into(),
+                payload: "test log".into(),
+                time: "2026-12-12 00:00:00".into(),
+                source: LogSource::Mihomo,
+                timestamp_ms: 0,
+            }],
+            &[],
+        )
+        .expect("export diagnostics");
+        assert!(diag_zip.exists());
+    }
 }
 
 #[tokio::test]
@@ -422,15 +428,18 @@ async fn test_audit_security_and_parity_regressions() {
     .is_err());
 
     // 8. Diagnostics PII redaction (IPs, UUIDs, Windows user paths)
-    let redacted = redact_diagnostic_text(
-        "Connected 185.12.34.56 user C:\\Users\\Alice\\app uuid 11111111-2222-3333-4444-555555555555 local 127.0.0.1",
-    );
-    assert!(redacted.contains("[REDACTED_IP]"));
-    assert!(redacted.contains("[USER]"));
-    assert!(redacted.contains("[REDACTED_UUID]"));
-    assert!(redacted.contains("127.0.0.1"));
-    assert!(!redacted.contains("185.12.34.56"));
-    assert!(!redacted.contains("Alice"));
+    #[cfg(feature = "backup-zip")]
+    {
+        let redacted = redact_diagnostic_text(
+            "Connected 185.12.34.56 user C:\\Users\\Alice\\app uuid 11111111-2222-3333-4444-555555555555 local 127.0.0.1",
+        );
+        assert!(redacted.contains("[REDACTED_IP]"));
+        assert!(redacted.contains("[USER]"));
+        assert!(redacted.contains("[REDACTED_UUID]"));
+        assert!(redacted.contains("127.0.0.1"));
+        assert!(!redacted.contains("185.12.34.56"));
+        assert!(!redacted.contains("Alice"));
+    }
 
     // 9. Classic Electron backup format import compatibility
     let classic_backup = json!({

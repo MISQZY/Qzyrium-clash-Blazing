@@ -53,6 +53,7 @@ pub(crate) fn strip_untrusted_profile_keys(doc_map: &mut serde_json::Map<String,
     for key in BLOCKED_KERNEL_OPTION_KEYS
         .iter()
         .chain(EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS)
+        .chain(GEO_UPDATE_KEYS)
     {
         doc_map.remove(*key);
     }
@@ -407,9 +408,6 @@ impl ActiveConfigBuilder {
         // from remote profile YAML regardless of strict_service_mode.
         if let Some(doc_map) = doc.as_object_mut() {
             strip_untrusted_profile_keys(doc_map);
-            for key in GEO_UPDATE_KEYS {
-                doc_map.remove(*key);
-            }
         }
 
         // Apply extra kernel.options first so explicit managed fields take precedence

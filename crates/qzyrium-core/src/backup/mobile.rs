@@ -1,14 +1,17 @@
 use super::MAX_BACKUP_BYTES;
+use crate::atomic::is_safe_identifier;
+use crate::background::validate_background_url;
 use crate::models::CustomRuleItem;
 use crate::net::validate_external_url;
 use crate::settings::{
     DEFAULT_CONTROLLER_PORT, DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT,
     DEFAULT_SUBSCRIPTION_USER_AGENT,
 };
+use crate::themes::{CustomThemePack, ThemeStore};
 use anyhow::{bail, Result};
 use reqwest::Url;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const ANDROID_BACKUP_FORMAT: &str = "qzyrium-android-backup";
 pub const DESKTOP_BACKUP_FORMAT: &str = "qzyrium-backup";
@@ -84,19 +87,26 @@ fn parse_desktop_usage(val: Option<&Value>) -> Option<Value> {
     }))
 }
 
-fn parse_desktop_themes(arr: Option<&Vec<Value>>) -> Vec<Value> {
+fn parse_and_validate_themes(arr: Option<&Vec<Value>>) -> Result<Vec<Value>> {
     let Some(items) = arr else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
+    let mut seen_ids = HashSet::new();
     for el in items {
         let Some(obj) = el.as_object() else {
-            continue;
+            bail!("Invalid Qzyrium backup format");
         };
         let id = obj_str(obj, "id").unwrap_or("").trim();
         let name = obj_str(obj, "name").unwrap_or("").trim();
         if id.is_empty() || name.is_empty() {
-            continue;
+            bail!("Invalid Qzyrium backup format");
+        }
+        if !is_safe_identifier(id) {
+            bail!("Invalid theme id in backup: {}", id);
+        }
+        if !seen_ids.insert(id.to_ascii_lowercase()) {
+            bail!("Duplicate theme id in backup: {}", id);
         }
         let mode_raw = obj_str(obj, "mode")
             .or_else(|| obj_str(obj, "base"))
@@ -109,14 +119,24 @@ fn parse_desktop_themes(arr: Option<&Vec<Value>>) -> Vec<Value> {
             .or_else(|| obj.get("tokens"))
             .and_then(Value::as_object)
         else {
-            continue;
+            bail!("Invalid Qzyrium backup format");
         };
         let mut colors = Map::new();
+        let mut tokens_map = HashMap::new();
         for (k, v) in colors_obj {
             if let Some(s) = v.as_str() {
-                colors.insert(k.clone(), Value::String(s.trim().to_string()));
+                let trimmed = s.trim().to_string();
+                colors.insert(k.clone(), Value::String(trimmed.clone()));
+                tokens_map.insert(k.clone(), trimmed);
             }
         }
+        let pack = CustomThemePack {
+            id: id.to_string(),
+            name: name.to_string(),
+            base: mode.to_string(),
+            tokens: tokens_map,
+        };
+        ThemeStore::validate(&pack)?;
         out.push(json!({
             "id": id,
             "name": name,
@@ -125,7 +145,97 @@ fn parse_desktop_themes(arr: Option<&Vec<Value>>) -> Vec<Value> {
             "builtIn": false,
         }));
     }
+    Ok(out)
+}
+
+fn sanitize_android_settings(settings: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = settings.clone();
+    if let Some(val) = out.get("delayTestUrl") {
+        let valid = val
+            .as_str()
+            .map(str::trim)
+            .filter(|s| {
+                Url::parse(s)
+                    .ok()
+                    .is_some_and(|u| validate_external_url(&u, true).is_ok())
+            })
+            .map(|s| Value::String(s.to_string()));
+        out.insert(
+            "delayTestUrl".to_string(),
+            valid.unwrap_or_else(|| Value::String(DEFAULT_DELAY_TEST_URL.to_string())),
+        );
+    }
+    if let Some(sel) = out.get("selectedGroupProxies").and_then(Value::as_object) {
+        let cleaned: Map<String, Value> = sel
+            .iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), Value::String(s.to_string()))))
+            .collect();
+        out.insert("selectedGroupProxies".to_string(), Value::Object(cleaned));
+    }
+    for key in ["userAgent", "logLevel", "activeThemeId"] {
+        if let Some(s) = out.get(key).and_then(Value::as_str) {
+            if s.chars().any(char::is_control) {
+                out.remove(key);
+            }
+        }
+    }
     out
+}
+
+fn sanitize_url_field(obj: &mut Map<String, Value>, key: &str, check: impl Fn(&str) -> Option<String>) {
+    if let Some(val) = obj.get(key) {
+        match val.as_str().and_then(|s| check(s.trim())) {
+            Some(clean) => {
+                obj.insert(key.to_string(), Value::String(clean));
+            }
+            None => {
+                obj.insert(key.to_string(), Value::Null);
+            }
+        }
+    }
+}
+
+fn sanitize_android_profiles(profiles_arr: Option<&Vec<Value>>) -> Result<Vec<Value>> {
+    let Some(items) = profiles_arr else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen_ids = HashSet::new();
+    for el in items {
+        let Some(obj) = el.as_object() else {
+            bail!("Invalid Qzyrium backup format");
+        };
+        let id = obj_str(obj, "id").unwrap_or("").trim();
+        let name = obj_str(obj, "name").unwrap_or("").trim();
+        if id.is_empty() || name.is_empty() {
+            bail!("Invalid Qzyrium backup format");
+        }
+        if !is_safe_identifier(id) {
+            bail!("Invalid profile id in backup: {}", id);
+        }
+        if !seen_ids.insert(id.to_ascii_lowercase()) {
+            bail!("Duplicate profile id in backup: {}", id);
+        }
+        let mut clean = obj.clone();
+        sanitize_url_field(&mut clean, "supportUrl", |s| {
+            is_valid_https_external_url(s).then(|| s.to_string())
+        });
+        sanitize_url_field(&mut clean, "homeUrl", |s| {
+            is_valid_https_external_url(s).then(|| s.to_string())
+        });
+        for logo_key in ["logo", "profileLogo"] {
+            sanitize_url_field(&mut clean, logo_key, |s| {
+                is_valid_profile_logo_url(s).then(|| s.to_string())
+            });
+        }
+        for bg_key in ["background", "profileBackground"] {
+            sanitize_url_field(&mut clean, bg_key, |s| {
+                validate_background_url(s).ok().map(|u| u.to_string())
+            });
+        }
+        out.push(Value::Object(clean));
+    }
+    Ok(out)
 }
 
 fn parse_desktop_settings(
@@ -292,6 +402,7 @@ fn parse_desktop_profiles(
 ) -> Result<(Vec<Value>, BTreeMap<String, String>)> {
     let mut profiles = Vec::new();
     let mut embedded_contents = BTreeMap::new();
+    let mut seen_ids = HashSet::new();
     let Some(items) = profiles_arr else {
         return Ok((profiles, embedded_contents));
     };
@@ -305,6 +416,12 @@ fn parse_desktop_profiles(
         let name = obj_str(profile_obj, "name").unwrap_or("").trim();
         if id.is_empty() || name.is_empty() {
             bail!("Invalid Qzyrium backup format");
+        }
+        if !is_safe_identifier(id) {
+            bail!("Invalid profile id in backup: {}", id);
+        }
+        if !seen_ids.insert(id.to_ascii_lowercase()) {
+            bail!("Duplicate profile id in backup: {}", id);
         }
         if let (Some(_), Some(content)) = (
             nested_profile,
@@ -335,6 +452,10 @@ fn parse_desktop_profiles(
             .map(str::trim)
             .filter(|s| is_valid_https_external_url(s))
             .map(String::from);
+        let home_url = obj_str(profile_obj, "homeUrl")
+            .map(str::trim)
+            .filter(|s| is_valid_https_external_url(s))
+            .map(String::from);
         let logo = obj_str(profile_obj, "logo")
             .or_else(|| obj_str(profile_obj, "profileLogo"))
             .map(str::trim)
@@ -343,8 +464,7 @@ fn parse_desktop_profiles(
         let background = obj_str(profile_obj, "background")
             .or_else(|| obj_str(profile_obj, "profileBackground"))
             .map(str::trim)
-            .filter(|s| is_valid_profile_logo_url(s))
-            .map(String::from);
+            .and_then(|s| validate_background_url(s).ok().map(|u| u.to_string()));
         let announcement = obj_str(profile_obj, "announcement")
             .or_else(|| obj_str(profile_obj, "announce"))
             .map(str::trim)
@@ -376,6 +496,7 @@ fn parse_desktop_profiles(
             "background": background,
             "updateIntervalHours": update_interval_hours,
             "supportUrl": support_url,
+            "homeUrl": home_url,
             "deviceStatus": device_status,
             "protocolsHidden": obj_bool(profile_obj, "protocolsHidden").unwrap_or(false),
             "displayMode": display_mode,
@@ -435,7 +556,7 @@ pub fn normalize_mobile_backup_json(raw_json: &str) -> Result<String> {
             if themes_el.is_some_and(|v| !v.is_null() && !v.is_array()) {
                 bail!("Invalid Qzyrium backup format");
             }
-            let themes = parse_desktop_themes(themes_el.and_then(Value::as_array));
+            let themes = parse_and_validate_themes(themes_el.and_then(Value::as_array))?;
             let (mapped_settings, desktop_active_id) =
                 parse_desktop_settings(settings_el.and_then(Value::as_object), &themes);
             let now_ms = chrono::Utc::now().timestamp_millis();
@@ -443,6 +564,9 @@ pub fn normalize_mobile_backup_json(raw_json: &str) -> Result<String> {
                 parse_desktop_profiles(profiles_el.and_then(Value::as_array), now_ms)?;
             if let Some(map) = contents_el.and_then(Value::as_object) {
                 for (id, yaml_el) in map {
+                    if !is_safe_identifier(id) {
+                        bail!("Invalid profile id in backup contents: {}", id);
+                    }
                     if let Some(yaml) = yaml_el.as_str() {
                         profile_contents.insert(id.clone(), yaml.to_string());
                     }
@@ -453,6 +577,11 @@ pub fn normalize_mobile_backup_json(raw_json: &str) -> Result<String> {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
                 .or(desktop_active_id);
+            if let Some(ref aid) = active_id {
+                if !is_safe_identifier(aid) {
+                    bail!("Invalid activeProfileId in backup: {}", aid);
+                }
+            }
 
             let normalized = json!({
                 "format": ANDROID_BACKUP_FORMAT,
@@ -471,15 +600,16 @@ pub fn normalize_mobile_backup_json(raw_json: &str) -> Result<String> {
             if custom_themes_el.is_some_and(|v| !v.is_null() && !v.is_array()) {
                 bail!("Invalid Qzyrium backup format");
             }
-            if let Some(arr) = profiles_el.and_then(Value::as_array) {
-                for el in arr {
-                    let Some(obj) = el.as_object() else {
-                        bail!("Invalid Qzyrium backup format");
-                    };
-                    if obj_str(obj, "id").is_none_or(|s| s.trim().is_empty())
-                        || obj_str(obj, "name").is_none_or(|s| s.trim().is_empty())
-                    {
-                        bail!("Invalid Qzyrium backup format");
+            let themes = parse_and_validate_themes(custom_themes_el.and_then(Value::as_array))?;
+            let profiles = sanitize_android_profiles(profiles_el.and_then(Value::as_array))?;
+            let mut profile_contents = BTreeMap::new();
+            if let Some(map) = contents_el.and_then(Value::as_object) {
+                for (id, yaml_el) in map {
+                    if !is_safe_identifier(id) {
+                        bail!("Invalid profile id in backup contents: {}", id);
+                    }
+                    if let Some(yaml) = yaml_el.as_str() {
+                        profile_contents.insert(id.clone(), yaml.to_string());
                     }
                 }
             }
@@ -490,39 +620,30 @@ pub fn normalize_mobile_backup_json(raw_json: &str) -> Result<String> {
             );
             out.insert("version".to_string(), json!(1));
             out.insert("exportedAt".to_string(), json!(exported_at));
-            if let Some(s) = settings_el.filter(|v| v.is_object()) {
-                out.insert("settings".to_string(), s.clone());
+            if let Some(s) = settings_el.and_then(Value::as_object) {
+                out.insert(
+                    "settings".to_string(),
+                    Value::Object(sanitize_android_settings(s)),
+                );
             }
             if let Some(active) = obj_str(root, "activeProfileId")
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
+                if !is_safe_identifier(active) {
+                    bail!("Invalid activeProfileId in backup: {}", active);
+                }
                 out.insert(
                     "activeProfileId".to_string(),
                     Value::String(active.to_string()),
                 );
             }
-            out.insert(
-                "profiles".to_string(),
-                profiles_el
-                    .filter(|v| v.is_array())
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            );
+            out.insert("profiles".to_string(), Value::Array(profiles));
             out.insert(
                 "profileContents".to_string(),
-                contents_el
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
+                serde_json::to_value(profile_contents)?,
             );
-            out.insert(
-                "customThemes".to_string(),
-                custom_themes_el
-                    .filter(|v| v.is_array())
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            );
+            out.insert("customThemes".to_string(), Value::Array(themes));
             Ok(serde_json::to_string(&Value::Object(out))?)
         }
         Some(_) => bail!("Invalid Qzyrium backup format"),
@@ -679,5 +800,88 @@ mod tests {
             let err = normalize_mobile_backup_json(invalid).unwrap_err();
             assert_eq!(err.to_string(), "Invalid Qzyrium backup format", "case: {invalid}");
         }
+    }
+
+    #[test]
+    fn normalize_mobile_backup_rejects_traversal_and_duplicate_ids_and_sanitizes_android_urls() {
+        for fmt in [DESKTOP_BACKUP_FORMAT, ANDROID_BACKUP_FORMAT] {
+            let traversal_profile = json!({
+                "format": fmt,
+                "version": 1,
+                "profiles": [{ "id": "../../evil", "name": "Evil" }]
+            })
+            .to_string();
+            assert!(
+                normalize_mobile_backup_json(&traversal_profile).is_err(),
+                "format {fmt} must reject traversal profile id"
+            );
+
+            let traversal_theme = json!({
+                "format": fmt,
+                "version": 1,
+                "profiles": [],
+                "customThemes": [{
+                    "id": "../../evil",
+                    "name": "Evil Theme",
+                    "mode": "dark",
+                    "colors": { "--primary": "#ffffff" }
+                }]
+            })
+            .to_string();
+            assert!(
+                normalize_mobile_backup_json(&traversal_theme).is_err(),
+                "format {fmt} must reject traversal theme id"
+            );
+
+            let dup_profile = json!({
+                "format": fmt,
+                "version": 1,
+                "profiles": [
+                    { "id": "P1", "name": "One" },
+                    { "id": "p1", "name": "Two" }
+                ]
+            })
+            .to_string();
+            assert!(
+                normalize_mobile_backup_json(&dup_profile).is_err(),
+                "format {fmt} must reject duplicate profile ids"
+            );
+
+            let dup_theme = json!({
+                "format": fmt,
+                "version": 1,
+                "profiles": [],
+                "customThemes": [
+                    { "id": "Neon", "name": "One", "mode": "dark", "colors": { "--primary": "#fff" } },
+                    { "id": "neon", "name": "Two", "mode": "dark", "colors": { "--primary": "#000" } }
+                ]
+            })
+            .to_string();
+            assert!(
+                normalize_mobile_backup_json(&dup_theme).is_err(),
+                "format {fmt} must reject duplicate theme ids"
+            );
+        }
+
+        let android_urls = json!({
+            "format": ANDROID_BACKUP_FORMAT,
+            "version": 1,
+            "settings": { "delayTestUrl": "http://127.0.0.1:9090/secret" },
+            "profiles": [{
+                "id": "safe-1",
+                "name": "Safe",
+                "supportUrl": "javascript:alert(1)",
+                "homeUrl": "http://127.0.0.1/home",
+                "logo": "http://169.254.169.254/logo.png",
+                "background": "https://cdn.example.com/evil.svg"
+            }]
+        })
+        .to_string();
+        let out: Value = serde_json::from_str(&normalize_mobile_backup_json(&android_urls).unwrap()).unwrap();
+        assert_eq!(out["settings"]["delayTestUrl"], DEFAULT_DELAY_TEST_URL);
+        assert!(out["profiles"][0]["supportUrl"].is_null());
+        assert!(out["profiles"][0]["homeUrl"].is_null());
+        assert!(out["profiles"][0]["logo"].is_null());
+        assert!(out["profiles"][0]["background"].is_null());
     }
 }

@@ -107,6 +107,26 @@ fn write_redacted_log_entry<W: Write + std::io::Seek>(
     Ok(())
 }
 
+fn redact_dns_value(val: &Value) -> Value {
+    match val {
+        Value::String(s) => {
+            if s.contains("://") {
+                json!("[REDACTED_URL]")
+            } else {
+                let redacted = redact_diagnostic_text(s);
+                Value::String(redacted.trim_end_matches('\n').to_string())
+            }
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_dns_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_dns_value(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 fn redact_diagnostic_settings(settings: &Value) -> Value {
     let mut redacted = settings.clone();
     if let Some(root) = redacted.as_object_mut() {
@@ -184,13 +204,18 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
                 k.insert(key.to_string(), json!("[REDACTED]"));
             }
         }
+        if let Some(dns) = k.get("dns").filter(|v| !v.is_null()) {
+            k.insert("dns".to_string(), redact_dns_value(dns));
+        }
         if let Some(opts) = k.get_mut("options").and_then(|v| v.as_object_mut()) {
-            if opts.contains_key("authentication") {
-                opts.insert("authentication".to_string(), json!("[REDACTED]"));
+            for key in ["authentication", "secret", "tls"] {
+                if opts.contains_key(key) {
+                    opts.insert(key.to_string(), json!("[REDACTED]"));
+                }
             }
         }
         if let Some(res) = k.get_mut("resources").and_then(|v| v.as_object_mut()) {
-            for key in ["proxy-providers", "rule-providers"] {
+            for key in ["proxy-providers", "rule-providers", "geox-url"] {
                 if res.contains_key(key) {
                     res.insert(key.to_string(), json!("[REDACTED]"));
                 }
@@ -282,8 +307,19 @@ mod tests {
                 "controllerSecret": "super-secret-value",
                 "coreDownloadMirror": "https://mirror.private/secret",
                 "customCoreRepo": "private-org/private-core",
-                "options": { "authentication": ["user:pass123"] },
-                "resources": { "proxy-providers": { "p1": { "url": "https://sub.example/x" } } }
+                "options": {
+                    "authentication": ["user:pass123"],
+                    "secret": "opt-secret-value",
+                    "tls": { "certificate": "/etc/ssl/private/cert.pem" }
+                },
+                "dns": {
+                    "enable": true,
+                    "nameserver": ["https://dns.private.example/doh", "185.12.34.56"]
+                },
+                "resources": {
+                    "proxy-providers": { "p1": { "url": "https://sub.example/x" } },
+                    "geox-url": { "geoip": "https://geo.private.example/geoip.dat" }
+                }
             },
             "sysProxy": { "pacScript": "function FindProxyForURL() { return 'PROXY 1.2.3.4:80'; }" },
             "selectedGroupProxies": { "Proxy": "Private-Node-01" },
@@ -312,6 +348,11 @@ mod tests {
         for leaked in [
             "super-secret-value",
             "pass123",
+            "opt-secret-value",
+            "cert.pem",
+            "dns.private.example",
+            "185.12.34.56",
+            "geo.private.example",
             "private.example",
             "Alice",
             "PrivateAgent",
