@@ -1,3 +1,4 @@
+use super::remote::normalize_local_proxy_url;
 use super::{err_json, SERIALIZATION_ERROR_JSON};
 use qzyrium_core::atomic::rename_with_retry;
 use qzyrium_core::net::is_security_policy_error;
@@ -51,9 +52,9 @@ pub fn bridge_check_app_update_ex(
         other => return err_json(format!("Unsupported update target: {other}")),
     };
     let preferred_abis = parse_preferred_abis_csv(preferred_abis_csv);
-    let proxy = {
-        let trimmed = fallback_proxy.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    let proxy = match normalize_local_proxy_url(fallback_proxy) {
+        Ok(p) => p,
+        Err(e) => return err_json(e),
     };
     match run_isolated_update_check(release_target, current_version, preferred_abis, proxy) {
         Ok(status) => serde_json::to_string(&json!({
@@ -148,10 +149,7 @@ fn download_geo_file_core(
 
     let primary_path = dir.join(primary_name);
     let mirror_owned = mirror_prefix.to_owned();
-    let proxy_owned = {
-        let trimmed = fallback_proxy.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    };
+    let proxy_owned = normalize_local_proxy_url(fallback_proxy).map_err(|e| (false, e))?;
     let primary_for_task = primary_path.clone();
 
     let outcome = super::run_blocking_async(

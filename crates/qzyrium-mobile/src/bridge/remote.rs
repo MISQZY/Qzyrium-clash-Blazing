@@ -23,7 +23,7 @@ fn subscription_err_json(msg: &str, security_policy: bool) -> String {
     }
 }
 
-fn parse_local_proxy_port(proxy_url: &str) -> Result<Option<u16>, String> {
+pub(super) fn parse_local_proxy_port(proxy_url: &str) -> Result<Option<u16>, String> {
     let trimmed = proxy_url.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -56,6 +56,10 @@ fn parse_local_proxy_port(proxy_url: &str) -> Result<Option<u16>, String> {
         .filter(|&p| p != 0)
         .ok_or_else(|| "Local proxy URL must specify a non-zero port".to_string())?;
     Ok(Some(port))
+}
+
+pub(super) fn normalize_local_proxy_url(proxy_url: &str) -> Result<Option<String>, String> {
+    Ok(parse_local_proxy_port(proxy_url)?.map(|port| format!("http://127.0.0.1:{port}")))
 }
 
 /// Fetches the caller's real direct origin geolocation (intentionally bypassing any proxy).
@@ -91,7 +95,7 @@ pub fn bridge_fetch_subscription(
         Ok(u) => u,
         Err(e) => return err_json(format!("Invalid subscription URL: {e}")),
     };
-    if let Err(err) = validate_external_url(&parsed_url, true) {
+    if let Err(err) = validate_external_url(&parsed_url, false) {
         return subscription_err_json(&err.to_string(), is_security_policy_error(&err));
     }
     let proxy_port = match parse_local_proxy_port(proxy_url) {
@@ -197,9 +201,9 @@ pub fn bridge_download_and_sanitize_background(
 
     let url_owned = url_trimmed.to_string();
     let dir_owned = PathBuf::from(dir_trimmed);
-    let proxy_owned = {
-        let trimmed = fallback_proxy.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    let proxy_owned = match normalize_local_proxy_url(fallback_proxy) {
+        Ok(p) => p,
+        Err(e) => return err_json(e),
     };
     match run_blocking_async(
         Duration::from_secs(30),

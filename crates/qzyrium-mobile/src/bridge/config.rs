@@ -153,6 +153,16 @@ pub fn bridge_parse_subscription_metadata(headers_json: &str, yaml_content: &str
         }
     }
 
+    if !headers.contains_key("profile-logo") && !headers.contains_key("x-profile-logo") {
+        if let Some(icon) = headers
+            .get("profile-icon")
+            .or_else(|| headers.get("x-profile-icon"))
+            .cloned()
+        {
+            headers.insert(HeaderName::from_static("profile-logo"), icon);
+        }
+    }
+
     let meta = parse_metadata(&headers);
     let comment_title = extract_yaml_comment_title(yaml_content);
     serde_json::to_string(&subscription_metadata_json(&meta, comment_title))

@@ -328,6 +328,23 @@ mod tests {
 
         // Legacy wrapper delegates cleanly to bridge_check_app_update_ex
         assert_eq!(bridge_check_app_update("unsupported", "0.2.0"), ex_raw);
+
+        // Non-empty invalid fallback_proxy must fail closed before network I/O
+        for bad_proxy in [
+            "https://127.0.0.1:7895",
+            "http://evil.example:8080",
+            "http://user:pass@127.0.0.1:7895",
+            "0",
+        ] {
+            let bad_upd: Value = serde_json::from_str(&bridge_check_app_update_ex(
+                "android",
+                "0.2.0",
+                "arm64-v8a",
+                bad_proxy,
+            ))
+            .unwrap();
+            assert_eq!(bad_upd["ok"], false, "expected proxy rejection for {bad_proxy}");
+        }
     }
 
     #[test]
@@ -587,9 +604,25 @@ mod tests {
 
     #[test]
     fn geo_backup_and_service_check_bridges_validate_inputs_synchronously() {
-        // Geo download bridge rejects unsupported file and SSRF mirrors before touching network
+        // Geo download bridge rejects unsupported file, SSRF mirrors, and invalid proxy before touching network
         assert!(bridge_download_geo_file("../etc/passwd", "/tmp", "", "").is_err());
         assert!(bridge_download_geo_file("country.mmdb", "", "", "").is_err());
+        assert!(bridge_download_geo_file(
+            "country.mmdb",
+            "/tmp/qzyrium-test-unused",
+            "",
+            "http://evil.example:8080"
+        )
+        .is_err());
+        let bad_geo_proxy: Value = serde_json::from_str(&bridge_download_geo_file_result(
+            "country.mmdb",
+            "/tmp/qzyrium-test-unused",
+            "",
+            "socks5://127.0.0.1:7895",
+        ))
+        .unwrap();
+        assert_eq!(bad_geo_proxy["ok"], false);
+        assert_eq!(bad_geo_proxy["blocked"], false);
         let blocked_geo: Value = serde_json::from_str(&bridge_download_geo_file_result(
             "country.mmdb",
             "/tmp/qzyrium-test-unused",
@@ -718,6 +751,16 @@ mod tests {
         assert_eq!(ssrf_sub["ok"], false);
         assert_eq!(ssrf_sub["securityPolicy"], true);
 
+        let http_sub: Value = serde_json::from_str(&bridge_fetch_subscription(
+            "http://example.com/sub",
+            "",
+            "",
+            "",
+        ))
+        .unwrap();
+        assert_eq!(http_sub["ok"], false);
+        assert_eq!(http_sub["securityPolicy"], true);
+
         let localhost_sub: Value = serde_json::from_str(&bridge_fetch_subscription(
             "http://localhost/sub",
             "",
@@ -748,19 +791,21 @@ mod tests {
             assert_eq!(res["ok"], false, "expected error for logo ({url}, {dir})");
         }
 
-        // Background validation: empty URL, empty cache dir, plain HTTP, SVG, SSRF
-        for (url, dir) in [
-            ("", "/tmp/qzyrium-bg-test"),
-            ("https://example.com/bg.png", ""),
-            ("http://example.com/bg.png", "/tmp/qzyrium-bg-test"),
-            ("https://example.com/bg.svg", "/tmp/qzyrium-bg-test"),
-            ("https://127.0.0.1/bg.png", "/tmp/qzyrium-bg-test"),
+        // Background validation: empty URL, empty cache dir, plain HTTP, SVG, SSRF, bad proxy
+        for (url, dir, proxy) in [
+            ("", "/tmp/qzyrium-bg-test", ""),
+            ("https://example.com/bg.png", "", ""),
+            ("http://example.com/bg.png", "/tmp/qzyrium-bg-test", ""),
+            ("https://example.com/bg.svg", "/tmp/qzyrium-bg-test", ""),
+            ("https://127.0.0.1/bg.png", "/tmp/qzyrium-bg-test", ""),
+            ("https://example.com/bg.png", "/tmp/qzyrium-bg-test", "http://evil.example:8080"),
+            ("https://example.com/bg.png", "/tmp/qzyrium-bg-test", "http://user:pass@127.0.0.1:7895"),
         ] {
             let res: Value = serde_json::from_str(&bridge_download_and_sanitize_background(
-                url, dir, "",
+                url, dir, proxy,
             ))
             .unwrap();
-            assert_eq!(res["ok"], false, "expected error for bg ({url}, {dir})");
+            assert_eq!(res["ok"], false, "expected error for bg ({url}, {dir}, {proxy})");
         }
     }
 }
