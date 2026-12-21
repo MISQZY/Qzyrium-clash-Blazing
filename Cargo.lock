@@ -5560,6 +5560,7 @@ name = "qzyrium-mobile"
 version = "0.3.0"
 dependencies = [
  "jni",
+ "libc",
  "qzyrium-core",
  "reqwest",
  "serde_json",
