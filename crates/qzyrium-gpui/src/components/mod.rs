@@ -268,6 +268,50 @@ mod tests {
         assert_eq!(b, [0.43, 0.69]);
         assert_eq!(c, Some([0.76, 0.34]));
     }
+
+    #[test]
+    fn linux_animation_and_power_parsers_handle_valid_and_invalid_inputs() {
+        assert!(parse_gtk_animations_disabled(
+            "[Settings]\ngtk-enable-animations=0\n"
+        ));
+        assert!(parse_gtk_animations_disabled(
+            "# comment\n  GTK-Enable-Animations = false \n"
+        ));
+        assert!(!parse_gtk_animations_disabled(
+            "; gtk-enable-animations=0\ngtk-enable-animations=1\n"
+        ));
+        assert!(!parse_gtk_animations_disabled("gtk-enable-animations=true\n"));
+        assert!(!parse_gtk_animations_disabled(""));
+
+        assert!(parse_kde_animations_disabled(
+            "[KDE]\nAnimationDurationFactor=0\n"
+        ));
+        assert!(parse_kde_animations_disabled(
+            "animationdurationfactor = 0.0\n"
+        ));
+        assert!(parse_kde_animations_disabled(
+            "AnimationDurationFactor=-1\n"
+        ));
+        assert!(!parse_kde_animations_disabled(
+            "# AnimationDurationFactor=0\nAnimationDurationFactor=0.5\n"
+        ));
+        assert!(!parse_kde_animations_disabled(
+            "AnimationDurationFactor=abc\n"
+        ));
+
+        assert!(parse_linux_platform_profile_low_power("low-power\n"));
+        assert!(parse_linux_platform_profile_low_power("  LOW-POWER  "));
+        assert!(!parse_linux_platform_profile_low_power("balanced\n"));
+        assert!(!parse_linux_platform_profile_low_power("performance\n"));
+        assert!(!parse_linux_platform_profile_low_power(""));
+
+        assert!(is_linux_battery_low_discharging("Discharging\n", "20\n"));
+        assert!(is_linux_battery_low_discharging("discharging", "5"));
+        assert!(!is_linux_battery_low_discharging("Discharging", "21"));
+        assert!(!is_linux_battery_low_discharging("Charging", "10"));
+        assert!(!is_linux_battery_low_discharging("Full", "100"));
+        assert!(!is_linux_battery_low_discharging("Discharging", "invalid"));
+    }
 }
 
 /// Render any Lucide SVG icon from `gpui-kit-assets` (`icons/<name>.svg`).
@@ -549,6 +593,56 @@ pub fn render_ambient_glows(glow_color: Hsla) -> impl IntoElement {
 use gpui::{Animation, AnimationExt, RenderOnce, Transformation, percentage};
 use std::time::{Duration, Instant};
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn parse_gtk_animations_disabled(contents: &str) -> bool {
+    contents.lines().any(|raw| {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            return false;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        if !key.trim().eq_ignore_ascii_case("gtk-enable-animations") {
+            return false;
+        }
+        let v = value.trim();
+        v == "0" || v.eq_ignore_ascii_case("false")
+    })
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn parse_kde_animations_disabled(contents: &str) -> bool {
+    contents.lines().any(|raw| {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            return false;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        if !key.trim().eq_ignore_ascii_case("AnimationDurationFactor") {
+            return false;
+        }
+        value
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .is_some_and(|factor| factor.is_finite() && factor <= 0.0)
+    })
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn parse_linux_platform_profile_low_power(contents: &str) -> bool {
+    contents.trim().eq_ignore_ascii_case("low-power")
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn is_linux_battery_low_discharging(status: &str, capacity: &str) -> bool {
+    status.trim().eq_ignore_ascii_case("discharging")
+        && capacity.trim().parse::<u32>().ok().is_some_and(|c| c <= 20)
+}
+
 pub fn reduced_motion() -> bool {
     #[cfg(windows)]
     {
@@ -571,11 +665,47 @@ pub fn reduced_motion() -> bool {
                 && enabled == 0
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *REDUCED.get_or_init(|| {
+            if let Ok(val) = std::env::var("GTK_ENABLE_ANIMATIONS") {
+                let v = val.trim();
+                if v == "0" || v.eq_ignore_ascii_case("false") {
+                    return true;
+                }
+            }
+            let config_root = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .filter(|v| !v.is_empty())
+                        .map(|h| PathBuf::from(h).join(".config"))
+                });
+            let Some(root) = config_root else {
+                return false;
+            };
+            for rel in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+                if let Ok(text) = std::fs::read_to_string(root.join(rel)) {
+                    if parse_gtk_animations_disabled(&text) {
+                        return true;
+                    }
+                }
+            }
+            if let Ok(text) = std::fs::read_to_string(root.join("kdeglobals")) {
+                if parse_kde_animations_disabled(&text) {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     false
 }
 
-/// Returns `true` when OS battery/energy saver mode is active (cached for 10s on Windows).
+/// Returns `true` when OS battery/energy saver mode is active (cached for 10s).
 pub fn power_saver_active() -> bool {
     #[cfg(windows)]
     {
@@ -603,7 +733,52 @@ pub fn power_saver_active() -> bool {
         }
         guard.1
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::{Mutex, OnceLock};
+
+        fn probe_linux_power_saver() -> bool {
+            if let Ok(profile) = std::fs::read_to_string("/sys/firmware/acpi/platform_profile") {
+                if parse_linux_platform_profile_low_power(&profile) {
+                    return true;
+                }
+            }
+            let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if !name.to_string_lossy().starts_with("BAT") {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(status) = std::fs::read_to_string(path.join("status")) else {
+                    continue;
+                };
+                let Ok(capacity) = std::fs::read_to_string(path.join("capacity")) else {
+                    continue;
+                };
+                if is_linux_battery_low_discharging(&status, &capacity) {
+                    return true;
+                }
+            }
+            false
+        }
+
+        static CACHE: OnceLock<Mutex<(Instant, bool)>> = OnceLock::new();
+        const TTL: Duration = Duration::from_secs(10);
+
+        let now = Instant::now();
+        let cache = CACHE.get_or_init(|| Mutex::new((now, probe_linux_power_saver())));
+        let Ok(mut guard) = cache.lock() else {
+            return false;
+        };
+        if now.duration_since(guard.0) >= TTL {
+            *guard = (now, probe_linux_power_saver());
+        }
+        guard.1
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     false
 }
 
