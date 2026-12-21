@@ -76,7 +76,8 @@ def fetch(url, expected):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "download"
         run("curl.exe" if OS == "windows" else "curl", "-fsSL", "--retry", "3",
-            "--max-time", "180", "--proto", "=https", "-o", path, url)
+            "--max-time", "180", "--max-filesize", "209715200",
+            "--proto", "=https", "--proto-redir", "=https", "-o", path, url)
         if digest(path) != expected:
             raise ValueError(f"SHA-256 mismatch: {url}")
         return path.read_bytes()
@@ -119,7 +120,8 @@ def _fetch_checksum_fallback(assets, repo, asset_name):
             continue
         try:
             raw = subprocess.check_output(
-                [curl, "-fsSL", "--proto", "=https", "--max-time", "30", "--max-filesize", str(2 * 1024 * 1024), url]
+                [curl, "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                 "--max-time", "30", "--max-filesize", str(2 * 1024 * 1024), url]
             )
         except Exception:
             continue
@@ -134,6 +136,7 @@ def latest_core(core_spec=None):
     validate_core_spec(repo, asset_prefix, wanted_tag)
     cmd = [
         "curl.exe" if OS == "windows" else "curl", "-fsSL", "--proto", "=https",
+        "--proto-redir", "=https",
         "--retry", "3", "--max-time", "60",
         "-H", "User-Agent: Qzyrium-Release/1.0",
         "-H", "Accept: application/vnd.github+json",

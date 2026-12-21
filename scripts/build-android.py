@@ -320,12 +320,14 @@ def verify_jni_libs(abis: list[str], require_all: bool) -> None:
             so = abi_dir / lib_name
             if not so.is_file() or so.stat().st_size == 0:
                 raise RuntimeError(f"Missing or empty native library: {so.relative_to(ROOT)}")
-            if abi in ("arm64-v8a", "x86_64"):
-                _check_elf64_16k_alignment(so)
+        if abi in ("arm64-v8a", "x86_64") and abi_dir.is_dir():
+            for so in sorted(abi_dir.glob("*.so")):
+                if so.is_file() and so.stat().st_size > 0:
+                    _check_elf64_16k_alignment(so)
         mobile_so = abi_dir / "libqzyrium_mobile.so"
         if mobile_so.is_file() and expected_syms:
             raw = mobile_so.read_bytes()
-            missing = [s for s in expected_syms if s.encode("ascii") not in raw]
+            missing = [s for s in expected_syms if (s + "\0").encode("ascii") not in raw]
             if missing:
                 raise RuntimeError(
                     f"{mobile_so.relative_to(ROOT)} is missing {len(missing)} JNI symbol(s): {', '.join(missing[:5])}"

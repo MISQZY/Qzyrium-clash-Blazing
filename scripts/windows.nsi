@@ -41,6 +41,17 @@ Var RelaunchSilent
   LangString MSG_APP_RUNNING ${LANG_ENGLISH} "Qzyrium VPN is currently running. Please close it completely and retry installation."
   LangString MSG_APP_RUNNING ${LANG_RUSSIAN} "Qzyrium VPN сейчас запущен. Полностью закройте приложение и повторите установку."
 
+  !macro KillScopedMihomo
+    Push $0
+    StrCpy $0 "$INSTDIR"
+    System::Call 'Kernel32::SetEnvironmentVariable(t "QZY_INSTDIR", t r0)'
+    nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d=$$env:QZY_INSTDIR; if($$d){$$p=$$d.TrimEnd('\')+'\'; Get-CimInstance Win32_Process -Filter 'Name=''mihomo.exe''' -ErrorAction SilentlyContinue | Where-Object {$$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$p,[System.StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue}}"`
+    Pop $0
+    Pop $0
+    System::Call 'Kernel32::SetEnvironmentVariable(t "QZY_INSTDIR", p 0)'
+    Pop $0
+  !macroend
+
   Function SkipDirPageOnUpgrade
     ; Skip folder selection when upgrading over an existing installation.
     IfFileExists "$INSTDIR\${APP_EXE}" 0 +2
@@ -137,7 +148,7 @@ Section
       StrCpy $R2 2
       nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
       nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
-      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "mihomo.exe"'
+      !insertmacro KillScopedMihomo
       ClearErrors
       ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
       StrCmp $0 "" skip_stop_service
@@ -198,11 +209,49 @@ Section
 SectionEnd
 
 !ifdef SETUP
+Function un.DeleteUriSchemeIfOwned
+  Exch $R0 ; scheme name
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  ClearErrors
+  ReadRegStr $0 HKCU "Software\Classes\$R0\shell\open\command" ""
+  IfErrors done
+  StrCmp $0 "" done
+  StrCpy $1 "$INSTDIR"
+  StrCpy $2 $1 1 -1
+  StrCmp $2 "\" +2
+    StrCpy $1 "$1\"
+  ; Match quoted command prefix: "<INSTDIR>\"
+  StrCpy $2 '"$1'
+  StrLen $3 $2
+  StrCpy $4 $0 $3
+  StrCmp $4 $2 0 check_unquoted
+    DeleteRegKey HKCU "Software\Classes\$R0"
+    Goto done
+  check_unquoted:
+  ; Match unquoted command prefix: <INSTDIR>\
+  StrLen $3 $1
+  StrCpy $4 $0 $3
+  StrCmp $4 $1 0 done
+    DeleteRegKey HKCU "Software\Classes\$R0"
+  done:
+  ClearErrors
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  Pop $R0
+FunctionEnd
+
 Section "Uninstall"
   ; Stop running application & core cleanly before removing files
   nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
   nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
-  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "mihomo.exe"'
+  !insertmacro KillScopedMihomo
   Sleep 500
   ; Remove TUN helper service if installed
   ClearErrors
@@ -218,11 +267,16 @@ Section "Uninstall"
   nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT}" /F'
   nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT} Elevate" /F'
   nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "Qzyrium-clash-blazing-elevate" /F'
-  DeleteRegKey HKCU "Software\Classes\clash"
-  DeleteRegKey HKCU "Software\Classes\clash-meta"
-  DeleteRegKey HKCU "Software\Classes\clashmeta"
-  DeleteRegKey HKCU "Software\Classes\qzyrium"
-  DeleteRegKey HKCU "Software\Classes\mihomo"
+  Push "clash"
+  Call un.DeleteUriSchemeIfOwned
+  Push "clash-meta"
+  Call un.DeleteUriSchemeIfOwned
+  Push "clashmeta"
+  Call un.DeleteUriSchemeIfOwned
+  Push "qzyrium"
+  Call un.DeleteUriSchemeIfOwned
+  Push "mihomo"
+  Call un.DeleteUriSchemeIfOwned
   DeleteRegKey HKCU "Software\Classes\Applications\${APP_EXE}"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"

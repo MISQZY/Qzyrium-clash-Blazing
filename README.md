@@ -39,6 +39,7 @@ Native Rust and GPUI desktop client for Mihomo (Clash.Meta), based on Qzyrium-cl
 | Crate | Role |
 | :--- | :--- |
 | **`crates/qzyrium-core`** | Platform-agnostic VPN domain engine, config synthesis, rule editor, subscription converter, GeoIP, backup/diagnostics, updater |
+| **`crates/qzyrium-service`** | Privileged Windows TUN helper service (`QzyriumTunService`) managing elevated Mihomo execution and IPC |
 | **`crates/qzyrium-gpui`** | Native GPUI interface with full light/dark/custom OKLCH themes, localization (`en`/`ru` + custom packs), 3D interactive globe, YAML/Diff editors |
 | **`crates/qzyrium-desktop`** | Desktop host, Mihomo sidecar lifecycle, Job Objects, System Proxy & PAC server, UAC elevation, global shortcuts, autostart, system tray |
 | **`crates/qzyrium-mobile`** | FFI & JNI bindings for mobile targets |
@@ -53,6 +54,8 @@ the Linux desktop dependencies step of [.github/workflows/ci.yml](.github/workfl
 python scripts/release.py prepare
 cargo test --locked --workspace
 cargo build --release --locked -p qzyrium-desktop --bin qzyrium-vpn
+# On Windows, also build the TUN helper service binary bundled by release packaging:
+cargo build --release --locked -p qzyrium-service --bin qzyrium-service
 ```
 
 Both commands `prepare` and `package` accept a trusted local executable through
@@ -68,7 +71,7 @@ The desktop lifecycle test expects the default `resources/sidecar` location.
 
 Platform versions and releases are decoupled so Desktop and Mobile can ship on independent schedules:
 
-- **Desktop (Windows + Linux):** version lives in [`crates/qzyrium-desktop/Cargo.toml`](crates/qzyrium-desktop/Cargo.toml).
+- **Desktop (Windows + Linux + macOS):** version lives in [`crates/qzyrium-desktop/Cargo.toml`](crates/qzyrium-desktop/Cargo.toml).
   Run `python scripts/release.py package --tag desktop-v0.2.0` after building (legacy `v0.2.0` tags are also accepted for backwards compatibility). Output is under `dist/<platform>/<version>/`.
   Push a tag `desktop-vX.Y.Z` (or `vX.Y.Z`) to trigger [`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml).
 - **Android & Android TV:** version lives in [`android/app/build.gradle.kts`](android/app/build.gradle.kts) (`versionName` / `versionCode`).
@@ -82,5 +85,8 @@ Platform versions and releases are decoupled so Desktop and Mobile can ship on i
 - Linux x64 packaging requires `dpkg-deb`, `rpmbuild` and `mksquashfs`. It produces
   AppImage, deb, rpm and tar.gz packages. Linux support is experimental. Use the local
   proxy port. Windows system proxy control, elevation, tray and autostart are unavailable.
+- macOS packaging (x64 or arm64 host) uses `sips`, `iconutil`, `codesign` (ad-hoc
+  signature), and `hdiutil` to produce a `.dmg` disk image containing
+  `Qzyrium - Clash (Blaze).app` and an `Applications` symlink.
 
 Pushes and pull requests run [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Rust checks, workspace tests including a real Mihomo lifecycle test, GPUI page captures on Windows, and an Android debug APK build). Formatting differences are reported without blocking CI. To retry an existing release tag, dispatch the corresponding platform release workflow from `main` with the `release_tag` input. Tags with a prerelease suffix such as `desktop-v0.2.0-beta.1` or `android-v0.7.1-rc.1` create prereleases.
