@@ -1,6 +1,6 @@
 //! Settings persistence, appearance/themes, custom localizations, backup/restore, diagnostics, and config preview.
 
-use super::{AppState, SidebarPosition, ToastKind, TunnelMode};
+use super::{AppState, SidebarPosition, ToastKind};
 use crate::i18n::{ActiveI18n, I18n};
 use crate::theme::{CustomThemePack, QzyriumPalette};
 use gpui::{BorrowAppContext, Context, Window};
@@ -10,7 +10,7 @@ use qzyrium_core::backup::{
 };
 use qzyrium_core::{
     ActiveConfigBuilder, CustomLocalizationPack, CustomLocalizationStore, LogMessage, LogSource,
-    ProfileItem, ThemeStore,
+    ProfileItem, ThemeStore, VpnMode,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -86,7 +86,7 @@ impl AppState {
             + 1;
         self.settings_applied_gen = seq;
         self.settings = settings.clone();
-        self.mode = TunnelMode::from_setting(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
+        self.mode = VpnMode::from_str_loose(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
         self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
         self.sys_proxy_enabled = settings["sysProxy"]["enable"].as_bool().unwrap_or(false);
         self.sidebar_position = SidebarPosition::from_setting(

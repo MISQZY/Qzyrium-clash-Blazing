@@ -113,38 +113,8 @@ impl SidebarPosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TunnelMode {
-    Rule,
-    Global,
-    Direct,
-}
-
-impl TunnelMode {
-    pub fn from_setting(s: &str) -> Self {
-        match s.to_ascii_lowercase().as_str() {
-            "global" => Self::Global,
-            "direct" => Self::Direct,
-            _ => Self::Rule,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Rule => "rule",
-            Self::Global => "global",
-            Self::Direct => "direct",
-        }
-    }
-
-    pub fn to_vpn_mode(self) -> qzyrium_core::VpnMode {
-        match self {
-            Self::Rule => qzyrium_core::VpnMode::Rule,
-            Self::Global => qzyrium_core::VpnMode::Global,
-            Self::Direct => qzyrium_core::VpnMode::Direct,
-        }
-    }
-}
+/// Compatibility alias kept for `qzyrium-desktop`; prefer `qzyrium_core::VpnMode`.
+pub type TunnelMode = qzyrium_core::VpnMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {

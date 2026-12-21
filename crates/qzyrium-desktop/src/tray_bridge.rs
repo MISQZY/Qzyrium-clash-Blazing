@@ -203,7 +203,7 @@ impl TraySyncState {
                     status,
                     s.tun_enabled,
                     s.sys_proxy_enabled,
-                    s.mode.to_vpn_mode(),
+                    s.mode,
                     locale,
                     &tooltip,
                     labels,

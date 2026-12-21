@@ -106,6 +106,7 @@ pub struct GlobeView {
     vel_theta: f32,
     last_frame_at: Option<Instant>,
     pub running: bool,
+    suspended: bool,
     last_globe_version: u64,
     globe_reveal: Reveal,
     origin_reveal: Reveal,
@@ -119,10 +120,11 @@ pub struct GlobeView {
 
 impl GlobeView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let (running, globe_version, locations, highlight_route_id) = {
+        let (running, suspended, globe_version, locations, highlight_route_id) = {
             let s = state.read(cx);
             (
                 s.core_status == CoreState::Running,
+                s.view_suspended,
                 s.globe_version,
                 s.globe_locations.clone(),
                 s.globe_pinned_route
@@ -134,6 +136,23 @@ impl GlobeView {
 
         let subscription = cx.observe(&state, |this, st, cx| {
             let s = st.read(cx);
+            if s.view_suspended {
+                let changed = !this.suspended;
+                this.suspended = true;
+                if changed {
+                    this.last_frame_at = None;
+                    this.vel_phi = 0.0;
+                    this.vel_theta = 0.0;
+                    this.dragging = None;
+                    this.geom = Arc::default();
+                    this.route_reveals.clear();
+                    this.highlight_route_id = None;
+                }
+                return;
+            }
+            let unsuspended = this.suspended;
+            this.suspended = false;
+
             let next_running = s.core_status == CoreState::Running;
             let next_ver = s.globe_version;
             let next_highlight = s
@@ -145,7 +164,10 @@ impl GlobeView {
             let running_changed = this.running != next_running;
             let highlight_changed = this.highlight_route_id.as_deref() != next_highlight;
 
-            if !running_changed && (!next_running || (!version_changed && !highlight_changed)) {
+            if !unsuspended
+                && !running_changed
+                && (!next_running || (!version_changed && !highlight_changed))
+            {
                 return;
             }
 
@@ -166,7 +188,7 @@ impl GlobeView {
                 return;
             }
 
-            if version_changed || running_changed {
+            if unsuspended || version_changed || running_changed {
                 let next_geom = Arc::new(CachedGlobeGeometry::from_locations(
                     &s.globe_locations,
                     cx.locale(),
@@ -204,6 +226,7 @@ impl GlobeView {
             vel_theta: 0.0,
             last_frame_at: None,
             running,
+            suspended,
             last_globe_version: globe_version,
             globe_reveal: Reveal::new(now),
             origin_reveal: Reveal::new(now),
@@ -280,11 +303,12 @@ impl GlobeView {
 
 impl Render for GlobeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = window.is_window_active() && !self.suspended;
         if super::reduced_motion() {
             self.rendered_camera = self.target_camera;
             self.vel_phi = 0.0;
             self.vel_theta = 0.0;
-        } else if window.is_window_active() {
+        } else if active {
             self.step_animation(window, cx);
         } else {
             self.last_frame_at = None;
@@ -294,7 +318,7 @@ impl Render for GlobeView {
         let is_dark = p.mode == ThemeModeKind::Dark;
         let camera = self.rendered_camera;
         let running = self.running;
-        let animate = window.is_window_active() && !super::reduced_motion();
+        let animate = active && !super::reduced_motion();
         let now = Instant::now();
         let power = self.globe_reveal.frame(now, running, animate) / REVEAL_SECONDS;
         let origin_age = self.origin_reveal.frame(now, running, animate);
@@ -337,7 +361,7 @@ impl Render for GlobeView {
         } else {
             power > 0. || origin_age > 0. || any_route_visible
         };
-        if playing && window.is_window_active() {
+        if playing && active {
             window.request_animation_frame();
         }
         let points = land_points();

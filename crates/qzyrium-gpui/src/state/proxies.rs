@@ -286,7 +286,7 @@ impl AppState {
             self.globe_chains
                 .iter()
                 .map(|(path, count)| (path.as_slice(), *count)),
-            (self.core_status == CoreState::Running).then_some(self.mode.to_vpn_mode()),
+            (self.core_status == CoreState::Running).then_some(self.mode),
         );
         if *self.globe_locations == next {
             return;

@@ -1,6 +1,6 @@
 use super::{app_tooltip, lucide_icon, tour_target_probe};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, NavTab, SidebarPosition, TunnelMode};
+use crate::state::{AppState, NavTab, SidebarPosition};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Div, Edges, Entity, Hsla, InteractiveElement, IntoElement,
@@ -8,7 +8,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, quad, size,
 };
 use gpui_component::StyledExt;
-use qzyrium_core::VpnStatusKind;
+use qzyrium_core::{VpnMode, VpnStatusKind};
 
 /// Domain icon mapping matching Electron `src/renderer/src/lib/icons.ts` 1-to-1.
 pub fn tab_icon_name(tab: NavTab) -> &'static str {
@@ -404,8 +404,8 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
     let mode = s.mode;
     let status_kind = s.vpn_status_kind();
     let busy = s.busy || matches!(status_kind, VpnStatusKind::Starting);
-    let rule_active = mode == TunnelMode::Rule;
-    let global_active = mode == TunnelMode::Global;
+    let rule_active = mode == VpnMode::Rule;
+    let global_active = mode == VpnMode::Global;
 
     let status_text = match status_kind {
         VpnStatusKind::Starting => cx.t("common", "vpnStarting"),
@@ -431,7 +431,7 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                            icon: &'static str,
                            tip: String,
                            active: bool,
-                           target_mode: TunnelMode| {
+                           target_mode: VpnMode| {
         let mode_entity = frame.state.clone();
         let hover_bg = p.muted;
         let fg = if active { p.primary } else { p.muted_foreground };
@@ -550,14 +550,14 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                     "tabler/route",
                     rules_mode_tip,
                     rule_active,
-                    TunnelMode::Rule,
+                    VpnMode::Rule,
                 ))
                 .child(render_mode_btn(
                     "mode-global",
                     "tabler/world",
                     global_mode_tip,
                     global_active,
-                    TunnelMode::Global,
+                    VpnMode::Global,
                 )),
         )
 }
@@ -573,7 +573,7 @@ pub fn render_sidebar(
     let is_horizontal = position.is_horizontal();
     let open = if is_horizontal { false } else { s.sidebar_open };
     let active_tab = s.active_tab;
-    let global_active = s.mode == TunnelMode::Global;
+    let global_active = s.mode == VpnMode::Global;
     let low_memory = s.settings["general"]["lowMemoryMode"]
         .as_bool()
         .unwrap_or(false);

@@ -17,7 +17,8 @@ use crate::components::{
     pulse_alpha, reduced_motion, stable_label, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, CoreState, ProxySortMode, TunnelMode};
+use crate::state::{AppState, CoreState, ProxySortMode};
+use qzyrium_core::VpnMode;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
     Context, Div, Entity, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
@@ -36,7 +37,7 @@ use std::time::Instant;
 #[derive(Clone, PartialEq, Eq)]
 struct ProxiesFilterCacheKey {
     proxies_version: u64,
-    mode: TunnelMode,
+    mode: VpnMode,
     active_display_mode: String,
     search_query: String,
     sort_mode: ProxySortMode,
@@ -183,7 +184,7 @@ impl ProxiesPageView {
                     !g.hidden
                         && !g.name.eq_ignore_ascii_case("DIRECT")
                         && !g.name.eq_ignore_ascii_case("REJECT")
-                        && (mode == TunnelMode::Global || !g.name.eq_ignore_ascii_case("GLOBAL"))
+                        && (mode == VpnMode::Global || !g.name.eq_ignore_ascii_case("GLOBAL"))
                 })
                 .map(|(idx, _)| idx)
                 .collect();

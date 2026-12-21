@@ -24,7 +24,7 @@ use qzyrium_core::service_check::default_service_check_targets;
 use qzyrium_core::{
     CoreVersionInfo, CustomLocalizationPack, CustomLocalizationStore, EffectiveCoreSummary,
     GlobeLocations, GlobePoint, LogMessage, LogSource, RuleItem, ServiceCheckTarget, ThemeStore,
-    TrafficAccounting, TrafficSample, WhatsNewRelease,
+    TrafficAccounting, TrafficSample, VpnMode, WhatsNewRelease,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -51,7 +51,7 @@ pub struct AppState {
     pub busy: bool,
     pending_reload: bool,
     pending_reload_confirm: bool,
-    pub mode: TunnelMode,
+    pub mode: VpnMode,
     pub tun_enabled: bool,
     pub sys_proxy_enabled: bool,
     pub is_elevated: bool,
@@ -221,7 +221,7 @@ impl AppState {
             busy: false,
             pending_reload: false,
             pending_reload_confirm: false,
-            mode: TunnelMode::Rule,
+            mode: VpnMode::Rule,
             tun_enabled: false,
             sys_proxy_enabled: false,
             is_elevated,

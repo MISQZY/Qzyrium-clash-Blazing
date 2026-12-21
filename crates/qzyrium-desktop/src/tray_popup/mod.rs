@@ -82,7 +82,7 @@ impl Render for TrayPopupView {
         let tun = s.tun_enabled;
         let sys_proxy = s.sys_proxy_enabled;
         let mode = s.mode;
-        let actively_routed = is_vpn_actively_routed(status, mode.to_vpn_mode());
+        let actively_routed = is_vpn_actively_routed(status, mode);
 
         let down_rate = format_speed_locale(if running { s.traffic.down } else { 0 }, &locale);
         let up_rate = format_speed_locale(if running { s.traffic.up } else { 0 }, &locale);

@@ -1,10 +1,12 @@
 //! Core lifecycle, initial boot, routing/mode switching, auto-restart, and log buffers.
 
-use super::{AppState, CoreState, ToastKind, TunnelMode};
+use super::{AppState, CoreState, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::{Context, Window};
 use qzyrium_core::updater::{AppReleaseTarget, fetch_whats_new_releases_since};
-use qzyrium_core::{LogMessage, LogSource, TrafficSample, VpnStatusKind, resolve_vpn_status};
+use qzyrium_core::{
+    LogMessage, LogSource, TrafficSample, VpnMode, VpnStatusKind, resolve_vpn_status,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -709,7 +711,7 @@ impl AppState {
         );
     }
 
-    pub fn update_mode(&mut self, mode: TunnelMode, cx: &mut Context<Self>) {
+    pub fn update_mode(&mut self, mode: VpnMode, cx: &mut Context<Self>) {
         if self.mode == mode || self.busy {
             return;
         }
