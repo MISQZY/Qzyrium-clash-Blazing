@@ -46,50 +46,42 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.mtu = 4096
-
-        let ipv4 = NEIPv4Settings(addresses: [tunnelAddress], subnetMasks: [tunnelSubnetMask])
-        ipv4.includedRoutes = [NEIPv4Route.default()]
-        settings.ipv4Settings = ipv4
-        // TODO: `includedRoutes` currently configures IPv4 only; add `NEIPv6Settings` when dual-stack TUN is enabled.
-
-        let dns = NEDNSSettings(servers: [dnsAddress])
-        dns.matchDomains = [""]
-        settings.dnsSettings = dns
-
+        // Stage validated config in the App Group container with file protection & 0600 permissions,
+        // then fail closed before calling setTunnelNetworkSettings so we never blackhole traffic.
         let groupId = appGroupId
         let filename = configFilename
-        setTunnelNetworkSettings(settings) { error in
-            if let error {
-                completionHandler(error)
-                return
-            }
-            // Write rendered config into App Group container with file protection & 0600 permissions.
-            guard let container = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: groupId
-            ) else {
-                completionHandler(Self.makeError(1002, "Failed to locate App Group container \(groupId)."))
-                return
-            }
-            let cfgUrl = container.appendingPathComponent(filename)
-            do {
-                guard let configData = renderedConfig.data(using: .utf8) else {
-                    throw Self.makeError(1003, "Failed to encode rendered config as UTF-8.")
-                }
-                try configData.write(
-                    to: cfgUrl,
-                    options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-                )
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: NSNumber(value: 0o600)],
-                    ofItemAtPath: cfgUrl.path
-                )
-                completionHandler(nil)
-            } catch {
-                completionHandler(error)
-            }
+        guard let container = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: groupId
+        ) else {
+            completionHandler(Self.makeError(1002, "Failed to locate App Group container \(groupId)."))
+            return
         }
+        let cfgUrl = container.appendingPathComponent(filename)
+        do {
+            guard let configData = renderedConfig.data(using: .utf8) else {
+                throw Self.makeError(1003, "Failed to encode rendered config as UTF-8.")
+            }
+            try configData.write(
+                to: cfgUrl,
+                options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+            )
+            try FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: 0o600)],
+                ofItemAtPath: cfgUrl.path
+            )
+        } catch {
+            completionHandler(error)
+            return
+        }
+
+        // Refuse to install default IPv4/DNS routes until the packet-tunnel engine is wired.
+        _ = (tunnelAddress, tunnelSubnetMask, dnsAddress)
+        completionHandler(
+            Self.makeError(
+                1004,
+                "iOS packet-tunnel engine is not wired yet; refusing to install blackhole routes."
+            )
+        )
     }
 
     override func stopTunnel(
