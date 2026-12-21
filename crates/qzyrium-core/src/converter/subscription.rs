@@ -55,7 +55,31 @@ fn is_clash_yaml(content: &str) -> bool {
     .any(|key| parsed.contains_key(*key))
 }
 
+#[derive(Clone, Debug)]
+pub struct SubscriptionConvertOptions {
+    pub include_auto_group: bool,
+    pub auto_interval_secs: u64,
+    pub auto_max_candidates: Option<usize>,
+}
+
+impl Default for SubscriptionConvertOptions {
+    fn default() -> Self {
+        Self {
+            include_auto_group: true,
+            auto_interval_secs: 300,
+            auto_max_candidates: None,
+        }
+    }
+}
+
 pub fn convert_subscription(content: &str) -> Result<String> {
+    convert_subscription_with_options(content, &SubscriptionConvertOptions::default())
+}
+
+pub fn convert_subscription_with_options(
+    content: &str,
+    opts: &SubscriptionConvertOptions,
+) -> Result<String> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     if is_clash_yaml(content) {
         return Ok(content.into());
@@ -126,16 +150,38 @@ pub fn convert_subscription(content: &str) -> Result<String> {
         }
     };
     let select = pick_unique_group("PROXY", "QZYRIUM-PROXY", &mut seen);
-    let auto = pick_unique_group("AUTO", "QZYRIUM-AUTO", &mut seen);
-    let mut options = vec![json!(auto)];
-    options.extend(names.clone());
+
+    let proxy_groups = if opts.include_auto_group {
+        let auto = pick_unique_group("AUTO", "QZYRIUM-AUTO", &mut seen);
+        let interval = opts.auto_interval_secs.clamp(60, 86_400);
+        let auto_proxies: Vec<Value> = match opts.auto_max_candidates {
+            Some(max) if max > 0 && max < names.len() => names[..max].to_vec(),
+            _ => names.clone(),
+        };
+        let mut options = vec![json!(auto)];
+        options.extend(names.clone());
+        let mut auto_group = json!({
+            "name": auto,
+            "type": "url-test",
+            "url": DEFAULT_DELAY_TEST_URL,
+            "interval": interval,
+            "tolerance": 50,
+            "proxies": auto_proxies,
+        });
+        if interval >= 600 {
+            auto_group["lazy"] = json!(true);
+        }
+        vec![
+            json!({"name": select, "type": "select", "proxies": options}),
+            auto_group,
+        ]
+    } else {
+        vec![json!({"name": select, "type": "select", "proxies": names})]
+    };
 
     Ok(serde_yaml::to_string(&json!({
         "proxies": nodes,
-        "proxy-groups": [
-            {"name": select, "type": "select", "proxies": options},
-            {"name": auto, "type": "url-test", "url": DEFAULT_DELAY_TEST_URL, "interval": 300, "tolerance": 50, "proxies": names}
-        ],
+        "proxy-groups": proxy_groups,
         "rules": [format!("MATCH,{}", select)]
     }))?)
 }

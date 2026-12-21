@@ -57,6 +57,7 @@ private data class ProfilesUiSlice(
     val pendingDeepLinkUrl: String?,
     val pendingDeepLinkName: String?,
     val mixedPort: Int,
+    val defaultUriAutoGroup: Boolean,
 ) {
     val activeProfile: ProfileItem?
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
@@ -71,8 +72,8 @@ fun ProfilesScreen(
     onDeleteProfile: (String) -> Unit,
     onReadProfileYaml: suspend (String) -> String,
     onSaveProfileYaml: suspend (id: String, yaml: String) -> String?,
-    onImportUrl: (url: String, name: String?, sendHwid: Boolean) -> Unit,
-    onImportYaml: (name: String, yaml: String) -> Unit,
+    onImportUrl: (url: String, name: String?, sendHwid: Boolean, includeAutoGroup: Boolean) -> Unit,
+    onImportYaml: (name: String, yaml: String, includeAutoGroup: Boolean) -> Unit,
     onDismissDeepLink: () -> Unit,
     onStartTvImport: () -> Unit,
     onStopTvImport: () -> Unit,
@@ -88,6 +89,7 @@ fun ProfilesScreen(
         state.pendingDeepLinkUrl,
         state.pendingDeepLinkName,
         state.settings.mixedPort,
+        state.settings.uriImportAutoGroup,
     ) {
         ProfilesUiSlice(
             isConnected = isConnected,
@@ -98,6 +100,7 @@ fun ProfilesScreen(
             pendingDeepLinkUrl = state.pendingDeepLinkUrl,
             pendingDeepLinkName = state.pendingDeepLinkName,
             mixedPort = state.settings.mixedPort,
+            defaultUriAutoGroup = state.settings.uriImportAutoGroup,
         )
     }
 
@@ -126,8 +129,8 @@ private fun ProfilesScreenContent(
     onDeleteProfile: (String) -> Unit,
     onReadProfileYaml: suspend (String) -> String,
     onSaveProfileYaml: suspend (id: String, yaml: String) -> String?,
-    onImportUrl: (url: String, name: String?, sendHwid: Boolean) -> Unit,
-    onImportYaml: (name: String, yaml: String) -> Unit,
+    onImportUrl: (url: String, name: String?, sendHwid: Boolean, includeAutoGroup: Boolean) -> Unit,
+    onImportYaml: (name: String, yaml: String, includeAutoGroup: Boolean) -> Unit,
     onDismissDeepLink: () -> Unit,
     onStartTvImport: () -> Unit,
     onStopTvImport: () -> Unit,
@@ -153,6 +156,7 @@ private fun ProfilesScreenContent(
     var nameInput by remember { mutableStateOf("") }
     var yamlInput by remember { mutableStateOf("") }
     var sendHwid by remember { mutableStateOf(false) }
+    var includeAutoGroup by remember(slice.defaultUriAutoGroup) { mutableStateOf(slice.defaultUriAutoGroup) }
 
     val openSafeSupportUrl = remember(context) {
         { rawUrl: String ->
@@ -355,6 +359,8 @@ private fun ProfilesScreenContent(
             onYamlChange = { yamlInput = it },
             sendHwid = sendHwid,
             onToggleSendHwid = { sendHwid = !sendHwid },
+            includeAutoGroup = includeAutoGroup,
+            onToggleIncludeAutoGroup = { includeAutoGroup = !includeAutoGroup },
             errorText = addDialogError,
             onErrorChange = { addDialogError = it },
             onImportUrl = onImportUrl,

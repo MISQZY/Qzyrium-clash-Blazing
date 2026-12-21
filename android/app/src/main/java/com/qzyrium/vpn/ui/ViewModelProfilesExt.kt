@@ -146,6 +146,7 @@ internal fun QzyriumViewModel.performImportSubscription(
     url: String,
     name: String?,
     sendHwid: Boolean,
+    includeAutoGroup: Boolean? = null,
 ) = runProfileImportOp(
     clearDeepLink = true,
     failureFallbackMsg = { msg("Ошибка импорта", "Import failed") },
@@ -156,15 +157,20 @@ internal fun QzyriumViewModel.performImportSubscription(
         customName = name,
         sendHwid = sendHwid,
         proxyPort = activeVpnMixedPort(),
+        includeAutoGroup = includeAutoGroup,
     )
 }
 
-internal fun QzyriumViewModel.performImportLocalYaml(name: String, yaml: String) = runProfileImportOp(
+internal fun QzyriumViewModel.performImportLocalYaml(
+    name: String,
+    yaml: String,
+    includeAutoGroup: Boolean? = null,
+) = runProfileImportOp(
     clearDeepLink = true,
     failureFallbackMsg = { msg("Некорректная конфигурация", "Invalid configuration") },
     successMsg = { item -> msg("Добавлено: ${item.name}", "Added: ${item.name}") },
 ) {
-    repository.importLocalYaml(name, yaml)
+    repository.importLocalYaml(name, yaml, includeAutoGroup = includeAutoGroup)
 }
 
 internal fun QzyriumViewModel.performRefreshProfile(profile: ProfileItem) {

@@ -1,7 +1,8 @@
 use crate::atomic::{ensure_safe_identifier, read_checked, write_atomic, write_atomic_checked, WriteBatch};
 use crate::converter::{
-    compute_hwid_header, convert_subscription, extract_yaml_comment_title, parse_clash_deep_link,
-    parse_metadata, SubscriptionMetadata,
+    compute_hwid_header, convert_subscription, convert_subscription_with_options,
+    extract_yaml_comment_title, parse_clash_deep_link, parse_metadata, SubscriptionConvertOptions,
+    SubscriptionMetadata,
 };
 use crate::models::{AddProfileDto, CustomRuleItem, ProfileItem};
 use crate::net::{
@@ -708,6 +709,23 @@ pub async fn fetch_remote_subscription_with_salt(
     opts: &ProfileFetchOptions,
     machine_salt: Option<&str>,
 ) -> Result<(String, SubscriptionMetadata)> {
+    fetch_remote_subscription_with_salt_and_convert_options(
+        url_str,
+        opts,
+        machine_salt,
+        &SubscriptionConvertOptions::default(),
+    )
+    .await
+}
+
+/// Same as [`fetch_remote_subscription_with_salt`], passing explicit [`SubscriptionConvertOptions`]
+/// when converting non-YAML URI subscription lists.
+pub async fn fetch_remote_subscription_with_salt_and_convert_options(
+    url_str: &str,
+    opts: &ProfileFetchOptions,
+    machine_salt: Option<&str>,
+    convert_opts: &SubscriptionConvertOptions,
+) -> Result<(String, SubscriptionMetadata)> {
     let initial_url = Url::parse(url_str).context("Invalid subscription URL")?;
     validate_subscription_url(&initial_url)?;
 
@@ -798,7 +816,7 @@ pub async fn fetch_remote_subscription_with_salt(
     let buf = read_response_capped(resp, MAX_SUBSCRIPTION_BYTES).await?;
     let raw_text = String::from_utf8(buf).context("Subscription body is not valid UTF-8")?;
 
-    let converted = convert_subscription(&raw_text)
+    let converted = convert_subscription_with_options(&raw_text, convert_opts)
         .with_context(|| "Failed to parse and convert subscription content")?;
 
     Ok((converted, metadata))

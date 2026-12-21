@@ -362,6 +362,65 @@ mod jni_exports {
     /// # Safety
     /// The JVM must supply a valid JNI environment and local references for this call.
     #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_convertSubscriptionWithOptions(
+        mut env: JNIEnv,
+        _: JClass,
+        input: JString,
+        include_auto_group: jboolean,
+        auto_interval_secs: jint,
+        auto_max_candidates: jint,
+    ) -> jstring {
+        jni_catch_string!(env, {
+            let raw = jni_req_str!(env, input);
+            let interval = u64::try_from(auto_interval_secs).unwrap_or(600);
+            let max_nodes = usize::try_from(auto_max_candidates).unwrap_or(0);
+            bridge_convert_subscription_with_options(
+                &raw,
+                include_auto_group != 0,
+                interval,
+                max_nodes,
+            )
+            .ok()
+        })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_fetchSubscriptionWithOptions(
+        mut env: JNIEnv,
+        _: JClass,
+        url: JString,
+        user_agent: JString,
+        hwid_salt: JString,
+        proxy_url: JString,
+        include_auto_group: jboolean,
+        auto_interval_secs: jint,
+        auto_max_candidates: jint,
+    ) -> jstring {
+        jni_catch_string!(env, {
+            let u = jni_str_arg!(env, url);
+            let ua = jni_str_arg!(env, user_agent);
+            let salt = jni_str_arg!(env, hwid_salt);
+            let proxy = jni_str_arg!(env, proxy_url);
+            let interval = u64::try_from(auto_interval_secs).unwrap_or(600);
+            let max_nodes = usize::try_from(auto_max_candidates).unwrap_or(0);
+            Some(bridge_fetch_subscription_with_options(
+                &u,
+                &ua,
+                &salt,
+                &proxy,
+                include_auto_group != 0,
+                interval,
+                max_nodes,
+            ))
+        })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
     pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_runServiceChecks(
         mut env: JNIEnv,
         _: JClass,

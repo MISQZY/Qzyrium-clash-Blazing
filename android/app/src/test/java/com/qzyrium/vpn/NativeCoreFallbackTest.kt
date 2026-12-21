@@ -80,6 +80,69 @@ class NativeCoreFallbackTest {
     }
 
     @Test
+    fun buildFallbackConfigAppliesMobilePowerSaveAndClampsAutoGroups() {
+        val rawYaml = """
+            find-process-mode: strict
+            geodata-loader: standard
+            geo-auto-update: true
+            tcp-concurrent: true
+            keep-alive-idle: 15
+            keep-alive-interval: 10
+            proxies:
+              - name: N1
+                type: ss
+            proxy-groups:
+              - name: PROXY
+                type: select
+                proxies:
+                  - AUTO
+                  - N1
+              - name: AUTO
+                type: url-test
+                url: https://www.gstatic.com/generate_204
+                interval: 120
+                lazy: false
+                proxies:
+                  - N1
+              - name: FB
+                type: fallback
+                interval: 300
+                proxies:
+                  - N1
+              - name: LB
+                type: load-balance
+                interval: 2400
+                proxies:
+                  - N1
+            rules:
+              - MATCH,PROXY
+        """.trimIndent()
+
+        val rendered = NativeCore.buildFallbackConfig(
+            profileYaml = rawYaml,
+            mixedPort = 7895,
+            controllerPort = 9095,
+            logLevel = "warning",
+            autoTestIntervalSec = 1800,
+        )
+
+        assertTrue(rendered.contains("find-process-mode: off"))
+        assertTrue(rendered.contains("geodata-loader: memconservative"))
+        assertTrue(rendered.contains("geo-auto-update: false"))
+        assertTrue(rendered.contains("tcp-concurrent: false"))
+        assertTrue(rendered.contains("keep-alive-idle: 600"))
+        assertTrue(rendered.contains("keep-alive-interval: 60"))
+        assertFalse(rendered.contains("find-process-mode: strict"))
+        assertFalse(rendered.contains("tcp-concurrent: true"))
+        assertFalse(rendered.contains("lazy: false"))
+        assertFalse(rendered.contains("interval: 120"))
+        assertFalse(rendered.contains("interval: 300"))
+        assertTrue(rendered.contains("interval: 1800"))
+        assertTrue(rendered.contains("interval: 2400"))
+        assertTrue(rendered.contains("lazy: true"))
+    }
+
+    @Test
     fun buildFallbackConfigRejectsJsonOrFlowRootMappings() {
         val inputs = listOf(
             """{"mixed-port": 7890, "proxies": []}""",

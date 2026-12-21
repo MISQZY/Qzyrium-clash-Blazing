@@ -64,6 +64,8 @@ class MihomoAndFileIoTest {
         assertTrue(kernel["ipv6"]!!.jsonPrimitive.boolean)
         assertEquals("warning", kernel["logLevel"]!!.jsonPrimitive.content)
         assertTrue(kernel["mobilePowerSave"]!!.jsonPrimitive.boolean)
+        assertEquals(600, kernel["mobileAutoTestIntervalSec"]!!.jsonPrimitive.int)
+        assertEquals(0, kernel["mobileAutoTestMaxNodes"]!!.jsonPrimitive.int)
 
         val secret = kernel["controllerSecret"]!!.jsonPrimitive.content
         assertTrue("controllerSecret must be non-empty", secret.isNotBlank())
@@ -92,10 +94,14 @@ class MihomoAndFileIoTest {
                 dnsOverrideEnabled = true,
                 dnsFakeIp = false,
                 snifferOverrideEnabled = false,
+                autoTestIntervalSec = 1800,
+                autoTestMaxNodes = 16,
             ),
         )
         val minKernel = JsonFormats.Default.decodeFromString<JsonObject>(minimal)["kernel"]!!.jsonObject
         assertEquals("debug", minKernel["logLevel"]!!.jsonPrimitive.content)
+        assertEquals(1800, minKernel["mobileAutoTestIntervalSec"]!!.jsonPrimitive.int)
+        assertEquals(16, minKernel["mobileAutoTestMaxNodes"]!!.jsonPrimitive.int)
         assertEquals("redir-host", minKernel["dns"]!!.jsonObject["enhanced-mode"]!!.jsonPrimitive.content)
         assertNull(minKernel["sniffer"])
         assertFalse(minKernel["allowLan"]!!.jsonPrimitive.boolean)

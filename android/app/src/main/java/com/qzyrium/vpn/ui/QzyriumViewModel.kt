@@ -731,8 +731,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun saveProfileYaml(profileId: String, yaml: String) {
         viewModelScope.launch { saveProfileYamlChecked(profileId, yaml) }
     }
-    fun importSubscription(url: String, name: String?, sendHwid: Boolean = false) = performImportSubscription(url, name, sendHwid)
-    fun importLocalYaml(name: String, yaml: String) = performImportLocalYaml(name, yaml)
+    fun importSubscription(
+        url: String,
+        name: String?,
+        sendHwid: Boolean = false,
+        includeAutoGroup: Boolean? = null,
+    ) = performImportSubscription(url, name, sendHwid, includeAutoGroup)
+    fun importLocalYaml(
+        name: String,
+        yaml: String,
+        includeAutoGroup: Boolean? = null,
+    ) = performImportLocalYaml(name, yaml, includeAutoGroup)
     fun refreshProfile(profile: ProfileItem) = performRefreshProfile(profile)
     suspend fun updateProfileChecked(
         profileId: String,
@@ -843,6 +852,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun setAllowLan(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(allowLan = enabled) }
     fun setAutoConnectOnBoot(enabled: Boolean) = updateSettings { it.copy(autoConnectOnBoot = enabled) }
     fun setAutoUpdateProfiles(enabled: Boolean) = updateSettings { it.copy(autoUpdateProfiles = enabled) }
+    fun setUriImportAutoGroup(enabled: Boolean) = updateSettings { it.copy(uriImportAutoGroup = enabled) }
+    fun setAutoTestIntervalSec(seconds: Int) = updateSettings(reloadVpn = true) {
+        it.copy(autoTestIntervalSec = seconds.coerceIn(300, 86_400))
+    }
+    fun setAutoTestMaxNodes(maxNodes: Int) = updateSettings(reloadVpn = true) {
+        it.copy(autoTestMaxNodes = maxNodes.coerceIn(0, 500))
+    }
     fun setTvOverscan(enabled: Boolean) = updateSettings { it.copy(tvOverscanPadding = enabled) }
     fun setSplitTunnelMode(mode: SplitTunnelMode) = updateSettings(
         reloadVpn = _uiState.value.settings.enableTun,

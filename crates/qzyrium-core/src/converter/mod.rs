@@ -12,8 +12,9 @@ pub use logos::{download_profile_logo, logo_cache_path};
 pub use offline_proxies::parse_offline_proxies;
 pub use subscription::{
     compute_hwid_header, compute_subscription_health, convert_subscription,
-    extract_yaml_comment_title, is_deep_link_url, is_probable_subscription_url,
-    parse_clash_deep_link, parse_metadata, SubscriptionMetadata, DEEP_LINK_SCHEMES,
+    convert_subscription_with_options, extract_yaml_comment_title, is_deep_link_url,
+    is_probable_subscription_url, parse_clash_deep_link, parse_metadata,
+    SubscriptionConvertOptions, SubscriptionMetadata, DEEP_LINK_SCHEMES,
 };
 pub use uri::parse_proxy_uri;
 

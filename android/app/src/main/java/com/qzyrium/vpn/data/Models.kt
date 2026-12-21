@@ -161,6 +161,9 @@ data class AppSettings(
     val customBackgroundPath: String? = null,
     val backgroundEnabled: Boolean = true,
     val backgroundBlur: Int = 0,
+    val uriImportAutoGroup: Boolean = false,
+    val autoTestIntervalSec: Int = 600,
+    val autoTestMaxNodes: Int = 0,
 )
 
 @Serializable

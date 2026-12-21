@@ -66,6 +66,12 @@ class NativeCore {
             "tun",
             "listeners",
             "tunnels",
+            "find-process-mode",
+            "geodata-loader",
+            "geo-auto-update",
+            "tcp-concurrent",
+            "keep-alive-idle",
+            "keep-alive-interval",
         )
 
         @Volatile
@@ -87,6 +93,14 @@ class NativeCore {
 
         @JvmStatic
         external fun convertSubscription(content: String): String?
+
+        @JvmStatic
+        external fun convertSubscriptionWithOptions(
+            content: String,
+            includeAutoGroup: Boolean,
+            autoIntervalSecs: Int,
+            autoMaxCandidates: Int,
+        ): String?
 
         @JvmStatic
         external fun buildConfigWithSettings(
@@ -242,6 +256,17 @@ class NativeCore {
         ): String?
 
         @JvmStatic
+        external fun fetchSubscriptionWithOptions(
+            url: String,
+            userAgent: String,
+            hwidSalt: String,
+            proxyUrl: String,
+            includeAutoGroup: Boolean,
+            autoIntervalSecs: Int,
+            autoMaxCandidates: Int,
+        ): String?
+
+        @JvmStatic
         external fun fetchProfileLogo(url: String, cacheDir: String): String?
 
         @JvmStatic
@@ -383,9 +408,24 @@ class NativeCore {
             userAgent: String = "",
             hwidSalt: String = "",
             proxyUrl: String = "",
+            includeAutoGroup: Boolean = false,
+            autoIntervalSecs: Int = 600,
+            autoMaxCandidates: Int = 0,
         ): SubscriptionFetchResultDto? =
             callNativeJson("fetchSubscription", logDecodeError = true) {
-                fetchSubscription(url, userAgent, hwidSalt, proxyUrl)
+                try {
+                    fetchSubscriptionWithOptions(
+                        url,
+                        userAgent,
+                        hwidSalt,
+                        proxyUrl,
+                        includeAutoGroup,
+                        autoIntervalSecs,
+                        autoMaxCandidates,
+                    )
+                } catch (_: UnsatisfiedLinkError) {
+                    fetchSubscription(url, userAgent, hwidSalt, proxyUrl)
+                }
             }
 
         fun safeFetchProfileLogo(url: String, cacheDir: String): String? =
@@ -492,8 +532,21 @@ class NativeCore {
             keyLenBytes: Int = 32,
         ): ByteArray = BackupCryptoFallback.pbkdf2HmacSha256(passwordBytes, salt, iterations, keyLenBytes)
 
-        fun safeConvertSubscription(raw: String): String {
+        fun safeConvertSubscription(
+            raw: String,
+            includeAutoGroup: Boolean = false,
+            autoIntervalSecs: Int = 600,
+            autoMaxCandidates: Int = 0,
+        ): String {
             if (isLoaded) {
+                val withOpts = try {
+                    convertSubscriptionWithOptions(raw, includeAutoGroup, autoIntervalSecs, autoMaxCandidates)
+                } catch (_: UnsatisfiedLinkError) {
+                    null
+                } catch (_: Throwable) {
+                    null
+                }
+                if (!withOpts.isNullOrBlank()) return withOpts
                 runCatching { convertSubscription(raw) }
                     .getOrNull()
                     ?.takeIf { it.isNotBlank() }
@@ -516,6 +569,7 @@ class NativeCore {
                 settingsJson = settingsJson,
                 customRulesJson = rulesJson,
                 logLevel = sanitizeLogLevel(settings.logLevel),
+                autoTestIntervalSec = settings.autoTestIntervalSec,
             )
         }
 
@@ -526,6 +580,7 @@ class NativeCore {
             settingsJson: String = "",
             customRulesJson: String = "[]",
             logLevel: String = DEFAULT_LOG_LEVEL,
+            autoTestIntervalSec: Int = 600,
         ): String {
             if (isLoaded) {
                 // Prefer structured result API so exact YAML/settings/rules errors surface to UI/logs.
@@ -564,7 +619,13 @@ class NativeCore {
                     cause,
                 )
             }
-            return buildFallbackConfig(profileYaml, mixedPort, controllerPort, sanitizeLogLevel(logLevel))
+            return buildFallbackConfig(
+                profileYaml,
+                mixedPort,
+                controllerPort,
+                sanitizeLogLevel(logLevel),
+                autoTestIntervalSec,
+            )
         }
 
         fun safeParseSubscriptionMetadata(
@@ -930,11 +991,103 @@ class NativeCore {
                 key.startsWith("external-ui")
         }
 
+        private val AUTO_GROUP_TYPES = setOf("url-test", "fallback", "load-balance")
+
+        private fun clampFallbackProxyGroups(lines: List<String>, minAutoIntervalSec: Int): List<String> {
+            val out = ArrayList<String>(lines.size + 8)
+            var inProxyGroups = false
+            var itemLines = mutableListOf<String>()
+            var itemIndent = -1
+
+            fun flushItem() {
+                if (itemLines.isEmpty()) return
+                val typeLine = itemLines.firstOrNull { line ->
+                    val t = line.trim().removePrefix("-").trim()
+                    t.startsWith("type:")
+                }
+                val gtype = typeLine?.substringAfter(':')?.trim()?.trim('"', '\'')?.lowercase(Locale.US)
+                if (gtype != null && gtype in AUTO_GROUP_TYPES) {
+                    val fieldIndent = if (itemLines.size > 1) {
+                        val nextIndent = itemLines[1].indexOfFirst { !it.isWhitespace() }
+                        if (nextIndent > itemIndent) " ".repeat(nextIndent) else " ".repeat(itemIndent + 2)
+                    } else {
+                        " ".repeat(itemIndent + 2)
+                    }
+                    var hasLazy = false
+                    var hasInterval = false
+                    val adjusted = itemLines.map { line ->
+                        val t = line.trim()
+                        val body = if (t.startsWith("-")) t.removePrefix("-").trim() else t
+                        when {
+                            body.startsWith("lazy:") -> {
+                                hasLazy = true
+                                val prefix = line.substring(0, line.indexOf("lazy:"))
+                                "${prefix}lazy: true"
+                            }
+                            body.startsWith("interval:") -> {
+                                hasInterval = true
+                                val rawVal = body.substringAfter(':').trim().trim('"', '\'').toIntOrNull()
+                                if (rawVal == null || rawVal < minAutoIntervalSec) {
+                                    val prefix = line.substring(0, line.indexOf("interval:"))
+                                    "${prefix}interval: $minAutoIntervalSec"
+                                } else {
+                                    line
+                                }
+                            }
+                            else -> line
+                        }
+                    }.toMutableList()
+                    if (!hasLazy) adjusted.add("${fieldIndent}lazy: true")
+                    if (!hasInterval) adjusted.add("${fieldIndent}interval: $minAutoIntervalSec")
+                    out.addAll(adjusted)
+                } else {
+                    out.addAll(itemLines)
+                }
+                itemLines = mutableListOf()
+                itemIndent = -1
+            }
+
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    if (inProxyGroups && itemLines.isNotEmpty()) {
+                        itemLines.add(line)
+                    } else {
+                        out.add(line)
+                    }
+                    continue
+                }
+                val indent = line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                if (indent == 0) {
+                    if (inProxyGroups) flushItem()
+                    inProxyGroups = trimmed.startsWith("proxy-groups:")
+                    out.add(line)
+                    continue
+                }
+                if (!inProxyGroups) {
+                    out.add(line)
+                    continue
+                }
+                if (trimmed.startsWith("-") && (itemIndent == -1 || indent <= itemIndent)) {
+                    flushItem()
+                    itemIndent = indent
+                    itemLines.add(line)
+                } else if (itemLines.isNotEmpty()) {
+                    itemLines.add(line)
+                } else {
+                    out.add(line)
+                }
+            }
+            if (inProxyGroups) flushItem()
+            return out
+        }
+
         internal fun buildFallbackConfig(
             profileYaml: String,
             mixedPort: Int,
             controllerPort: Int,
             logLevel: String = DEFAULT_LOG_LEVEL,
+            autoTestIntervalSec: Int = 600,
         ): String {
             val normalizedYaml = profileYaml.trimStart('\uFEFF')
             val firstContentLine = normalizedYaml.lineSequence()
@@ -944,7 +1097,7 @@ class NativeCore {
                 throw IllegalArgumentException("Flow/JSON root YAML mappings are not supported in fallback config builder")
             }
             // Strip conflicting and security-sensitive top-level keys (including their indented child blocks)
-            // from the source YAML so our port/controller/secret/TUN settings always take precedence.
+            // from the source YAML so our port/controller/secret/TUN/mobile-power settings take precedence.
             val cleanedLines = mutableListOf<String>()
             var skippingBlock = false
             for (rawLine in normalizedYaml.lineSequence()) {
@@ -973,7 +1126,8 @@ class NativeCore {
                 skippingBlock = false
                 cleanedLines.add(line)
             }
-            val cleanedBody = cleanedLines.joinToString("\n")
+            val minAutoInterval = autoTestIntervalSec.coerceIn(300, 86_400)
+            val cleanedBody = clampFallbackProxyGroups(cleanedLines, minAutoInterval).joinToString("\n")
             val secret = NetworkClients.sessionControllerSecret
             require(secret.isNotBlank()) { "Session controller secret is empty" }
             val resolvedLogLevel = sanitizeLogLevel(logLevel)
@@ -986,6 +1140,12 @@ class NativeCore {
                 appendLine("external-controller: 127.0.0.1:$controllerPort")
                 appendLine("secret: \"$secret\"")
                 appendLine("ipv6: false")
+                appendLine("find-process-mode: off")
+                appendLine("geodata-loader: memconservative")
+                appendLine("geo-auto-update: false")
+                appendLine("tcp-concurrent: false")
+                appendLine("keep-alive-idle: 600")
+                appendLine("keep-alive-interval: 60")
                 appendLine("tun:")
                 appendLine("  enable: false")
                 appendLine()

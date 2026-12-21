@@ -80,6 +80,8 @@ class MihomoProcessManager(private val context: Context) {
                     put("ipv6", settings.ipv6)
                     put("logLevel", resolvedLogLevel)
                     put("mobilePowerSave", true)
+                    put("mobileAutoTestIntervalSec", settings.autoTestIntervalSec.coerceIn(300, 86_400))
+                    put("mobileAutoTestMaxNodes", settings.autoTestMaxNodes.coerceIn(0, 500))
                     // On non-root Android, VpnService + HevTunBridge owns the TUN interface and forwards
                     // all TCP/UDP/DNS traffic into Mihomo's local mixed-port.
                     putJsonObject("tun") {
@@ -209,6 +211,7 @@ class MihomoProcessManager(private val context: Context) {
                 settingsJson = settingsJson,
                 customRulesJson = rulesJson,
                 logLevel = sanitizeLogLevel(settings.logLevel),
+                autoTestIntervalSec = settings.autoTestIntervalSec,
             )
 
             val configFile = File(runDir, "config.yaml")

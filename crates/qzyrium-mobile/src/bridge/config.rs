@@ -8,7 +8,8 @@ use qzyrium_core::service_check::{
     run_checks_via_proxy, validate_service_check_targets,
 };
 use qzyrium_core::{
-    convert_subscription, ActiveConfigBuilder, CustomRuleItem, SubscriptionMetadata,
+    convert_subscription, convert_subscription_with_options, ActiveConfigBuilder, CustomRuleItem,
+    SubscriptionConvertOptions, SubscriptionMetadata,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Value};
@@ -23,6 +24,20 @@ pub fn checked_ports(mixed: i32, controller: i32) -> Option<(u16, u16)> {
 
 pub fn bridge_convert_subscription(input: &str) -> Result<String, String> {
     convert_subscription(input).map_err(|e| e.to_string())
+}
+
+pub fn bridge_convert_subscription_with_options(
+    input: &str,
+    include_auto_group: bool,
+    auto_interval_secs: u64,
+    auto_max_candidates: usize,
+) -> Result<String, String> {
+    let opts = SubscriptionConvertOptions {
+        include_auto_group,
+        auto_interval_secs,
+        auto_max_candidates: (auto_max_candidates > 0).then_some(auto_max_candidates),
+    };
+    convert_subscription_with_options(input, &opts).map_err(|e| e.to_string())
 }
 
 pub fn bridge_build_config(

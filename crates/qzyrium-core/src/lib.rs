@@ -32,10 +32,11 @@ pub use background::{
 pub use background::{background_url_cache_path, validate_background_url};
 pub use config_builder::{parse_yaml_to_json, ActiveConfigBuilder};
 pub use converter::{
-    compute_hwid_header, compute_subscription_health, convert_subscription, download_emoji_svg,
-    download_profile_logo, emoji_cache_path, is_deep_link_url, is_probable_subscription_url,
-    logo_cache_path, parse_clash_deep_link, parse_metadata, parse_offline_proxies, parse_proxy_uri,
-    split_emoji_segments, SubscriptionMetadata, DEEP_LINK_SCHEMES,
+    compute_hwid_header, compute_subscription_health, convert_subscription,
+    convert_subscription_with_options, download_emoji_svg, download_profile_logo, emoji_cache_path,
+    is_deep_link_url, is_probable_subscription_url, logo_cache_path, parse_clash_deep_link,
+    parse_metadata, parse_offline_proxies, parse_proxy_uri, split_emoji_segments,
+    SubscriptionConvertOptions, SubscriptionMetadata, DEEP_LINK_SCHEMES,
 };
 pub use models::*;
 pub use profile_manager::{fetch_remote_subscription, ProfileFetchOptions, ProfileManager};

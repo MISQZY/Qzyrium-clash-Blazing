@@ -14,7 +14,8 @@ mod updater;
 pub use config::{
     bridge_build_config, bridge_build_config_with_settings,
     bridge_build_config_with_settings_result, bridge_classify_service_check,
-    bridge_convert_subscription, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
+    bridge_convert_subscription, bridge_convert_subscription_with_options,
+    bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
     bridge_parse_subscription_metadata, bridge_run_service_checks,
     bridge_run_service_checks_result, bridge_sanitize_settings_json,
     bridge_service_check_presets, checked_ports,
@@ -22,7 +23,7 @@ pub use config::{
 pub use globe::bridge_resolve_globe_locations;
 pub use remote::{
     bridge_download_and_sanitize_background, bridge_fetch_direct_origin,
-    bridge_fetch_profile_logo, bridge_fetch_subscription,
+    bridge_fetch_profile_logo, bridge_fetch_subscription, bridge_fetch_subscription_with_options,
 };
 pub use rules::{
     bridge_collect_proxy_groups_from_yaml, bridge_merge_rule_overrides,
@@ -412,6 +413,21 @@ mod tests {
         assert_eq!(clamped["download"], i64::MAX);
         assert_eq!(clamped["total"], i64::MAX);
         assert_eq!(clamped["expire"], i64::MAX);
+    }
+
+    #[test]
+    fn convert_subscription_with_options_roundtrips_manual_and_capped_auto() {
+        let uris = "vless://b0e00810-7212-4f36-a3ec-fec0b021d7b3@node1.com:443?type=tcp#A\n\
+                    vless://b0e00810-7212-4f36-a3ec-fec0b021d7b3@node2.com:443?type=tcp#B\n\
+                    vless://b0e00810-7212-4f36-a3ec-fec0b021d7b3@node3.com:443?type=tcp#C";
+        let manual = bridge_convert_subscription_with_options(uris, false, 600, 0).unwrap();
+        assert!(!manual.contains("url-test"));
+        assert!(manual.contains("PROXY"));
+
+        let auto = bridge_convert_subscription_with_options(uris, true, 1800, 2).unwrap();
+        assert!(auto.contains("url-test"));
+        assert!(auto.contains("interval: 1800"));
+        assert!(auto.contains("lazy: true"));
     }
 
     #[test]

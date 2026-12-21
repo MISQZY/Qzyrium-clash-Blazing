@@ -1,4 +1,7 @@
-use qzyrium_core::{convert_subscription, parse_proxy_uri, ActiveConfigBuilder};
+use qzyrium_core::{
+    convert_subscription, convert_subscription_with_options, parse_proxy_uri, ActiveConfigBuilder,
+    SubscriptionConvertOptions,
+};
 
 #[test]
 fn test_parse_vless_uri() {
@@ -40,4 +43,57 @@ fn test_active_config_builder() {
     assert!(rendered.contains("external-controller: 127.0.0.1:9095"));
     assert!(rendered.contains("secret: secret123"));
     assert!(rendered.contains("tun:"));
+}
+
+#[test]
+fn test_subscription_conversion_manual_and_auto_options() {
+    let list = "vless://b0e00810-7212-4f36-a3ec-fec0b021d7b3@node1.com:443?type=tcp#N1\n\
+                vless://b0e00810-7212-4f36-a3ec-fec0b021d7b3@node2.com:443?type=tcp#N2\n\
+                vless://b0e00810-7212-4f36-a3ec-fec0b021d7b3@node3.com:443?type=tcp#N3";
+
+    let manual_yaml = convert_subscription_with_options(
+        list,
+        &SubscriptionConvertOptions {
+            include_auto_group: false,
+            ..Default::default()
+        },
+    )
+    .expect("manual conversion");
+    let manual_doc: serde_json::Value = serde_yaml::from_str(&manual_yaml).unwrap();
+    let manual_groups = manual_doc["proxy-groups"].as_array().unwrap();
+    assert_eq!(manual_groups.len(), 1);
+    assert_eq!(manual_groups[0]["name"], "PROXY");
+    assert_eq!(manual_groups[0]["type"], "select");
+    assert_eq!(manual_groups[0]["proxies"], serde_json::json!(["N1", "N2", "N3"]));
+
+    let auto_yaml = convert_subscription_with_options(
+        list,
+        &SubscriptionConvertOptions {
+            include_auto_group: true,
+            auto_interval_secs: 1800,
+            auto_max_candidates: Some(2),
+        },
+    )
+    .expect("auto conversion");
+    let auto_doc: serde_json::Value = serde_yaml::from_str(&auto_yaml).unwrap();
+    let auto_groups = auto_doc["proxy-groups"].as_array().unwrap();
+    assert_eq!(auto_groups.len(), 2);
+    assert_eq!(auto_groups[0]["proxies"], serde_json::json!(["AUTO", "N1", "N2", "N3"]));
+    assert_eq!(auto_groups[1]["type"], "url-test");
+    assert_eq!(auto_groups[1]["interval"], 1800);
+    assert_eq!(auto_groups[1]["lazy"], true);
+    assert_eq!(auto_groups[1]["proxies"], serde_json::json!(["N1", "N2"]));
+
+    // Existing Clash YAML must be returned verbatim regardless of options.
+    let raw_clash = "proxies:\n  - name: KeepMe\n    type: direct\nrules:\n  - MATCH,KeepMe\n";
+    let passthrough = convert_subscription_with_options(
+        raw_clash,
+        &SubscriptionConvertOptions {
+            include_auto_group: false,
+            auto_interval_secs: 3600,
+            auto_max_candidates: Some(1),
+        },
+    )
+    .unwrap();
+    assert_eq!(passthrough, raw_clash);
 }

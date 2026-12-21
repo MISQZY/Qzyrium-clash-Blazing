@@ -164,6 +164,8 @@ class AppRepository(private val context: Context) {
                 backgroundBlur = settings.backgroundBlur.coerceIn(0, MAX_BACKGROUND_BLUR),
                 selectedGroupProxies = safeSelected,
                 customBackgroundPath = confinedBgPath,
+                autoTestIntervalSec = settings.autoTestIntervalSec.coerceIn(300, 86_400),
+                autoTestMaxNodes = settings.autoTestMaxNodes.coerceIn(0, 500),
             )
         }
 
@@ -694,12 +696,28 @@ class AppRepository(private val context: Context) {
         safeProfiles.size
     }
 
+    private fun yamlHasUrlTestGroup(yaml: String?): Boolean {
+        if (yaml.isNullOrBlank()) return false
+        return yaml.lineSequence().any { raw ->
+            val t = raw.trim().removePrefix("-").trim()
+            t.startsWith("type:") && t.substringAfter(':').trim().trim('"', '\'').equals("url-test", ignoreCase = true)
+        }
+    }
+
     suspend fun importLocalYaml(
         name: String,
         rawContent: String,
+        includeAutoGroup: Boolean? = null,
     ): Result<ProfileItem> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
-            val converted = NativeCore.safeConvertSubscription(rawContent.trim())
+            val settings = loadSettings()
+            val effectiveIncludeAuto = includeAutoGroup ?: settings.uriImportAutoGroup
+            val converted = NativeCore.safeConvertSubscription(
+                raw = rawContent.trim(),
+                includeAutoGroup = effectiveIncludeAuto,
+                autoIntervalSecs = settings.autoTestIntervalSec,
+                autoMaxCandidates = settings.autoTestMaxNodes,
+            )
             require(converted.isNotBlank()) { "Configuration content is empty" }
             val id = UUID.randomUUID().toString()
             val item = ProfileItem(
@@ -723,6 +741,7 @@ class AppRepository(private val context: Context) {
         sendHwid: Boolean = false,
         existingId: String? = null,
         proxyPort: Int? = null,
+        includeAutoGroup: Boolean? = null,
     ): Result<ProfileItem> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val cleanUrl = url.trim()
@@ -739,6 +758,9 @@ class AppRepository(private val context: Context) {
             }
 
             val settings = loadSettings()
+            val effectiveIncludeAuto = includeAutoGroup
+                ?: existingId?.let { eid -> yamlHasUrlTestGroup(readProfileYaml(eid)) }
+                ?: settings.uriImportAutoGroup
             val ua = sanitizeUserAgent(settings.userAgent)
             val validProxyPort = proxyPort?.takeIf { it in 1024..65535 }
 
@@ -748,6 +770,9 @@ class AppRepository(private val context: Context) {
                     userAgent = ua,
                     hwidSalt = if (sendHwid) computeDeviceHwidSalt() else "",
                     proxyUrl = validProxyPort?.let { "http://127.0.0.1:$it" }.orEmpty(),
+                    includeAutoGroup = effectiveIncludeAuto,
+                    autoIntervalSecs = settings.autoTestIntervalSec,
+                    autoMaxCandidates = settings.autoTestMaxNodes,
                 )
             } else {
                 null
@@ -823,7 +848,12 @@ class AppRepository(private val context: Context) {
                 }
 
                 raw = fetched.bodyBytes.toString(Charsets.UTF_8)
-                converted = NativeCore.safeConvertSubscription(raw)
+                converted = NativeCore.safeConvertSubscription(
+                    raw = raw,
+                    includeAutoGroup = effectiveIncludeAuto,
+                    autoIntervalSecs = settings.autoTestIntervalSec,
+                    autoMaxCandidates = settings.autoTestMaxNodes,
+                )
                 require(converted.isNotBlank()) { "Converted profile is empty" }
 
                 headersMap = fetched.headersMap

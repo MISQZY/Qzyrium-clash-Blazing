@@ -51,6 +51,7 @@ import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
+import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
@@ -81,6 +82,9 @@ internal fun SettingsMihomoCoreCard(
     onDelayTimeoutTextChange: (String) -> Unit,
     onUaTextChange: (String) -> Unit,
     onSetLogLevel: (String) -> Unit,
+    onSetUriImportAutoGroup: (Boolean) -> Unit,
+    onSetAutoTestIntervalSec: (Int) -> Unit,
+    onSetAutoTestMaxNodes: (Int) -> Unit,
     onOpenConfigPreview: () -> Unit,
     onOpenTvPortsDialog: () -> Unit,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String, delayTimeoutMs: Int) -> Boolean,
@@ -156,6 +160,64 @@ internal fun SettingsMihomoCoreCard(
             selectedId = currentLogLevel,
             options = logLevelOptions,
             onSelect = onSetLogLevel,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        QzyriumToggleRow(
+            title = tr("AUTO-группа при импорте URI", "Create AUTO group for URI imports"),
+            description = tr(
+                "По умолчанию выключено для экономии батареи (ручной выбор сервера, без фоновых проверок).",
+                "Off by default to save battery (manual selection without background checks).",
+            ),
+            checked = s.uriImportAutoGroup,
+            onToggle = { onSetUriImportAutoGroup(!s.uriImportAutoGroup) },
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        val intervalOptions = listOf(
+            "600" to tr("10 мин", "10 min"),
+            "1800" to tr("30 мин", "30 min"),
+            "3600" to tr("60 мин", "60 min"),
+        )
+        val normalizedInterval = when {
+            s.autoTestIntervalSec >= 3600 -> "3600"
+            s.autoTestIntervalSec >= 1800 -> "1800"
+            else -> "600"
+        }
+        DesktopSelectSettingRow(
+            title = tr("Интервал автопроверок", "AUTO check interval"),
+            hint = tr(
+                "Минимальная частота фоновых тестов url-test / fallback / load-balance",
+                "Minimum interval for lazy url-test / fallback / load-balance checks",
+            ),
+            selectedId = normalizedInterval,
+            options = intervalOptions,
+            onSelect = { raw -> raw.toIntOrNull()?.let(onSetAutoTestIntervalSec) },
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        val maxNodesOptions = listOf(
+            "0" to tr("Все", "All"),
+            "8" to "8",
+            "16" to "16",
+            "32" to "32",
+        )
+        val normalizedMaxNodes = when (s.autoTestMaxNodes) {
+            8, 16, 32 -> s.autoTestMaxNodes.toString()
+            else -> "0"
+        }
+        DesktopSelectSettingRow(
+            title = tr("Лимит кандидатов AUTO", "AUTO candidate limit"),
+            hint = tr(
+                "Ограничивает число тестируемых нод в url-test без внешних провайдеров",
+                "Caps inline leaf nodes tested by url-test groups without providers",
+            ),
+            selectedId = normalizedMaxNodes,
+            options = maxNodesOptions,
+            onSelect = { raw -> raw.toIntOrNull()?.let(onSetAutoTestMaxNodes) },
         )
 
         Spacer(Modifier.height(10.dp))

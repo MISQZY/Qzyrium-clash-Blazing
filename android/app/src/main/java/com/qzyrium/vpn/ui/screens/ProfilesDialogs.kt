@@ -238,10 +238,12 @@ internal fun AddProfileDialog(
     onYamlChange: (String) -> Unit,
     sendHwid: Boolean,
     onToggleSendHwid: () -> Unit,
+    includeAutoGroup: Boolean,
+    onToggleIncludeAutoGroup: () -> Unit,
     errorText: String?,
     onErrorChange: (String?) -> Unit,
-    onImportUrl: (url: String, name: String?, sendHwid: Boolean) -> Unit,
-    onImportYaml: (name: String, yaml: String) -> Unit,
+    onImportUrl: (url: String, name: String?, sendHwid: Boolean, includeAutoGroup: Boolean) -> Unit,
+    onImportYaml: (name: String, yaml: String, includeAutoGroup: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
@@ -262,7 +264,7 @@ internal fun AddProfileDialog(
                 } else if (!trimmedUrl.startsWith("https://", ignoreCase = true)) {
                     onErrorChange(invalidUrlMsg)
                 } else {
-                    onImportUrl(trimmedUrl, nameInput.trim().ifBlank { null }, sendHwid)
+                    onImportUrl(trimmedUrl, nameInput.trim().ifBlank { null }, sendHwid, includeAutoGroup)
                     onUrlChange("")
                     onNameChange("")
                     onDismiss()
@@ -271,7 +273,7 @@ internal fun AddProfileDialog(
                 if (yamlInput.isBlank()) {
                     onErrorChange(emptyYamlMsg)
                 } else {
-                    onImportYaml(nameInput.trim().ifBlank { localDefaultName }, yamlInput)
+                    onImportYaml(nameInput.trim().ifBlank { localDefaultName }, yamlInput, includeAutoGroup)
                     onYamlChange("")
                     onNameChange("")
                     onDismiss()
@@ -327,6 +329,19 @@ internal fun AddProfileDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        QzyriumToggleRow(
+            title = tr("Автовыбор сервера (AUTO)", "Auto server selection (AUTO)"),
+            description = tr(
+                "Только для списков URI. Выключите для ручного выбора без фоновых проверок (готовый Clash YAML не изменяется).",
+                "For URI lists only. Disable for manual selection without background checks (Clash YAML is kept as-is).",
+            ),
+            checked = includeAutoGroup,
+            onToggle = onToggleIncludeAutoGroup,
+            titleColor = c.mutedForeground,
+            titleFontWeight = FontWeight.Normal,
+            horizontalPadding = 4.dp,
+            verticalPadding = 4.dp,
+        )
         errorText?.let { errText ->
             Text(
                 text = errText,

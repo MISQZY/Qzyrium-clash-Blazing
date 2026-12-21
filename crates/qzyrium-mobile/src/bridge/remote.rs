@@ -3,8 +3,11 @@ use super::{err_json, ok_json, run_blocking_async, SERIALIZATION_ERROR_JSON};
 use qzyrium_core::converter::{download_profile_logo, extract_yaml_comment_title};
 use qzyrium_core::geo::fetch_direct_origin;
 use qzyrium_core::net::{is_security_policy_error, validate_external_url};
-use qzyrium_core::profile_manager::fetch_remote_subscription_with_salt;
-use qzyrium_core::{download_and_sanitize_background, validate_background_url, ProfileFetchOptions};
+use qzyrium_core::profile_manager::fetch_remote_subscription_with_salt_and_convert_options;
+use qzyrium_core::{
+    download_and_sanitize_background, validate_background_url, ProfileFetchOptions,
+    SubscriptionConvertOptions,
+};
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -86,6 +89,18 @@ pub fn bridge_fetch_subscription(
     hwid_salt: &str,
     proxy_url: &str,
 ) -> String {
+    bridge_fetch_subscription_with_options(url, user_agent, hwid_salt, proxy_url, true, 300, 0)
+}
+
+pub fn bridge_fetch_subscription_with_options(
+    url: &str,
+    user_agent: &str,
+    hwid_salt: &str,
+    proxy_url: &str,
+    include_auto_group: bool,
+    auto_interval_secs: u64,
+    auto_max_candidates: usize,
+) -> String {
     let url_trimmed = url.trim();
     if url_trimmed.is_empty() {
         return err_json("Subscription URL must not be empty");
@@ -115,14 +130,24 @@ pub fn bridge_fetch_subscription(
     };
     let url_owned = parsed_url.to_string();
     let salt_owned = (!salt_trimmed.is_empty()).then(|| salt_trimmed.to_string());
+    let convert_opts = SubscriptionConvertOptions {
+        include_auto_group,
+        auto_interval_secs,
+        auto_max_candidates: (auto_max_candidates > 0).then_some(auto_max_candidates),
+    };
 
     let result = run_blocking_async(
         Duration::from_secs(45),
         "Fetch subscription",
         async move {
-            fetch_remote_subscription_with_salt(&url_owned, &opts, salt_owned.as_deref())
-                .await
-                .map_err(|e| (is_security_policy_error(&e), e.to_string()))
+            fetch_remote_subscription_with_salt_and_convert_options(
+                &url_owned,
+                &opts,
+                salt_owned.as_deref(),
+                &convert_opts,
+            )
+            .await
+            .map_err(|e| (is_security_policy_error(&e), e.to_string()))
         },
     );
 
