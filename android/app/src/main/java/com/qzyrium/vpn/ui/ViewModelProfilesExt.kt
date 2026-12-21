@@ -5,7 +5,6 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.VpnConnectionState
-import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.tv.TvWebImportServer
 import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -299,7 +298,7 @@ internal fun QzyriumViewModel.performStartTvWebImport() {
             val server = TvWebImportServer(
                 onImportUrl = { url, name ->
                     val trimmed = url.trim()
-                    if (trimmed.isHttpUrl()) {
+                    if (trimmed.startsWith("https://", ignoreCase = true)) {
                         importSubscription(trimmed, name, sendHwid = false)
                     } else {
                         // Support pasting vless://, ss://, trojan://, vmess:// share links in URL box

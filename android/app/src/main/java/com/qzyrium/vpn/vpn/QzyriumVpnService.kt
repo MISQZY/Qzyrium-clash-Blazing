@@ -27,6 +27,7 @@ import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
@@ -231,6 +232,15 @@ class QzyriumVpnService : VpnService() {
 
     @Volatile
     private var activeMixedPort: Int = AppConstants.DEFAULT_MIXED_PORT
+
+    @Volatile
+    private var activeTunIpv6: Boolean = false
+
+    @Volatile
+    private var activeTunSplitTunnelMode: SplitTunnelMode = SplitTunnelMode.DISABLED
+
+    @Volatile
+    private var activeTunSplitTunnelPackages: Set<String> = emptySet()
 
     private val transitionGen = AtomicLong(0L)
 
@@ -575,6 +585,9 @@ class QzyriumVpnService : VpnService() {
             HevTunBridge.stop()
             runCatching { vpnInterface?.close() }
             vpnInterface = null
+            activeTunIpv6 = false
+            activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+            activeTunSplitTunnelPackages = emptySet()
         }
         processManager.stopImmediate()
         val cur = _snapshot.value
@@ -741,15 +754,16 @@ class QzyriumVpnService : VpnService() {
         }
 
         if (!ready) {
-            appendLog("warning", "VPN core controller did not respond in time; continuing monitor", "app")
-        } else {
-            for ((group, node) in settings.selectedGroupProxies) {
-                if (node.isNotBlank()) {
-                    apiClient.selectProxy(group, node)
-                }
-            }
-            apiClient.setMode(settings.mode)
+            return Result.failure(
+                IllegalStateException("VPN core controller did not respond in time."),
+            )
         }
+        for ((group, node) in settings.selectedGroupProxies) {
+            if (node.isNotBlank()) {
+                apiClient.selectProxy(group, node)
+            }
+        }
+        apiClient.setMode(settings.mode)
         return Result.success(Unit)
     }
 
@@ -795,6 +809,9 @@ class QzyriumVpnService : VpnService() {
                         if (vpnInterface === pfd) vpnInterface = null
                         bridgeFailed = true
                     } else {
+                        activeTunIpv6 = settings.ipv6
+                        activeTunSplitTunnelMode = settings.splitTunnelMode
+                        activeTunSplitTunnelPackages = settings.splitTunnelPackages.toSet()
                         establishedFd = pfd.fd
                     }
                 }
@@ -935,11 +952,26 @@ class QzyriumVpnService : VpnService() {
                         }
                         if (settings.enableTun) {
                             val tunStillHealthy = synchronized(tunLock) {
-                                vpnInterface != null && HevTunBridge.isRunning && activeMixedPort == settings.mixedPort
+                                vpnInterface != null &&
+                                    HevTunBridge.isRunning &&
+                                    activeMixedPort == settings.mixedPort &&
+                                    activeTunIpv6 == settings.ipv6 &&
+                                    activeTunSplitTunnelMode == settings.splitTunnelMode &&
+                                    activeTunSplitTunnelPackages == settings.splitTunnelPackages.toSet()
                             }
                             if (!tunStillHealthy && !ensureTunAndBridgeLocked(settings, profile.name, expectedGen)) {
                                 restartFinishedPermanently = true
                                 return@withLock
+                            }
+                        } else {
+                            networkMonitor.unregister()
+                            synchronized(tunLock) {
+                                HevTunBridge.stop()
+                                runCatching { vpnInterface?.close() }
+                                vpnInterface = null
+                                activeTunIpv6 = false
+                                activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+                                activeTunSplitTunnelPackages = emptySet()
                             }
                         }
                         activeControllerPort = settings.controllerPort
@@ -1052,6 +1084,9 @@ class QzyriumVpnService : VpnService() {
             HevTunBridge.stop()
             runCatching { vpnInterface?.close() }
             vpnInterface = null
+            activeTunIpv6 = false
+            activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+            activeTunSplitTunnelPackages = emptySet()
         }
         processManager.stop()
     }

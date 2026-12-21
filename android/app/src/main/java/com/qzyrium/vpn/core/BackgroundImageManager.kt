@@ -336,6 +336,7 @@ object BackgroundImageManager {
                         FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
                             nativeBmp.compress(Bitmap.CompressFormat.PNG, 90, out)
                         }
+                        nativeFile.delete()
                     }
                 }
                 val img = nativeBmp.asImageBitmap()

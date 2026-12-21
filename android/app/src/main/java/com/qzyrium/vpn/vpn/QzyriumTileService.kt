@@ -43,6 +43,9 @@ class QzyriumTileService : TileService() {
     private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val clickInFlight = AtomicBoolean(false)
 
+    @Volatile
+    private var cachedLanguage: String = ""
+
     override fun onStartListening() {
         super.onStartListening()
         syncTileState()
@@ -81,6 +84,7 @@ class QzyriumTileService : TileService() {
                     val repo = AppRepository(applicationContext)
                     repo.loadSettings() to (repo.getActiveProfileWithYaml() != null)
                 }
+                cachedLanguage = settings.language
                 val needsVpnPermission = settings.enableTun && VpnService.prepare(applicationContext) != null
 
                 if (!hasProfile || needsVpnPermission) {
@@ -132,26 +136,41 @@ class QzyriumTileService : TileService() {
     }
 
     private fun syncTileState() {
+        val immediateLang = cachedLanguage
+        applyTileState(immediateLang)
+        tileScope.launch {
+            val lang = withContext(Dispatchers.IO) {
+                runCatching { AppRepository(applicationContext).loadSettings().language }.getOrDefault("")
+            }
+            if (lang != immediateLang) {
+                cachedLanguage = lang
+                applyTileState(lang)
+            }
+        }
+    }
+
+    private fun applyTileState(language: String) {
         val tile = qsTile ?: return
+        val locCtx = localizedContext(this, language)
         val snap = QzyriumVpnService.snapshot.value
-        tile.label = getString(R.string.app_name)
+        tile.label = locCtx.getString(R.string.app_name)
         when (snap.state) {
             VpnConnectionState.CONNECTED -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = snap.activeProfileName.ifBlank { getString(R.string.vpn_status_connected) }
+                    tile.subtitle = snap.activeProfileName.ifBlank { locCtx.getString(R.string.vpn_status_connected) }
                 }
             }
             VpnConnectionState.CONNECTING -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.vpn_status_connecting)
+                    tile.subtitle = locCtx.getString(R.string.vpn_status_connecting)
                 }
             }
             else -> {
                 tile.state = Tile.STATE_INACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.vpn_status_disconnected)
+                    tile.subtitle = locCtx.getString(R.string.vpn_status_disconnected)
                 }
             }
         }

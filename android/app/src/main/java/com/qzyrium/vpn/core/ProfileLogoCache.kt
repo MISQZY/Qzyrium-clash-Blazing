@@ -168,6 +168,9 @@ object ProfileLogoCache {
                                 FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
                                     decodedNative.compress(Bitmap.CompressFormat.PNG, 95, out)
                                 }
+                                if (candidate.canonicalPath != cacheFile.canonicalPath) {
+                                    candidate.delete()
+                                }
                             }
                             val img = decodedNative.asImageBitmap()
                             synchronized(cacheLock) {

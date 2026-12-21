@@ -2,6 +2,7 @@ package com.qzyrium.vpn.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -420,6 +421,10 @@ internal fun ProfilesQrImportDialog(
 ) {
     val context = LocalContext.current
     val qrDefaultName = tr("QR-импорт", "QR Import")
+    val httpRejectedMsg = tr(
+        "Небезопасные ссылки http:// не поддерживаются. Используйте https://",
+        "Insecure http:// URLs are not supported. Use https://",
+    )
     QrScannerDialog(
         onScanned = { scanned ->
             onDismiss()
@@ -433,6 +438,9 @@ internal fun ProfilesQrImportDialog(
                     }
                 }
                 trimmed.startsWith("https://", ignoreCase = true) -> onScannedUrl(trimmed, "")
+                trimmed.startsWith("http://", ignoreCase = true) -> {
+                    Toast.makeText(context, httpRejectedMsg, Toast.LENGTH_LONG).show()
+                }
                 else -> onScannedYaml(trimmed, qrDefaultName)
             }
         },

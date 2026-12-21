@@ -60,12 +60,15 @@ class TvWebImportServerTest {
     }
 
     @Test
-    fun isValidImportUrlAcceptsExternalHttpAndHttpsAndRejectsUnsafeInputs() {
+    fun isValidImportUrlAcceptsHttpsAndShareLinksAndRejectsHttpAndUnsafeInputs() {
         val valid = listOf(
             "https://sub.example.com/clash?token=abc123",
-            "http://sub.example.com:8080/profile.yaml",
             "  https://1.1.1.1/sub  ",
             "https://[2606:4700:4700::1111]/sub",
+            "vless://uuid@example.com:443#Node",
+            "ss://YWVz@1.2.3.4:8388#Node2",
+            "hy2://secret@example.com:443#Hy2",
+            "wireguard://key@example.com:51820#WG",
         )
         for (url in valid) {
             assertTrue("Expected valid URL: $url", TvWebImportServer.isValidImportUrl(url))
@@ -75,10 +78,11 @@ class TvWebImportServerTest {
             "",
             "   ",
             "not-a-url",
+            "http://sub.example.com:8080/profile.yaml",
             "ftp://example.com/sub",
             "javascript:alert(1)",
             "file:///etc/passwd",
-            "vless://uuid@example.com:443#Node",
+            "vless://",
             "https://user:pass@example.com/sub",
             "https://localhost/sub",
             "http://127.0.0.1:8080/sub",

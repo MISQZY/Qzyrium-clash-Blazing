@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.FileIoUtils
+import com.qzyrium.vpn.core.SafeImageLoader
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -30,7 +31,6 @@ import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.ui.AdaptiveQzyriumShell
 import com.qzyrium.vpn.ui.QzyriumViewModel
 import com.qzyrium.vpn.ui.theme.QzyriumTheme
-import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Dispatchers
@@ -255,8 +255,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternalUrl(url: String) {
+        val trimmed = url.trim()
+        if (!SafeImageLoader.isValidHttpsExternalUrl(trimmed)) {
+            viewModel.showToast(
+                localizedMsg(
+                    "Заблокирован небезопасный или некорректный URL",
+                    "Blocked unsafe or invalid external URL",
+                ),
+            )
+            return
+        }
         runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
         }.onFailure {
             viewModel.showToast(
                 localizedMsg(
@@ -417,14 +427,6 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_VIEW) {
             intent.dataString?.let { uri ->
                 viewModel.handleDeepLink(uri)
-            }
-        }
-        if (intent.action == QzyriumAppWidgetProvider.ACTION_WIDGET_CONNECT) {
-            intent.action = null
-            pendingAutoConnectJob?.cancel()
-            pendingAutoConnectJob = lifecycleScope.launch {
-                viewModel.uiState.first { it.initialDataLoaded }
-                startVpnWithPermissionCheck()
             }
         }
         val incomingToken = intent.getStringExtra(EXTRA_INTERNAL_AUTO_CONNECT_TOKEN)

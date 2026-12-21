@@ -15,7 +15,6 @@ object AppConstants {
 
     const val VPN_NOTIFICATION_CHANNEL_ID: String = "qzyrium_vpn_status"
 
-    const val MAX_BACKUP_IMPORT_BYTES: Int = 20 * 1024 * 1024
     const val MAX_THEME_IMPORT_BYTES: Int = 256 * 1024
     const val MAX_LOG_RING_ENTRIES: Int = 250
 

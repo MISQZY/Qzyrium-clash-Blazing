@@ -10,6 +10,7 @@ import com.qzyrium.vpn.core.BackgroundImageManager
 import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.NormalizedCropRect
+import com.qzyrium.vpn.core.SafeImageLoader
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.isActive
@@ -173,6 +174,24 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
                 msg(
                     "URL теста задержки должен начинаться с http:// или https://",
                     "Delay test URL must be a valid http:// or https:// URL",
+                ),
+            )
+            return false
+        }
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            showToast(
+                msg(
+                    "URL теста задержки не должен содержать учётные данные",
+                    "Delay test URL must not contain embedded credentials",
+                ),
+            )
+            return false
+        }
+        if (SafeImageLoader.isBlockedHostSyntax(parsed.host)) {
+            showToast(
+                msg(
+                    "Указан заблокированный хост в URL теста задержки",
+                    "Delay test URL uses a blocked host",
                 ),
             )
             return false

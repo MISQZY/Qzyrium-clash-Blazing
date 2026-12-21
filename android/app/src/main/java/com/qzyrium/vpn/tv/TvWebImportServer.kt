@@ -60,16 +60,23 @@ class TvWebImportServer(
             "hysteria://", "hysteria2://", "hy2://", "tuic://",
             "wg://", "wireguard://", "anytls://",
         )
+        private val URL_SHARE_LINK_PREFIXES = listOf(
+            "vless://", "vmess://", "trojan://", "ss://", "ssr://",
+            "hysteria://", "hysteria2://", "hy2://", "tuic://",
+            "wireguard://", "wg://",
+        )
         private val MARKUP_PREFIXES = listOf("<!doctype", "<html", "<script", "<svg", "<?xml")
 
         internal fun isValidImportUrl(raw: String): Boolean {
             val trimmed = raw.trim()
             if (trimmed.isEmpty() || trimmed.length > MAX_URL_LENGTH) return false
             if (trimmed.any { it.isISOControl() }) return false
+            val lower = trimmed.lowercase()
+            if (URL_SHARE_LINK_PREFIXES.any { lower.startsWith(it) }) {
+                return trimmed.length > trimmed.indexOf("://") + 3
+            }
             val parsed = trimmed.toHttpUrlOrNull() ?: return false
-            val schemeOk = parsed.scheme.equals("https", ignoreCase = true) ||
-                parsed.scheme.equals("http", ignoreCase = true)
-            if (!schemeOk) return false
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
             if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
             val host = parsed.host
             if (!host.contains('.') && !host.contains(':')) return false
@@ -369,8 +376,8 @@ class TvWebImportServer(
                                     renderFormHtml(
                                         expectedToken,
                                         t(
-                                            "Некорректный URL подписки. Введите внешний адрес https:// или http://.",
-                                            "Invalid subscription URL. Please enter a valid external https:// or http:// URL.",
+                                            "Некорректный URL подписки. Введите внешний адрес https:// или ссылку узла (vless://, vmess://, trojan://, ss:// и др.).",
+                                            "Invalid subscription URL. Please enter a valid external https:// URL or a supported share link (vless://, vmess://, trojan://, ss://, etc.).",
                                         ),
                                     ),
                                 )

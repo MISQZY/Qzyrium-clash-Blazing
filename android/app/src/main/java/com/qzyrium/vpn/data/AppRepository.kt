@@ -247,7 +247,7 @@ class AppRepository(private val context: Context) {
                     ?.toIntOrNull()
                     ?.takeIf { it in 1..8760 }
                     ?.let { it * 60 },
-                profileLogo = plainHeader("profile-logo", "x-profile-logo")?.takeIf { it.isValidLogoUrl() },
+                profileLogo = plainHeader("profile-logo", "x-profile-logo", "profile-icon", "x-profile-icon")?.takeIf { it.isValidLogoUrl() },
                 profileBackground = plainHeader("profile-background", "x-profile-background")?.takeIf { it.isValidLogoUrl() },
                 announce = plainHeader("announce", "profile-announce", "x-announce"),
                 supportUrl = plainHeader("support-url", "x-support-url")?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) },
@@ -581,6 +581,12 @@ class AppRepository(private val context: Context) {
         val safeProfiles = bundle.profiles
             .filter { isSafeId(it.id) }
             .distinctBy { it.id }
+        for (profile in safeProfiles) {
+            val yaml = bundle.profileContents[profile.id]
+            require(!yaml.isNullOrBlank()) {
+                "Backup is missing YAML content for profile '${profile.name}' (${profile.id})"
+            }
+        }
         val validIds = safeProfiles.map { it.id }.toSet()
         val safeThemes = sanitizeBackupCustomThemes(bundle.customThemes, ::parseThemePackJson)
 
@@ -592,26 +598,98 @@ class AppRepository(private val context: Context) {
                 }
                 s.copy(customBackgroundPath = confined)
             }
-            saveSettings(cleanedSettings)
-            for (pack in safeThemes) {
-                val outFile = File(themesDir, "${requireSafeId(pack.id)}.json")
-                writeAtomic(outFile, json.encodeToString(pack))
-            }
-            for ((id, yaml) in bundle.profileContents) {
-                if (id in validIds && yaml.isNotBlank()) {
-                    writeAtomic(profileYamlFile(id), yaml)
+            val validActive = bundle.activeProfileId?.takeIf { it in validIds }
+                ?: safeProfiles.firstOrNull()?.id
+
+            val prevSettingsBytes = settingsFile.takeIf { it.isFile }?.readBytes()
+            val prevIndexBytes = indexFile.takeIf { it.isFile }?.readBytes()
+            val rollbackDir = File(baseDir, ".backup_rollback_${UUID.randomUUID()}")
+            val backedUpThemes = mutableMapOf<File, File>()
+            val createdThemes = mutableListOf<File>()
+            val backedUpProfiles = mutableMapOf<File, File>()
+            val createdProfiles = mutableListOf<File>()
+
+            try {
+                for (pack in safeThemes) {
+                    val outFile = File(themesDir, "${requireSafeId(pack.id)}.json")
+                    if (outFile.isFile) {
+                        val backupFile = File(rollbackDir, "theme_${outFile.name}")
+                        backupFile.parentFile?.mkdirs()
+                        outFile.copyTo(backupFile, overwrite = true)
+                        backedUpThemes[outFile] = backupFile
+                    } else {
+                        createdThemes.add(outFile)
+                    }
+                    writeAtomic(outFile, json.encodeToString(pack))
                 }
+                for (profile in safeProfiles) {
+                    val yaml = bundle.profileContents[profile.id]
+                        ?: error("Backup is missing YAML content for profile '${profile.name}' (${profile.id})")
+                    val outFile = profileYamlFile(profile.id)
+                    if (outFile.isFile) {
+                        val backupFile = File(rollbackDir, "profile_${outFile.name}")
+                        backupFile.parentFile?.mkdirs()
+                        outFile.copyTo(backupFile, overwrite = true)
+                        backedUpProfiles[outFile] = backupFile
+                    } else {
+                        createdProfiles.add(outFile)
+                    }
+                    writeAtomic(outFile, yaml)
+                }
+                // Persist settings.json and profiles_index.json only after all theme/profile files succeed.
+                saveSettings(cleanedSettings)
+                saveIndexLocked(validActive, safeProfiles)
+            } catch (t: Throwable) {
+                for (created in createdThemes) {
+                    runCatching { created.delete() }
+                }
+                for ((target, backup) in backedUpThemes) {
+                    runCatching {
+                        FileIoUtils.writeAtomic(target, allowCopyFallback = true) { out ->
+                            backup.inputStream().use { input -> input.copyTo(out) }
+                        }
+                    }
+                }
+                for (created in createdProfiles) {
+                    runCatching { created.delete() }
+                }
+                for ((target, backup) in backedUpProfiles) {
+                    runCatching {
+                        FileIoUtils.writeAtomic(target, allowCopyFallback = true) { out ->
+                            backup.inputStream().use { input -> input.copyTo(out) }
+                        }
+                    }
+                }
+                runCatching {
+                    if (prevSettingsBytes != null) {
+                        FileIoUtils.writeAtomic(settingsFile, allowCopyFallback = true) { out ->
+                            out.write(prevSettingsBytes)
+                        }
+                    } else {
+                        settingsFile.delete()
+                    }
+                }
+                runCatching {
+                    if (prevIndexBytes != null) {
+                        FileIoUtils.writeAtomic(indexFile, allowCopyFallback = true) { out ->
+                            out.write(prevIndexBytes)
+                        }
+                    } else {
+                        indexFile.delete()
+                    }
+                }
+                throw t
+            } finally {
+                runCatching { rollbackDir.deleteRecursively() }
             }
-            // Remove orphaned YAML files from profiles no longer in the restored index.
+
+            // Remove orphaned YAML files only after the restored settings and index are persisted.
             profilesDir.listFiles { f -> f.isFile && f.extension.equals("yaml", ignoreCase = true) }
                 ?.forEach { file ->
                     if (file.nameWithoutExtension !in validIds) {
                         file.delete()
                     }
                 }
-            val validActive = bundle.activeProfileId?.takeIf { it in validIds }
-                ?: safeProfiles.firstOrNull()?.id
-            saveIndexLocked(validActive, safeProfiles)
         }
         safeProfiles.size
     }
@@ -674,17 +752,26 @@ class AppRepository(private val context: Context) {
             } else {
                 null
             }
-            if (nativeFetch != null && !nativeFetch.ok && nativeFetch.securityPolicy) {
-                error(nativeFetch.error?.takeIf { it.isNotBlank() } ?: "Subscription blocked by security policy")
+            if (nativeFetch != null && !nativeFetch.ok) {
+                error(
+                    nativeFetch.error?.takeIf { it.isNotBlank() }
+                        ?: if (nativeFetch.securityPolicy) {
+                            "Subscription blocked by security policy"
+                        } else {
+                            "Failed to fetch subscription"
+                        },
+                )
             }
 
             val raw: String
             val converted: String
             val headersMap: Map<String, String>
             val meta: SubscriptionMetadataDto
-            if (nativeFetch != null && nativeFetch.ok && !nativeFetch.yaml.isNullOrBlank()) {
-                raw = nativeFetch.yaml
-                converted = nativeFetch.yaml
+            if (nativeFetch != null && nativeFetch.ok) {
+                val nativeYaml = nativeFetch.yaml?.takeIf { it.isNotBlank() }
+                    ?: error("Converted profile is empty")
+                raw = nativeYaml
+                converted = nativeYaml
                 headersMap = emptyMap()
                 meta = nativeFetch.metadata
                     ?: NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
@@ -745,7 +832,7 @@ class AppRepository(private val context: Context) {
             }
             val headerTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() }
             val headerLogo = meta.profileLogo?.trim()?.takeIf { it.isValidLogoUrl() }
-                ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.takeIf { it.isValidLogoUrl() }
+                ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.trim()?.takeIf { it.isValidLogoUrl() }
                 ?: extractYamlCommentLogo(raw)
             val headerBackground = meta.profileBackground?.trim()?.takeIf { it.isValidLogoUrl() }
 

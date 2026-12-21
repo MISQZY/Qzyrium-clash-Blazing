@@ -39,7 +39,6 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_WIDGET_TOGGLE = "com.qzyrium.vpn.action.WIDGET_TOGGLE"
-        const val ACTION_WIDGET_CONNECT = "com.qzyrium.vpn.action.WIDGET_CONNECT"
         private const val TAG = "QzyriumAppWidget"
         private const val WIDGET_FALLBACK_NOTIFICATION_ID = 1043
         internal val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -98,7 +97,6 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
                 }
             } else {
                 Intent(appCtx, MainActivity::class.java).apply {
-                    action = ACTION_WIDGET_CONNECT
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
             }
@@ -195,10 +193,16 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
 
             // When disconnected and user interaction is required (missing profile or VPN consent),
             // bind directly to an Activity PendingIntent so Android 14/15 BAL never blocks it.
+            // Route auto-connect through the non-exported TileAutoConnectActivity trampoline.
             val actionPi = if (!snap.state.isActive && (!hasProfile || needsVpnPerm)) {
-                val connectIntent = Intent(context, MainActivity::class.java).apply {
-                    action = ACTION_WIDGET_CONNECT
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val connectIntent = if (hasProfile) {
+                    Intent(context, TileAutoConnectActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                } else {
+                    Intent(context, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
                 }
                 PendingIntent.getActivity(
                     context,

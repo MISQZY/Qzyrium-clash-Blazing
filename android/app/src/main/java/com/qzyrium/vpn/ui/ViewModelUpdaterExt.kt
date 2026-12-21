@@ -18,9 +18,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -35,6 +35,8 @@ private const val KEY_CACHED_UPDATE_URL = "cached_update_url"
 private const val KEY_CACHED_UPDATE_SHA = "cached_update_sha256"
 private const val KEY_CACHED_UPDATE_NOTES = "cached_update_notes"
 private const val SILENT_UPDATE_MIN_INTERVAL_MS = 6L * 60L * 60L * 1000L
+private const val MAX_UPDATE_REDIRECTS = 5
+private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 private val ALLOWED_UPDATE_HOSTS = setOf(
     "github.com",
     "objects.githubusercontent.com",
@@ -230,6 +232,8 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate(
 private fun isAllowedUpdateUrl(url: String): Boolean {
     val parsed = url.toHttpUrlOrNull() ?: return false
     return parsed.scheme.equals("https", ignoreCase = true) &&
+        parsed.username.isEmpty() &&
+        parsed.password.isEmpty() &&
         parsed.host.trimEnd('.').lowercase(Locale.US) in ALLOWED_UPDATE_HOSTS
 }
 
@@ -253,15 +257,8 @@ private suspend fun QzyriumViewModel.downloadVerifiedApk(downloadUrl: String, ex
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
         .callTimeout(240, TimeUnit.SECONDS)
-        .addNetworkInterceptor { chain ->
-            val reqUrl = chain.request().url
-            if (!reqUrl.scheme.equals("https", ignoreCase = true) ||
-                reqUrl.host.trimEnd('.').lowercase(Locale.US) !in ALLOWED_UPDATE_HOSTS
-            ) {
-                throw IOException("Blocked update redirect to untrusted host: ${reqUrl.host}")
-            }
-            chain.proceed(chain.request())
-        }
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
     val proxyPort = activeVpnMixedPort()?.takeIf { it in 1024..65535 }
     val dlClient = if (proxyPort != null) {
@@ -269,15 +266,45 @@ private suspend fun QzyriumViewModel.downloadVerifiedApk(downloadUrl: String, ex
     } else {
         dlBaseClient
     }
-    val req = Request.Builder()
-        .url(downloadUrl)
-        .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
-        .build()
 
     val maxBytes = 250L * 1024L * 1024L
     val digest = MessageDigest.getInstance("SHA-256")
     try {
-        dlClient.newCall(req).awaitResponse().use { resp ->
+        var currentUrl = downloadUrl.toHttpUrlOrNull() ?: error("Invalid installer download URL")
+        var finalResponse: Response? = null
+        for (hop in 0..MAX_UPDATE_REDIRECTS) {
+            currentCoroutineContext().ensureActive()
+            if (!isAllowedUpdateUrl(currentUrl.toString())) {
+                error("Blocked update redirect to untrusted host: ${currentUrl.host}")
+            }
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+                .build()
+            val resp = dlClient.newCall(req).awaitResponse()
+            if (resp.code in REDIRECT_STATUS_CODES) {
+                val location = resp.use { r ->
+                    r.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                if (hop == MAX_UPDATE_REDIRECTS) {
+                    error("Too many update redirects")
+                }
+                if (location == null) {
+                    error("Missing update redirect location")
+                }
+                val nextUrl = currentUrl.resolve(location)
+                    ?: error("Invalid update redirect URL")
+                if (!isAllowedUpdateUrl(nextUrl.toString())) {
+                    error("Blocked update redirect to untrusted host: ${nextUrl.host}")
+                }
+                currentUrl = nextUrl
+                continue
+            }
+            finalResponse = resp
+            break
+        }
+        val response = finalResponse ?: error("Too many update redirects")
+        response.use { resp ->
             require(resp.isSuccessful) { "HTTP ${resp.code}" }
             val body = resp.body ?: error("Empty installer body")
             val total = body.contentLength()
