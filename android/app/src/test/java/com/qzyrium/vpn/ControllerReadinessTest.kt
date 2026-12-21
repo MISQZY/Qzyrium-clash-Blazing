@@ -1,7 +1,9 @@
 package com.qzyrium.vpn
 
 import com.qzyrium.vpn.vpn.ControllerReadyResult
+import com.qzyrium.vpn.vpn.DirectTunReadyResult
 import com.qzyrium.vpn.vpn.awaitControllerReady
+import com.qzyrium.vpn.vpn.awaitDirectTunActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -113,5 +115,79 @@ class ControllerReadinessTest {
         )
         assertEquals(ControllerReadyResult.CANCELLED, result)
         assertEquals(1, calls.get())
+    }
+
+    @Test
+    fun directTunWaitsForDelayedActivation() = runBlocking {
+        val calls = AtomicInteger(0)
+        val result = awaitDirectTunActive(
+            pollIntervalMs = 5L,
+            totalTimeoutMs = 1_000L,
+            perAttemptTimeoutMs = 200L,
+            isCancelled = { false },
+            isProcessRunning = { true },
+            hasTunStartError = { false },
+            probeTunEnabled = {
+                calls.incrementAndGet() >= 3
+            },
+        )
+        assertEquals(DirectTunReadyResult.ACTIVE, result)
+        assertEquals(3, calls.get())
+    }
+
+    @Test
+    fun directTunFailsFastOnStartErrorAndProcessExit() = runBlocking {
+        val calls = AtomicInteger(0)
+        val hasErr = AtomicBoolean(false)
+        val errResult = awaitDirectTunActive(
+            pollIntervalMs = 5L,
+            totalTimeoutMs = 1_000L,
+            perAttemptTimeoutMs = 200L,
+            isCancelled = { false },
+            isProcessRunning = { true },
+            hasTunStartError = { hasErr.get() },
+            probeTunEnabled = {
+                calls.incrementAndGet()
+                hasErr.set(true)
+                false
+            },
+        )
+        assertEquals(DirectTunReadyResult.START_ERROR, errResult)
+        assertEquals(1, calls.get())
+
+        val exitCalls = AtomicInteger(0)
+        val running = AtomicBoolean(true)
+        val exitResult = awaitDirectTunActive(
+            pollIntervalMs = 5L,
+            totalTimeoutMs = 1_000L,
+            perAttemptTimeoutMs = 200L,
+            isCancelled = { false },
+            isProcessRunning = { running.get() },
+            hasTunStartError = { false },
+            probeTunEnabled = {
+                exitCalls.incrementAndGet()
+                running.set(false)
+                null
+            },
+        )
+        assertEquals(DirectTunReadyResult.PROCESS_EXITED, exitResult)
+        assertEquals(1, exitCalls.get())
+    }
+
+    @Test
+    fun directTunTimesOutWhenNeverEnabled() = runBlocking {
+        val startMs = System.nanoTime() / 1_000_000L
+        val result = awaitDirectTunActive(
+            pollIntervalMs = 10L,
+            totalTimeoutMs = 150L,
+            perAttemptTimeoutMs = 100L,
+            isCancelled = { false },
+            isProcessRunning = { true },
+            hasTunStartError = { false },
+            probeTunEnabled = { false },
+        )
+        val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
+        assertEquals(DirectTunReadyResult.TIMED_OUT, result)
+        assertTrue("Expected timeout near 150ms, got ${elapsedMs}ms", elapsedMs < 1_000L)
     }
 }

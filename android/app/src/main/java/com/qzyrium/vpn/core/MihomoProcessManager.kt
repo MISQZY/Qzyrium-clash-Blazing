@@ -38,7 +38,54 @@ class MihomoProcessManager(private val context: Context) {
         private const val TAG = "MihomoProcessManager"
         private const val PID_FILE_NAME = "mihomo.pid"
         internal const val DIRECT_TUN_INHERITED_FD = 3
+        internal const val PROTECT_SOCK_ENV = "QZYRIUM_PROTECT_SOCK"
+        internal const val PROTECT_HOOK_MARKER = "QZYRIUM_PROTECT_SOCK"
         private val PID_TO_STRING_REGEX = Regex("""pid=(\d+)""")
+
+        /**
+         * Streams [file] in 64KB chunks with overlap to check for an ASCII [marker]
+         * without loading the full `libmihomo.so` binary into memory.
+         */
+        internal fun fileContainsAsciiMarker(file: File, marker: String): Boolean {
+            if (!file.isFile || marker.isEmpty()) return false
+            val needle = marker.toByteArray(Charsets.US_ASCII)
+            val overlap = needle.size - 1
+            val buf = ByteArray(64 * 1024 + overlap)
+            return runCatching {
+                file.inputStream().use { input ->
+                    var carry = 0
+                    while (true) {
+                        val read = input.read(buf, carry, buf.size - carry)
+                        if (read <= 0) break
+                        val total = carry + read
+                        val limit = total - needle.size
+                        var i = 0
+                        while (i <= limit) {
+                            if (buf[i] == needle[0]) {
+                                var matched = true
+                                var j = 1
+                                while (j < needle.size) {
+                                    if (buf[i + j] != needle[j]) {
+                                        matched = false
+                                        break
+                                    }
+                                    j++
+                                }
+                                if (matched) return@use true
+                            }
+                            i++
+                        }
+                        if (overlap > 0 && total > overlap) {
+                            System.arraycopy(buf, total - overlap, buf, 0, overlap)
+                            carry = overlap
+                        } else {
+                            carry = total
+                        }
+                    }
+                    false
+                }
+            }.getOrDefault(false)
+        }
 
         /**
          * Allocation-free fast filter for Mihomo stdout lines when the screen is off and nobody is
@@ -181,6 +228,22 @@ class MihomoProcessManager(private val context: Context) {
     @Volatile
     private var pidFileRef: File? = null
 
+    @Volatile
+    private var protectHookCacheKey: String? = null
+
+    @Volatile
+    private var protectHookCacheValue: Boolean = false
+
+    fun supportsProtectHook(binary: File = resolveCoreBinary()): Boolean {
+        if (!binary.isFile) return false
+        val key = "${binary.absolutePath}:${binary.length()}:${binary.lastModified()}"
+        if (protectHookCacheKey == key) return protectHookCacheValue
+        val supported = fileContainsAsciiMarker(binary, PROTECT_HOOK_MARKER)
+        protectHookCacheKey = key
+        protectHookCacheValue = supported
+        return supported
+    }
+
     fun resolveCoreBinary(): File {
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
         val nativeBin = File(nativeDir, "libmihomo.so")
@@ -216,18 +279,21 @@ class MihomoProcessManager(private val context: Context) {
 
     fun isRunning(): Boolean = managedProcess?.let { isManagedAlive(it) } == true
 
-    private fun buildCoreEnv(runDir: File): Map<String, String> {
+    private fun buildCoreEnv(runDir: File, protectSocketPath: String? = null): Map<String, String> {
         // Tune Go GC for mobile battery life: avoid GC thrashing from overly tight GOGC/GOMEMLIMIT
         // while still bounding heap & OS threads so Android LMK doesn't kill the :vpn process.
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val lowRam = am?.isLowRamDevice == true
-        return mapOf(
-            "SAFE_PATHS" to runDir.absolutePath,
-            "GOGC" to if (lowRam) "75" else "100",
-            "GOMEMLIMIT" to if (lowRam) "48MiB" else "96MiB",
-            "GOMAXPROCS" to Runtime.getRuntime().availableProcessors().coerceIn(1, 2).toString(),
-            "MALLOC_ARENA_MAX" to "2",
-        )
+        val env = LinkedHashMap<String, String>(6)
+        env["SAFE_PATHS"] = runDir.absolutePath
+        env["GOGC"] = if (lowRam) "75" else "100"
+        env["GOMEMLIMIT"] = if (lowRam) "48MiB" else "96MiB"
+        env["GOMAXPROCS"] = Runtime.getRuntime().availableProcessors().coerceIn(1, 2).toString()
+        env["MALLOC_ARENA_MAX"] = "2"
+        if (!protectSocketPath.isNullOrBlank()) {
+            env[PROTECT_SOCK_ENV] = protectSocketPath
+        }
+        return env
     }
 
     suspend fun start(
@@ -237,6 +303,7 @@ class MihomoProcessManager(private val context: Context) {
         customRules: List<CustomRuleItem>,
         directTunFd: Int? = null,
         directTunStackOverride: TunStack? = null,
+        protectSocketPath: String? = null,
         onLogLine: (level: String, message: String) -> Unit,
         shouldAcceptVerboseLogs: () -> Boolean = { true },
         onUnexpectedExit: ((exitCode: Int) -> Unit)? = null,
@@ -293,7 +360,7 @@ class MihomoProcessManager(private val context: Context) {
                 "-f",
                 configFile.absolutePath,
             )
-            val coreEnv = buildCoreEnv(runDir)
+            val coreEnv = buildCoreEnv(runDir, protectSocketPath = protectSocketPath)
 
             val spawned = synchronized(lock) {
                 coroutineContext.ensureActive()

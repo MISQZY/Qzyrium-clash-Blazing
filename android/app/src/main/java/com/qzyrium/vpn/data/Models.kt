@@ -178,7 +178,7 @@ data class AppSettings(
     val autoTestIntervalSec: Int = 600,
     val autoTestMaxNodes: Int = 0,
     val tunEngine: TunEngine = TunEngine.MIHOMO_DIRECT,
-    val tunStack: TunStack = TunStack.MIXED,
+    val tunStack: TunStack = TunStack.GVISOR,
 )
 
 @Serializable

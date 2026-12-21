@@ -4,11 +4,15 @@ import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.TunEngine
 import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.data.VpnServiceSnapshot
+import com.qzyrium.vpn.vpn.TunAppFilterPlan
 import com.qzyrium.vpn.vpn.VpnIpcContract
+import com.qzyrium.vpn.vpn.VpnTunBuilder
+import java.io.File
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -42,7 +46,7 @@ class DirectTunEngineConfigTest {
         val directTun = directJson["kernel"]!!.jsonObject["tun"]!!.jsonObject
         assertTrue(directTun["enable"]!!.jsonPrimitive.boolean)
         assertEquals(3, directTun["fileDescriptor"]!!.jsonPrimitive.int)
-        assertEquals("mixed", directTun["stack"]!!.jsonPrimitive.content)
+        assertEquals("gvisor", directTun["stack"]!!.jsonPrimitive.content)
         assertFalse(directTun["autoRoute"]!!.jsonPrimitive.boolean)
         assertFalse(directTun["strictRoute"]!!.jsonPrimitive.boolean)
     }
@@ -89,7 +93,7 @@ class DirectTunEngineConfigTest {
 
     @Test
     fun tunStackRoundTripsAndOverridesDirectTunJson() {
-        assertEquals(TunStack.MIXED, AppSettings().tunStack)
+        assertEquals(TunStack.GVISOR, AppSettings().tunStack)
         for (stack in TunStack.entries) {
             val encoded = JsonFormats.Default.encodeToString(AppSettings(tunStack = stack))
             val decoded = JsonFormats.Default.decodeFromString<AppSettings>(encoded)
@@ -117,6 +121,71 @@ class DirectTunEngineConfigTest {
         assertEquals(
             "gvisor",
             overridden["kernel"]!!.jsonObject["tun"]!!.jsonObject["stack"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun fileContainsAsciiMarkerDetectsAcrossChunkBoundaryAndRejectsMissing() {
+        val marker = MihomoProcessManager.PROTECT_HOOK_MARKER
+        val markerBytes = marker.toByteArray(Charsets.US_ASCII)
+        val tmpDir = kotlin.io.path.createTempDirectory("qzyrium-marker-test").toFile()
+        try {
+            val crossBoundary = File(tmpDir, "cross.bin")
+            val chunkSize = 64 * 1024
+            val content = ByteArray(chunkSize + 64) { 'A'.code.toByte() }
+            val startPos = chunkSize - (markerBytes.size / 2)
+            System.arraycopy(markerBytes, 0, content, startPos, markerBytes.size)
+            crossBoundary.writeBytes(content)
+            assertTrue(MihomoProcessManager.fileContainsAsciiMarker(crossBoundary, marker))
+
+            val missing = File(tmpDir, "missing.bin")
+            missing.writeBytes(ByteArray(chunkSize + 128) { 'B'.code.toByte() })
+            assertFalse(MihomoProcessManager.fileContainsAsciiMarker(missing, marker))
+            assertFalse(MihomoProcessManager.fileContainsAsciiMarker(File(tmpDir, "nonexistent.bin"), marker))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolveAppFilterPlanHandlesExcludeSelfAcrossSplitTunnelModes() {
+        val self = "com.qzyrium.vpn.debug"
+        val selected = setOf("com.android.chrome", "org.mozilla.firefox", self)
+
+        assertEquals(
+            TunAppFilterPlan(disallowPackages = listOf(self)),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.DISABLED, emptySet(), excludeSelf = true),
+        )
+        assertEquals(
+            TunAppFilterPlan(),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.DISABLED, emptySet(), excludeSelf = false),
+        )
+
+        assertEquals(
+            TunAppFilterPlan(disallowPackages = listOf(self, "com.android.chrome", "org.mozilla.firefox")),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.BYPASS_SELECTED, selected, excludeSelf = true),
+        )
+        assertEquals(
+            TunAppFilterPlan(disallowPackages = listOf("com.android.chrome", "org.mozilla.firefox")),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.BYPASS_SELECTED, selected, excludeSelf = false),
+        )
+
+        assertEquals(
+            TunAppFilterPlan(allowPackages = listOf("com.android.chrome", "org.mozilla.firefox")),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.PROXY_ONLY_SELECTED, selected, excludeSelf = true),
+        )
+        assertEquals(
+            TunAppFilterPlan(allowPackages = listOf("com.android.chrome", "org.mozilla.firefox", self)),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.PROXY_ONLY_SELECTED, selected, excludeSelf = false),
+        )
+
+        assertEquals(
+            TunAppFilterPlan(disallowPackages = listOf(self)),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.PROXY_ONLY_SELECTED, setOf(self), excludeSelf = true),
+        )
+        assertEquals(
+            TunAppFilterPlan(),
+            VpnTunBuilder.resolveAppFilterPlan(self, SplitTunnelMode.PROXY_ONLY_SELECTED, setOf(self), excludeSelf = false),
         )
     }
 }

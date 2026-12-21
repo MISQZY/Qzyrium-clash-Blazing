@@ -243,15 +243,15 @@ internal fun SettingsMihomoCoreCard(
         if (s.tunEngine == TunEngine.MIHOMO_DIRECT) {
             Spacer(Modifier.height(8.dp))
             val tunStackOptions = listOf(
+                TunStack.GVISOR.wireValue to tr("gVisor (Рекомендуемый)", "gVisor (Recommended)"),
                 TunStack.MIXED.wireValue to tr("Mixed (TCP ядро + UDP gVisor)", "Mixed (System TCP + gVisor UDP)"),
                 TunStack.SYSTEM.wireValue to tr("System (Ядро ОС)", "System (OS Kernel)"),
-                TunStack.GVISOR.wireValue to "gVisor (Userspace)",
             )
             DesktopSelectSettingRow(
                 title = tr("Стек Direct TUN", "Direct TUN Stack"),
                 hint = tr(
-                    "Mixed и System передают TCP напрямую в ядро Linux для меньшего расхода CPU и батареи (при ошибке автооткат на gVisor, затем HEV).",
-                    "Mixed and System offload TCP to the Linux kernel for lower CPU/battery (auto-falls back to gVisor, then HEV).",
+                    "gVisor — самый совместимый вариант по умолчанию. Mixed и System передают TCP напрямую в ядро Linux через VpnService.protect() (при ошибке автооткат на gVisor, затем HEV).",
+                    "gVisor is the most compatible default. Mixed and System offload TCP to the Linux kernel via VpnService.protect() (auto-falls back to gVisor, then HEV).",
                 ),
                 selectedId = s.tunStack.wireValue,
                 options = tunStackOptions,

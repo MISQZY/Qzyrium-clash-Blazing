@@ -132,7 +132,7 @@ It is the next-generation native successor to the Electron-based [Qzyrium-clash 
   - **Tablets**: Side `NavigationRail`, two-column dashboard & proxy grids.
   - **Android TV / Google TV**: Leanback launcher & TV banner, D-Pad focused sidebar with overscan margins, 3-column node grid, and built-in **TV Wi-Fi Web Import** server to push subscriptions/URIs straight from your phone browser.
 - **Dual Non-Root TUN Engine**:
-  - **Default — Direct Mihomo TUN FD**: Official Android Mihomo compiled with `with_gvisor,cmfa` tags, supporting selectable `mixed` *(default)*, `system`, or `gvisor` stacks and controller-verified TUN activation.
+  - **Default — Direct Mihomo TUN FD**: Official Android Mihomo compiled with `with_gvisor,cmfa` tags, supporting selectable `gvisor` *(default)*, `mixed`, or `system` stacks and controller-verified TUN activation.
   - **Automatic fallback**: Seamlessly falls back to **`hev-socks5-tunnel`** if Direct TUN cannot initialize.
 - **Mobile Power Hardening**: Explicit Doze state tracking, mobile-optimized Mihomo config (disabled QUIC sniffing / reduced bbolt writes / tuned Go GC), coalesced reloads, bounded delay tests, and idle tile/updater gating.
 - **Everyday Utilities**: Per-app **Split Tunneling**, Quick Settings Tile, Home Screen Widget, boot receiver, pure open-source **CameraX + ZXing** QR scanner (zero Google Play Services), and **7 selectable launcher icons** (`Dark`, `Light`, `Mono Dark`, `Mono Light`, `Sapphire`, `Amethyst`, `Crimson`).

@@ -274,11 +274,16 @@ def build_mihomo_cmfa(
         "x86_64": {"GOARCH": "amd64", "GOAMD64": "v1"},
     }
 
+    protect_hook = ROOT / "scripts" / "android" / "qzyrium_android_protect.go"
+    if not protect_hook.is_file():
+        raise RuntimeError(f"Missing Android protect hook source: {protect_hook}")
+
     print(f"Building {repo} ({resolved_tag}) with tags 'with_gvisor,cmfa' using {go_path} and NDK {ndk_dir}...")
     clone_url = f"https://github.com/{repo}.git"
     with tempfile.TemporaryDirectory(prefix="qzyrium-mihomo-src-") as tmp_dir:
         src_dir = Path(tmp_dir) / "mihomo"
         run(["git", "clone", "--depth", "1", "--branch", resolved_tag, clone_url, str(src_dir)])
+        shutil.copy2(protect_hook, src_dir / "qzyrium_android_protect.go")
 
         for abi in abis:
             arch_env = go_arch_env.get(abi)
@@ -325,6 +330,10 @@ def build_mihomo_cmfa(
             dest_file.chmod(0o755)
             if abi in ("arm64-v8a", "x86_64"):
                 _check_elf64_16k_alignment(dest_file)
+            if b"QZYRIUM_PROTECT_SOCK" not in dest_file.read_bytes():
+                raise RuntimeError(
+                    f"{dest_file.relative_to(ROOT)} is missing QZYRIUM_PROTECT_SOCK protect hook marker"
+                )
             print(f"Built {dest_file.relative_to(ROOT)} ({dest_file.stat().st_size} bytes)")
 
 

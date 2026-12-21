@@ -12,15 +12,54 @@ import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.SplitTunnelMode
 import java.net.InetAddress
 
+internal data class TunAppFilterPlan(
+    val allowPackages: List<String> = emptyList(),
+    val disallowPackages: List<String> = emptyList(),
+)
+
 /**
  * Configures [VpnService.Builder] for Qzyrium's TUN interface, IPv4/IPv6 routes,
  * LAN/multicast exclusions, metered inheritance, and per-app split tunneling.
  */
 internal object VpnTunBuilder {
+    internal fun resolveAppFilterPlan(
+        packageName: String,
+        splitTunnelMode: SplitTunnelMode,
+        splitTunnelPackages: Set<String>,
+        excludeSelf: Boolean,
+    ): TunAppFilterPlan {
+        return when (splitTunnelMode) {
+            SplitTunnelMode.PROXY_ONLY_SELECTED -> {
+                val targets = splitTunnelPackages.filter { it != packageName }
+                if (targets.isNotEmpty()) {
+                    TunAppFilterPlan(
+                        allowPackages = if (excludeSelf) targets else targets + packageName,
+                    )
+                } else {
+                    TunAppFilterPlan(
+                        disallowPackages = if (excludeSelf) listOf(packageName) else emptyList(),
+                    )
+                }
+            }
+            SplitTunnelMode.BYPASS_SELECTED -> {
+                val others = splitTunnelPackages.filter { it != packageName }
+                TunAppFilterPlan(
+                    disallowPackages = if (excludeSelf) listOf(packageName) + others else others,
+                )
+            }
+            SplitTunnelMode.DISABLED -> {
+                TunAppFilterPlan(
+                    disallowPackages = if (excludeSelf) listOf(packageName) else emptyList(),
+                )
+            }
+        }
+    }
+
     fun configure(
         builder: VpnService.Builder,
         packageName: String,
         settings: AppSettings,
+        excludeSelf: Boolean = true,
     ) {
         builder
             .setSession("Qzyrium Clash")
@@ -64,30 +103,33 @@ internal object VpnTunBuilder {
         }
 
         // VpnService.Builder forbids mixing addAllowedApplication and addDisallowedApplication.
-        when (settings.splitTunnelMode) {
-            SplitTunnelMode.PROXY_ONLY_SELECTED -> {
-                val targets = settings.splitTunnelPackages.filter { it != packageName }
-                var addedCount = 0
-                for (pkg in targets) {
-                    if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
-                        addedCount++
-                    }
-                }
-                if (addedCount == 0) {
-                    // No valid installed apps added -> fallback to excluding self so VPN never loops.
-                    runCatching { builder.addDisallowedApplication(packageName) }
-                }
-            }
-            SplitTunnelMode.BYPASS_SELECTED -> {
-                runCatching { builder.addDisallowedApplication(packageName) }
-                for (pkg in settings.splitTunnelPackages) {
-                    if (pkg != packageName) {
-                        runCatching { builder.addDisallowedApplication(pkg) }
-                    }
+        val filterPlan = resolveAppFilterPlan(
+            packageName = packageName,
+            splitTunnelMode = settings.splitTunnelMode,
+            splitTunnelPackages = settings.splitTunnelPackages,
+            excludeSelf = excludeSelf,
+        )
+        if (settings.splitTunnelMode == SplitTunnelMode.PROXY_ONLY_SELECTED && filterPlan.allowPackages.isNotEmpty()) {
+            var addedExternalCount = 0
+            for (pkg in filterPlan.allowPackages) {
+                if (pkg == packageName) continue
+                if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
+                    addedExternalCount++
                 }
             }
-            SplitTunnelMode.DISABLED -> {
+            if (addedExternalCount > 0) {
+                if (!excludeSelf) {
+                    // Required so libmihomo.so's non-protected mixed/system TCP listener SYN-ACKs
+                    // route back into tun0 while protected outbound sockets bypass via VpnService.protect().
+                    runCatching { builder.addAllowedApplication(packageName) }
+                }
+            } else if (excludeSelf) {
+                // No valid installed apps added -> fallback to excluding self so VPN never loops.
                 runCatching { builder.addDisallowedApplication(packageName) }
+            }
+        } else {
+            for (pkg in filterPlan.disallowPackages) {
+                runCatching { builder.addDisallowedApplication(pkg) }
             }
         }
     }
