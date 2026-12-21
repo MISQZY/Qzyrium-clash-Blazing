@@ -733,35 +733,41 @@ class QzyriumVpnService : VpnService() {
             return Result.failure(started.exceptionOrNull() ?: IllegalStateException("Core failed to start"))
         }
 
-        // Wait up to 8s for Clash External Controller readiness
-        var ready = false
-        repeat(32) {
+        // Wait up to 8s for Clash External Controller readiness, stopping on first success.
+        val readiness = awaitControllerReady(
+            isCancelled = {
+                isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen
+            },
+            isProcessRunning = { processManager.isRunning() },
+            probeVersion = { apiClient.getVersion() },
+        )
+
+        when (readiness) {
+            ControllerReadyResult.CANCELLED -> {
+                return Result.failure(CancellationException("VPN startup cancelled"))
+            }
+            ControllerReadyResult.PROCESS_EXITED -> {
+                return Result.failure(
+                    IllegalStateException("VPN core exited during startup. Check Logs for details."),
+                )
+            }
+            ControllerReadyResult.TIMED_OUT -> {
+                return Result.failure(
+                    IllegalStateException("VPN core controller did not respond in time."),
+                )
+            }
+            ControllerReadyResult.READY -> Unit
+        }
+        for ((group, node) in settings.selectedGroupProxies) {
             if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
                 return Result.failure(CancellationException("VPN startup cancelled"))
             }
-            if (!processManager.isRunning()) return@repeat
-            if (apiClient.getVersion() != null) {
-                ready = true
-                return@repeat
-            }
-            delay(250)
-        }
-
-        if (!processManager.isRunning()) {
-            return Result.failure(
-                IllegalStateException("VPN core exited during startup. Check Logs for details."),
-            )
-        }
-
-        if (!ready) {
-            return Result.failure(
-                IllegalStateException("VPN core controller did not respond in time."),
-            )
-        }
-        for ((group, node) in settings.selectedGroupProxies) {
             if (node.isNotBlank()) {
                 apiClient.selectProxy(group, node)
             }
+        }
+        if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+            return Result.failure(CancellationException("VPN startup cancelled"))
         }
         apiClient.setMode(settings.mode)
         return Result.success(Unit)
