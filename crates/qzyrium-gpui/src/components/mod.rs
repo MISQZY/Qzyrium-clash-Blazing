@@ -575,6 +575,38 @@ pub fn reduced_motion() -> bool {
     false
 }
 
+/// Returns `true` when OS battery/energy saver mode is active (cached for 10s on Windows).
+pub fn power_saver_active() -> bool {
+    #[cfg(windows)]
+    {
+        use std::sync::{Mutex, OnceLock};
+        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+        static CACHE: OnceLock<Mutex<(Instant, bool)>> = OnceLock::new();
+        const TTL: Duration = Duration::from_secs(10);
+
+        let now = Instant::now();
+        let cache = CACHE.get_or_init(|| {
+            let mut status = SYSTEM_POWER_STATUS::default();
+            let saver = unsafe { GetSystemPowerStatus(&mut status) }.is_ok()
+                && status.SystemStatusFlag != 0;
+            Mutex::new((now, saver))
+        });
+        let Ok(mut guard) = cache.lock() else {
+            return false;
+        };
+        if now.duration_since(guard.0) >= TTL {
+            let mut status = SYSTEM_POWER_STATUS::default();
+            let saver = unsafe { GetSystemPowerStatus(&mut status) }.is_ok()
+                && status.SystemStatusFlag != 0;
+            *guard = (now, saver);
+        }
+        guard.1
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 pub fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     if t <= 0. || t >= 1. {
         return t.clamp(0., 1.);

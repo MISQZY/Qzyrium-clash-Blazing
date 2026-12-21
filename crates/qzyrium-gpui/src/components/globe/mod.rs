@@ -182,8 +182,18 @@ fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla)
 const REVEAL_SECONDS: f32 = 2.5;
 const DRAG_STALE_SECS: f32 = 0.08;
 const EDGE_FADE_TRIGGER_PX: f32 = 24.0;
-const TWINKLE_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
+const TWINKLE_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+const TWINKLE_POWER_SAVER_INTERVAL: std::time::Duration = std::time::Duration::from_millis(240);
 
+pub(super) fn twinkle_frame_interval(power_saver: bool) -> std::time::Duration {
+    if power_saver {
+        TWINKLE_POWER_SAVER_INTERVAL
+    } else {
+        TWINKLE_FRAME_INTERVAL
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn should_run_twinkle_ticker(
     active: bool,
     running: bool,
@@ -191,6 +201,7 @@ pub(super) fn should_run_twinkle_ticker(
     lite_dashboard: bool,
     low_memory: bool,
     reduced_motion: bool,
+    modal_covered: bool,
     high_fps_playing: bool,
 ) -> bool {
     active
@@ -199,6 +210,7 @@ pub(super) fn should_run_twinkle_ticker(
         && !lite_dashboard
         && !low_memory
         && !reduced_motion
+        && !modal_covered
         && !high_fps_playing
 }
 
@@ -507,6 +519,7 @@ pub struct GlobeView {
     globe_twinkle: bool,
     lite_dashboard: bool,
     low_memory: bool,
+    modal_covered: bool,
     window_active: bool,
     twinkle_epoch: Instant,
     twinkle_ticker: Option<gpui::Task<()>>,
@@ -533,6 +546,7 @@ impl GlobeView {
             globe_twinkle,
             lite_dashboard,
             low_memory,
+            modal_covered,
             globe_version,
             locations,
             highlight_route_id,
@@ -544,6 +558,7 @@ impl GlobeView {
                 s.globe_twinkle,
                 s.lite_dashboard,
                 s.is_low_memory_mode(),
+                s.has_page_modal_open() || s.whats_new_open || s.sysproxy_tun_warning_open,
                 s.globe_version,
                 s.globe_locations.clone(),
                 s.globe_pinned_route
@@ -591,6 +606,8 @@ impl GlobeView {
             let next_twinkle = s.globe_twinkle;
             let next_lite = s.lite_dashboard;
             let next_low_mem = s.is_low_memory_mode();
+            let next_modal_covered =
+                s.has_page_modal_open() || s.whats_new_open || s.sysproxy_tun_warning_open;
             let next_ver = s.globe_version;
             let next_highlight = s
                 .globe_pinned_route
@@ -599,11 +616,18 @@ impl GlobeView {
 
             let twinkle_cfg_changed = this.globe_twinkle != next_twinkle
                 || this.lite_dashboard != next_lite
-                || this.low_memory != next_low_mem;
+                || this.low_memory != next_low_mem
+                || this.modal_covered != next_modal_covered;
             this.globe_twinkle = next_twinkle;
             this.lite_dashboard = next_lite;
             this.low_memory = next_low_mem;
-            if !next_twinkle || next_lite || next_low_mem || !next_running {
+            this.modal_covered = next_modal_covered;
+            if !next_twinkle
+                || next_lite
+                || next_low_mem
+                || next_modal_covered
+                || !next_running
+            {
                 this.twinkle_ticker = None;
             }
 
@@ -683,6 +707,7 @@ impl GlobeView {
             globe_twinkle,
             lite_dashboard,
             low_memory,
+            modal_covered,
             window_active: window.is_window_active(),
             twinkle_epoch: now,
             twinkle_ticker: None,
@@ -712,7 +737,8 @@ impl GlobeView {
         }
         self.twinkle_ticker = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(TWINKLE_FRAME_INTERVAL).await;
+                let interval = twinkle_frame_interval(super::power_saver_active());
+                cx.background_executor().timer(interval).await;
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
@@ -901,6 +927,7 @@ impl Render for GlobeView {
             self.lite_dashboard,
             self.low_memory,
             reduced,
+            self.modal_covered,
             playing || camera_animating,
         );
         self.sync_twinkle_ticker(need_twinkle_ticker, cx);
@@ -1811,29 +1838,39 @@ mod tests {
     #[test]
     fn should_run_twinkle_ticker_respects_all_guards() {
         assert!(should_run_twinkle_ticker(
-            true, true, true, false, false, false, false
+            true, true, true, false, false, false, false, false
         ));
         assert!(!should_run_twinkle_ticker(
-            false, true, true, false, false, false, false
+            false, true, true, false, false, false, false, false
         ));
         assert!(!should_run_twinkle_ticker(
-            true, false, true, false, false, false, false
+            true, false, true, false, false, false, false, false
         ));
         assert!(!should_run_twinkle_ticker(
-            true, true, false, false, false, false, false
+            true, true, false, false, false, false, false, false
         ));
         assert!(!should_run_twinkle_ticker(
-            true, true, true, true, false, false, false
+            true, true, true, true, false, false, false, false
         ));
         assert!(!should_run_twinkle_ticker(
-            true, true, true, false, true, false, false
+            true, true, true, false, true, false, false, false
         ));
         assert!(!should_run_twinkle_ticker(
-            true, true, true, false, false, true, false
+            true, true, true, false, false, true, false, false
         ));
         assert!(!should_run_twinkle_ticker(
-            true, true, true, false, false, false, true
+            true, true, true, false, false, false, true, false
         ));
+        assert!(!should_run_twinkle_ticker(
+            true, true, true, false, false, false, false, true
+        ));
+    }
+
+    #[test]
+    fn twinkle_frame_interval_slows_under_power_saver() {
+        assert_eq!(twinkle_frame_interval(false), TWINKLE_FRAME_INTERVAL);
+        assert_eq!(twinkle_frame_interval(true), TWINKLE_POWER_SAVER_INTERVAL);
+        assert!(TWINKLE_POWER_SAVER_INTERVAL > TWINKLE_FRAME_INTERVAL);
     }
 
     #[test]
