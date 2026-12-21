@@ -268,9 +268,17 @@ impl AppState {
         self.spawn_tokio_default(
             cx,
             move |services| async move {
+                let hooks = services.hooks.clone();
                 let res = services
                     .profiles
-                    .update_stale_auto_remote_profiles(global_interval_mins, opts)
+                    .update_stale_auto_remote_profiles_with_validator(
+                        global_interval_mins,
+                        opts,
+                        move |yaml, rules| {
+                            let hooks = hooks.clone();
+                            async move { hooks.validate_profile_yaml(yaml, rules).await }
+                        },
+                    )
                     .await;
                 let yaml = services
                     .profiles
@@ -358,7 +366,14 @@ impl AppState {
         self.spawn_tokio_default(
             cx,
             move |services| async move {
-                let res = services.profiles.update_all_remote_profiles(opts).await;
+                let hooks = services.hooks.clone();
+                let res = services
+                    .profiles
+                    .update_all_remote_profiles_with_validator(opts, move |yaml, rules| {
+                        let hooks = hooks.clone();
+                        async move { hooks.validate_profile_yaml(yaml, rules).await }
+                    })
+                    .await;
                 let yaml = services
                     .profiles
                     .get_active_profile_content()
@@ -583,28 +598,13 @@ impl AppState {
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
-                let prev_yaml = services.profiles.get_profile_content(&id_c).await.ok();
-                let updated = services
+                let hooks = services.hooks.clone();
+                let (updated, yaml) = services
                     .profiles
-                    .update_profile_with_options(&id_c, opts)
+                    .update_profile_with_validator(&id_c, opts, move |yaml, rules| async move {
+                        hooks.validate_profile_yaml(yaml, rules).await
+                    })
                     .await?;
-                let yaml = services
-                    .profiles
-                    .get_profile_content(&id_c)
-                    .await
-                    .unwrap_or_default();
-                // Validate updated YAML semantically against Mihomo (`mihomo -t`) when supported;
-                // roll back the saved YAML if the remote subscription pushed a broken config.
-                if let Err(err) = services
-                    .hooks
-                    .validate_profile_yaml(yaml.clone(), updated.custom_rules.clone())
-                    .await
-                {
-                    if let Some(ref prev) = prev_yaml {
-                        let _ = services.profiles.save_profile_content(&id_c, prev).await;
-                    }
-                    return Err(err);
-                }
                 Ok((updated, yaml))
             },
             move |res, s, cx| {

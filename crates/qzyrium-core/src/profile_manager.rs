@@ -12,10 +12,12 @@ use crate::settings::{
     DEFAULT_SUBSCRIPTION_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
+use futures_util::stream::{self, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use reqwest::Url;
 use std::collections::HashSet;
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -278,8 +280,50 @@ impl ProfileManager {
     pub async fn update_profile_with_options(
         &self,
         id: &str,
-        mut opts: ProfileFetchOptions,
+        opts: ProfileFetchOptions,
     ) -> Result<ProfileItem> {
+        let (item, _) = self
+            .update_profile_with_validator(id, opts, |_, _| async { Ok(()) })
+            .await?;
+        Ok(item)
+    }
+
+    /// Fetch, validate (`validate_yaml` + caller `validate` hook) **outside** the profiles lock,
+    /// verify the profile snapshot was not concurrently modified, and atomically commit YAML + metadata.
+    pub async fn update_profile_with_validator<V, Fut>(
+        &self,
+        id: &str,
+        opts: ProfileFetchOptions,
+        validate: V,
+    ) -> Result<(ProfileItem, String)>
+    where
+        V: FnOnce(String, Vec<CustomRuleItem>) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        self.update_profile_inner(
+            id,
+            opts,
+            |url, fetch_opts| async move {
+                self.fetch_remote_subscription(&url, &fetch_opts).await
+            },
+            validate,
+        )
+        .await
+    }
+
+    async fn update_profile_inner<F, FFut, V, VFut>(
+        &self,
+        id: &str,
+        mut opts: ProfileFetchOptions,
+        fetch: F,
+        validate: V,
+    ) -> Result<(ProfileItem, String)>
+    where
+        F: FnOnce(String, ProfileFetchOptions) -> FFut,
+        FFut: Future<Output = Result<(String, SubscriptionMetadata)>>,
+        V: FnOnce(String, Vec<CustomRuleItem>) -> VFut,
+        VFut: Future<Output = Result<()>>,
+    {
         ensure_safe_identifier(id)?;
 
         // Per-profile in-flight deduplication (std::sync::Mutex so Drop guard never fails)
@@ -299,8 +343,8 @@ impl ProfileManager {
             g.remove(&guard_id);
         });
 
-        // Snapshot metadata BEFORE releasing the lock for network I/O!
-        let (url, orig_send_hwid, orig_update_via_proxy, orig_custom_ua) = {
+        // Snapshot metadata BEFORE releasing the lock for network I/O and semantic validation!
+        let (url, orig_send_hwid, orig_update_via_proxy, orig_custom_ua, orig_custom_rules) = {
             let lock = self.profiles.lock().await;
             let profile = lock
                 .iter()
@@ -323,11 +367,17 @@ impl ProfileManager {
                 profile.send_hwid,
                 profile.update_via_proxy,
                 profile.custom_ua.clone(),
+                profile.custom_rules.clone(),
             )
         };
 
-        // Perform network I/O without holding `self.profiles` lock!
-        let (content, meta) = self.fetch_remote_subscription(&url, &opts).await?;
+        // Perform network I/O and semantic validation without holding `self.profiles` lock!
+        let (content, meta) = fetch(url.clone(), opts).await?;
+        let yaml_check = content.clone();
+        tokio::task::spawn_blocking(move || validate_yaml(&yaml_check))
+            .await
+            .context("Profile YAML validation task panicked")??;
+        validate(content.clone(), orig_custom_rules.clone()).await?;
 
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         let mut lock = self.profiles.lock().await;
@@ -341,6 +391,7 @@ impl ProfileManager {
             || profile.send_hwid != orig_send_hwid
             || profile.update_via_proxy != orig_update_via_proxy
             || profile.custom_ua != orig_custom_ua
+            || profile.custom_rules != orig_custom_rules
         {
             bail!("Subscription changed during update");
         }
@@ -368,13 +419,26 @@ impl ProfileManager {
         drop(lock);
 
         info!("Profile updated successfully: {}", updated_item.name);
-        Ok(updated_item)
+        Ok((updated_item, content))
     }
 
     pub async fn update_all_remote_profiles(
         &self,
         opts: ProfileFetchOptions,
     ) -> Vec<(String, Result<ProfileItem>)> {
+        self.update_all_remote_profiles_with_validator(opts, |_, _| async { Ok(()) })
+            .await
+    }
+
+    pub async fn update_all_remote_profiles_with_validator<V, Fut>(
+        &self,
+        opts: ProfileFetchOptions,
+        validate: V,
+    ) -> Vec<(String, Result<ProfileItem>)>
+    where
+        V: Fn(String, Vec<CustomRuleItem>) -> Fut + Clone,
+        Fut: Future<Output = Result<()>>,
+    {
         let remote_ids: Vec<String> = self
             .get_profiles()
             .await
@@ -382,7 +446,8 @@ impl ProfileManager {
             .filter(|p| p.profile_type == "remote")
             .map(|p| p.id)
             .collect();
-        self.update_profiles_concurrent(remote_ids, opts).await
+        self.update_profiles_concurrent_with_validator(remote_ids, opts, validate)
+            .await
     }
 
     /// Update only remote profiles eligible for background auto-update (`auto_update != Some(false)`
@@ -392,6 +457,24 @@ impl ProfileManager {
         global_interval_mins: Option<u32>,
         opts: ProfileFetchOptions,
     ) -> Vec<(String, Result<ProfileItem>)> {
+        self.update_stale_auto_remote_profiles_with_validator(
+            global_interval_mins,
+            opts,
+            |_, _| async { Ok(()) },
+        )
+        .await
+    }
+
+    pub async fn update_stale_auto_remote_profiles_with_validator<V, Fut>(
+        &self,
+        global_interval_mins: Option<u32>,
+        opts: ProfileFetchOptions,
+        validate: V,
+    ) -> Vec<(String, Result<ProfileItem>)>
+    where
+        V: Fn(String, Vec<CustomRuleItem>) -> Fut + Clone,
+        Fut: Future<Output = Result<()>>,
+    {
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -403,52 +486,38 @@ impl ProfileManager {
             .filter(|p| is_profile_due_for_auto_update(p, global_interval_mins, now_unix))
             .map(|p| p.id)
             .collect();
-        self.update_profiles_concurrent(stale_ids, opts).await
+        self.update_profiles_concurrent_with_validator(stale_ids, opts, validate)
+            .await
     }
 
-    async fn update_profiles_concurrent(
+    async fn update_profiles_concurrent_with_validator<V, Fut>(
         &self,
         remote_ids: Vec<String>,
         opts: ProfileFetchOptions,
-    ) -> Vec<(String, Result<ProfileItem>)> {
-        use tokio::sync::Semaphore;
-
+        validate: V,
+    ) -> Vec<(String, Result<ProfileItem>)>
+    where
+        V: Fn(String, Vec<CustomRuleItem>) -> Fut + Clone,
+        Fut: Future<Output = Result<()>>,
+    {
         if remote_ids.is_empty() {
             return Vec::new();
         }
-        let sem = Arc::new(Semaphore::new(4));
-        let mut results = Vec::with_capacity(remote_ids.len());
-        let mut futs = Vec::with_capacity(remote_ids.len());
-        for id in remote_ids {
-            let sem_c = sem.clone();
-            let opts_c = opts.clone();
-            futs.push(async move {
-                let _permit = sem_c.acquire().await.ok();
-                let res = self.update_profile_with_options(&id, opts_c).await;
-                (id, res)
-            });
-        }
-        // Run up to 4 subscription refreshes concurrently per wave without requiring extra crates.
-        let mut iter = futs.into_iter();
-        while let Some(f1) = iter.next() {
-            match (iter.next(), iter.next(), iter.next()) {
-                (Some(f2), Some(f3), Some(f4)) => {
-                    let (r1, r2, r3, r4) = tokio::join!(f1, f2, f3, f4);
-                    results.extend([r1, r2, r3, r4]);
+        stream::iter(remote_ids)
+            .map(|id| {
+                let opts_c = opts.clone();
+                let validate_c = validate.clone();
+                async move {
+                    let res = self
+                        .update_profile_with_validator(&id, opts_c, validate_c)
+                        .await
+                        .map(|(item, _)| item);
+                    (id, res)
                 }
-                (Some(f2), Some(f3), None) => {
-                    let (r1, r2, r3) = tokio::join!(f1, f2, f3);
-                    results.extend([r1, r2, r3]);
-                }
-                (Some(f2), None, None) => {
-                    let (r1, r2) = tokio::join!(f1, f2);
-                    results.extend([r1, r2]);
-                }
-                (None, None, None) => results.push(f1.await),
-                _ => unreachable!(),
-            }
-        }
-        results
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await
     }
 
     async fn mutate_profile<F>(&self, id: &str, mutator: F) -> Result<ProfileItem>
@@ -955,5 +1024,147 @@ mod tests {
             ..Default::default()
         };
         assert!(!is_profile_due_for_auto_update(&local, Some(30), now));
+    }
+
+    #[tokio::test]
+    async fn validator_rejection_preserves_yaml_bak_metadata_and_detects_concurrent_rule_edit() {
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(ProfileManager::new(dir.path()));
+        let orig_yaml = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+        let initial_item = ProfileItem {
+            id: "r1".into(),
+            name: "Original Name".into(),
+            name_source: Some("manual".into()),
+            profile_type: "remote".into(),
+            url: Some("https://example.com/sub".into()),
+            updated_at: 1_700_000_000,
+            ..Default::default()
+        };
+        mgr.save_profile_pair(&[initial_item.clone()], "r1", orig_yaml)
+            .await
+            .unwrap();
+        *mgr.profiles.lock().await = vec![initial_item.clone()];
+        let bak_path = dir.path().join("profiles").join("r1.yaml.bak");
+        std::fs::write(&bak_path, "proxies: []\nrules:\n  - MATCH,REJECT\n").unwrap();
+
+        let new_yaml = "proxies: []\nrules:\n  - MATCH,PROXY\n".to_string();
+        let err = mgr
+            .update_profile_inner(
+                "r1",
+                ProfileFetchOptions::default(),
+                {
+                    let new_yaml = new_yaml.clone();
+                    move |_, _| async move { Ok((new_yaml, SubscriptionMetadata::default())) }
+                },
+                |_, _| async { bail!("rejected by semantic validator") },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("rejected by semantic validator"));
+
+        // Disk YAML, .yaml.bak, profiles.json, updated_at, and in-memory state are untouched
+        assert_eq!(mgr.get_profile_content("r1").await.unwrap(), orig_yaml);
+        assert_eq!(
+            std::fs::read_to_string(&bak_path).unwrap(),
+            "proxies: []\nrules:\n  - MATCH,REJECT\n"
+        );
+        let stored = mgr.get_profiles().await;
+        assert_eq!(stored[0].updated_at, 1_700_000_000);
+        assert_eq!(stored[0].name, "Original Name");
+
+        // Concurrent custom_rules mutation while validator is paused must abort commit
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mgr_c = mgr.clone();
+        let entered_c = entered.clone();
+        let release_c = release.clone();
+        let handle = tokio::spawn(async move {
+            mgr_c
+                .update_profile_inner(
+                    "r1",
+                    ProfileFetchOptions::default(),
+                    move |_, _| async move {
+                        Ok((
+                            "proxies: []\nrules:\n  - MATCH,PROXY\n".to_string(),
+                            SubscriptionMetadata::default(),
+                        ))
+                    },
+                    move |_, _| async move {
+                        entered_c.notify_one();
+                        release_c.notified().await;
+                        Ok(())
+                    },
+                )
+                .await
+        });
+        entered.notified().await;
+        let custom_rule = CustomRuleItem {
+            id: "c1".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "example.com".into(),
+            proxy: "DIRECT".into(),
+            additional_params: Vec::new(),
+            position: Some("top".into()),
+            offset: Some(0),
+            source_rule: None,
+            source_occurrence: None,
+            replacement_rule: None,
+            is_deleted: false,
+            enabled: true,
+            validation_error: None,
+        };
+        mgr.save_custom_rules("r1", vec![custom_rule.clone()])
+            .await
+            .unwrap();
+        release.notify_one();
+        let race_err = handle.await.unwrap().unwrap_err();
+        assert!(race_err.to_string().contains("changed during update"));
+        assert_eq!(mgr.get_profile_content("r1").await.unwrap(), orig_yaml);
+        assert_eq!(mgr.get_profiles().await[0].custom_rules, vec![custom_rule]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_profile_updates_stream_without_wave_blocking() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+
+        let block_first = Arc::new(Notify::new());
+        let fifth_done = Arc::new(Notify::new());
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+
+        let ids: Vec<usize> = (0..6).collect();
+        let results: Vec<usize> = stream::iter(ids)
+            .map(|idx| {
+                let block_first = block_first.clone();
+                let fifth_done = fifth_done.clone();
+                let active = active.clone();
+                let max_active = max_active.clone();
+                async move {
+                    let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(cur, Ordering::SeqCst);
+                    if idx == 0 {
+                        block_first.notified().await;
+                    } else {
+                        tokio::task::yield_now().await;
+                        if idx == 4 {
+                            fifth_done.notify_one();
+                            block_first.notify_one();
+                        }
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    idx
+                }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+
+        assert_eq!(results.len(), 6);
+        assert!(max_active.load(Ordering::SeqCst) <= 4);
     }
 }
