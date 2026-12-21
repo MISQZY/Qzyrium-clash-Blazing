@@ -8,7 +8,7 @@ use super::{
 use crate::components::form::parse_optional_u64_field;
 use crate::components::page_spacing;
 use crate::i18n::ActiveI18n;
-use crate::state::{CoreState, NavTab, ToastKind, normalized_core_channel};
+use crate::state::{NavTab, ToastKind, normalized_core_channel};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{Context, IntoElement, ParentElement, Window, WindowAppearance};
 use serde_json::{Value, json};
@@ -234,7 +234,6 @@ impl SettingsPageView {
             let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
                 || cur_k["controllerPort"].as_u64() != Some(cp as u64)
                 || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
-                || cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir
                 || cur_k["options"] != json!(opts);
             let mut kernel_patch = serde_json::Map::new();
             kernel_patch.insert("mixedPort".into(), json!(mp));
@@ -274,9 +273,8 @@ impl SettingsPageView {
                         s.invalidate_core_update_check();
                     }
                     if runtime_changed {
-                        s.reload_core_if_running(cx);
-                    }
-                    if !runtime_changed || s.core_status != CoreState::Running {
+                        s.reload_after_save(true, cx);
+                    } else {
                         s.push_toast(
                             cx.t("networksettings", "changesSaved"),
                             ToastKind::Success,

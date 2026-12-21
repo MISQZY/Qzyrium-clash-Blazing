@@ -31,6 +31,7 @@
   "pinnedOnly": "Pinned",
   "pinNode": "Pin node",
   "unpinNode": "Unpin node",
+  "pinLimitReached": "Maximum number of pinned nodes reached (256).",
   "geocheckTab": "GeoCheck",
   "customEndpointsTab": "Endpoints",
   "copyIp": "Copy IP",

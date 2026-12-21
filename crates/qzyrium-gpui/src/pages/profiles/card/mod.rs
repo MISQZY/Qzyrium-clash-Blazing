@@ -198,11 +198,20 @@ impl ProfilesPageView {
                             .underline()
                             .cursor_pointer()
                             .on_click(move |_, _, cx| {
-                                let _ = st_sup
+                                if let Err(e) = st_sup
                                     .read(cx)
                                     .services
                                     .hooks
-                                    .open_external_url(url.clone());
+                                    .open_external_url(url.clone())
+                                {
+                                    st_sup.update(cx, |s, cx| {
+                                        s.push_toast(
+                                            e.to_string(),
+                                            crate::state::ToastKind::Error,
+                                            cx,
+                                        );
+                                    });
+                                }
                             })
                             .child(cx.t("profiles", "providerSupport")),
                     )

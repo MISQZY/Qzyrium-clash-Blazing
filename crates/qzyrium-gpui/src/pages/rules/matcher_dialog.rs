@@ -1,4 +1,4 @@
-use super::{RulesPageView, filtered_indices};
+use super::{RuleMatcherCacheKey, RulesPageView, filtered_indices};
 use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
     dialog_title_block,
@@ -35,13 +35,22 @@ impl RulesPageView {
         self.provider_load_key = Some(key.clone());
         let handle = services.tokio.clone();
         let data_dir = services.data_dir.clone();
+        let profiles = services.profiles.clone();
+        let prof_id = key.1.clone();
 
         cx.spawn(async move |this, cx| {
             let loaded = handle
                 .spawn(async move {
+                    let fallback_yaml = match prof_id {
+                        Some(id) => profiles.get_profile_content(&id).await.ok(),
+                        None => None,
+                    };
                     tokio::task::spawn_blocking(move || {
                         let run_dir = data_dir.join("run");
-                        Arc::new(RuleProviderIndex::load_from_run_dir(&run_dir, None))
+                        Arc::new(RuleProviderIndex::load_from_run_dir(
+                            &run_dir,
+                            fallback_yaml.as_deref(),
+                        ))
                     })
                     .await
                     .ok()
@@ -54,6 +63,7 @@ impl RulesPageView {
                 let _ = this.update(cx, |this, cx| {
                     if this.provider_load_key.as_ref() == Some(&key) {
                         this.provider_index = Some(index);
+                        this.matcher_cache = None;
                         cx.notify();
                     }
                 });
@@ -148,19 +158,39 @@ impl RulesPageView {
             || query.network.is_some()
             || query.process.is_some();
 
-        let (live_rules, emoji_paths, closing_dialog) = {
+        let (live_rules, rules_version, emoji_paths, closing_dialog) = {
             let s = self.state.read(cx);
-            (s.rules.clone(), s.emoji_paths.clone(), s.closing_dialog)
+            (
+                s.rules.clone(),
+                s.rules_version,
+                s.emoji_paths.clone(),
+                s.closing_dialog,
+            )
         };
-        let matched = has_input
-            .then(|| {
-                match_rules_with_providers(
-                    live_rules.as_slice(),
-                    &query,
-                    self.provider_index.as_deref(),
-                )
-            })
-            .flatten();
+        let matched = if !has_input {
+            None
+        } else {
+            let cache_key = RuleMatcherCacheKey {
+                rules_version,
+                provider_load_key: self.provider_load_key.clone(),
+                target_type: target_type.clone(),
+                target_raw,
+                port_raw,
+                network: network.clone(),
+            };
+            match self.matcher_cache.as_ref() {
+                Some((k, res)) if k == &cache_key => res.clone(),
+                _ => {
+                    let res = match_rules_with_providers(
+                        live_rules.as_slice(),
+                        &query,
+                        self.provider_index.as_deref(),
+                    );
+                    self.matcher_cache = Some((cache_key, res.clone()));
+                    res
+                }
+            }
+        };
 
         let active_field_label = match target_type.as_str() {
             "ip" => cx.t("rules", "matcherTypeIp"),
@@ -469,9 +499,10 @@ impl RulesPageView {
                             DialogBtnTone::Primary,
                             move |_, window, cx| {
                                 view_jump.update(cx, |this, cx| {
-                                    this.state.update(cx, |s, _| {
+                                    this.state.update(cx, |s, cx| {
                                         s.closing_dialog = None;
                                         s.rule_matcher_open = false;
+                                        cx.notify();
                                     });
                                     this.jump_to_rule(rule_index, window, cx);
                                 });

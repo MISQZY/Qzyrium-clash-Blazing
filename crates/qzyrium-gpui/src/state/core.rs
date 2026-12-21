@@ -199,6 +199,7 @@ impl AppState {
         self.proxies_version = self.proxies_version.wrapping_add(1);
         self.proxies_ui.testing_nodes.clear();
         self.proxies_ui.testing_groups.clear();
+        self.proxies_ui.testing_group_progress.clear();
         self.proxies_ui.testing_all = false;
         self.proxies_ui.updating_providers.clear();
         self.release_rules();
@@ -209,6 +210,7 @@ impl AppState {
         self.connections_ui.selected_process = None;
         self.connections_ui.download_total = 0;
         self.connections_ui.upload_total = 0;
+        self.connections_consecutive_errors = 0;
         self.connections_version = self.connections_version.wrapping_add(1);
         self.session_started_at = None;
         self.session_upload = 0;
@@ -804,7 +806,7 @@ impl AppState {
             }
         }
         self.logs_version = self.logs_version.wrapping_add(1);
-        if !self.view_suspended && self.active_tab == super::NavTab::Logs && !self.logs_paused {
+        if !self.view_suspended && self.active_tab == super::NavTab::Logs {
             cx.notify();
         }
     }

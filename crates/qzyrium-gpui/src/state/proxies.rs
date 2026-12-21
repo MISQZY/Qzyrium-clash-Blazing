@@ -331,16 +331,35 @@ impl AppState {
         if trimmed.is_empty() || trimmed.chars().count() > 256 {
             return;
         }
-        if !self.proxies_ui.pinned_nodes.remove(trimmed) {
+        let key = trimmed.to_string();
+        let was_pinned = self.proxies_ui.pinned_nodes.remove(trimmed);
+        if !was_pinned {
             if self.proxies_ui.pinned_nodes.len() >= 256 {
+                let msg = cx.t("proxies", "pinLimitReached");
+                self.push_toast(msg, ToastKind::Warning, cx);
                 return;
             }
-            self.proxies_ui.pinned_nodes.insert(trimmed.to_string());
+            self.proxies_ui.pinned_nodes.insert(key.clone());
         }
         self.proxies_version = self.proxies_version.wrapping_add(1);
         let mut list: Vec<String> = self.proxies_ui.pinned_nodes.iter().cloned().collect();
         list.sort();
-        self.save_settings_patch(json!({ "general": { "pinnedProxies": list } }), cx);
+        self.save_settings_patch_then(
+            json!({ "general": { "pinnedProxies": list } }),
+            cx,
+            move |saved, s, _cx| {
+                if !saved {
+                    if was_pinned {
+                        if s.proxies_ui.pinned_nodes.len() < 256 {
+                            s.proxies_ui.pinned_nodes.insert(key);
+                        }
+                    } else {
+                        s.proxies_ui.pinned_nodes.remove(&key);
+                    }
+                    s.proxies_version = s.proxies_version.wrapping_add(1);
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -354,6 +373,7 @@ impl AppState {
         let prev_setting = self.settings["selectedGroupProxies"].get(&group).cloned();
         if let Some(g) = self.proxies_ui.groups.iter_mut().find(|g| g.name == group) {
             g.now = proxy.clone();
+            self.proxies_version = self.proxies_version.wrapping_add(1);
         }
         if let Some(map) = self.settings["selectedGroupProxies"].as_object_mut() {
             map.insert(group.clone(), json!(proxy));
@@ -403,6 +423,7 @@ impl AppState {
                                 .find(|g| g.name == group_rb && g.now == proxy_rb)
                             {
                                 g.now = prev;
+                                s.proxies_version = s.proxies_version.wrapping_add(1);
                             }
                         }
                         if let Some(map) = s.settings["selectedGroupProxies"].as_object_mut() {
@@ -458,7 +479,6 @@ impl AppState {
             }
             None => {
                 self.proxies_ui.testing_all = true;
-                self.proxies_ui.testing_all_progress = Some((0, total));
             }
         }
         for n in &nodes {
@@ -508,19 +528,11 @@ impl AppState {
                                 .delays
                                 .insert(name, if delay > 0 { delay as i64 } else { -1 });
                         }
-                        match group_ref {
-                            Some(ref group) => {
-                                if let Some((done, tot)) =
-                                    s.proxies_ui.testing_group_progress.get_mut(group)
-                                {
-                                    *done = (*done + done_inc).min(*tot);
-                                }
-                            }
-                            None => {
-                                if let Some((done, tot)) = s.proxies_ui.testing_all_progress.as_mut()
-                                {
-                                    *done = (*done + done_inc).min(*tot);
-                                }
+                        if let Some(ref group) = group_ref {
+                            if let Some((done, tot)) =
+                                s.proxies_ui.testing_group_progress.get_mut(group)
+                            {
+                                *done = (*done + done_inc).min(*tot);
                             }
                         }
                         s.proxies_version = s.proxies_version.wrapping_add(1);
@@ -544,7 +556,6 @@ impl AppState {
                     }
                     None => {
                         s.proxies_ui.testing_all = false;
-                        s.proxies_ui.testing_all_progress = None;
                     }
                 }
                 for n in &requested_nodes {

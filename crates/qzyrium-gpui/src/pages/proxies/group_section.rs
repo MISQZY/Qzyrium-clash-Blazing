@@ -7,40 +7,74 @@ use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Entity, Hsla, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, canvas, div, img, prelude::FluentBuilder as _, px, quad, size,
+    App, Bounds, ContentMask, Entity, Hsla, InteractiveElement, IntoElement, LineCap, LineJoin,
+    ObjectFit, ParentElement, PathBuilder, PathStyle, Pixels, SharedString,
+    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, canvas, div, img, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::StyledExt;
 use std::collections::HashMap;
+
+fn build_group_progress_path(
+    bounds: Bounds<Pixels>,
+    bottom_radius: f32,
+    stroke_w: f32,
+) -> Option<gpui::Path> {
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let half = stroke_w * 0.5;
+    let y_mid = y0 + h - half;
+    let r = bottom_radius.min(w * 0.5).min(h).max(0.0);
+    let mut pb = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: stroke_w,
+        line_cap: LineCap::Butt,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }));
+    if r <= half + 0.1 {
+        pb.move_to(point(px(x0), px(y_mid)));
+        pb.line_to(point(px(x0 + w), px(y_mid)));
+    } else {
+        let rc = r - half;
+        let segs = 12usize;
+        let lx = x0 + r;
+        let cy = y0 + h - r;
+        pb.move_to(point(px(x0 + half), px(cy)));
+        for i in 1..=segs {
+            let a =
+                std::f32::consts::PI - (i as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
+            pb.line_to(point(px(lx + rc * a.cos()), px(cy + rc * a.sin())));
+        }
+        let rx = x0 + w - r;
+        pb.line_to(point(px(rx), px(y_mid)));
+        for i in 1..=segs {
+            let a = std::f32::consts::FRAC_PI_2
+                - (i as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
+            pb.line_to(point(px(rx + rc * a.cos()), px(cy + rc * a.sin())));
+        }
+    }
+    pb.build().ok()
+}
 
 fn render_group_progress_canvas(
     frac: f32,
     bottom_radius: f32,
     track_color: Hsla,
     fill_color: Hsla,
-    card_bg: Hsla,
 ) -> gpui::AnyElement {
     let frac = frac.clamp(0.0, 1.0);
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
-            let radii = Corners {
-                top_left: px(0.0),
-                top_right: px(0.0),
-                bottom_left: px(bottom_radius),
-                bottom_right: px(bottom_radius),
-            };
-            // 1. Track hugging full width and rounded bottom corners
-            window.paint_quad(quad(
-                bounds,
-                radii,
-                track_color,
-                Edges::default(),
-                Hsla::transparent_black(),
-                BorderStyle::default(),
-            ));
-            // 2. Clipped progress fill following the exact same rounded bottom corners
+            // Paint the 2px rounded bottom bar directly so hover/active header backgrounds show cleanly.
+            if let Some(track) = build_group_progress_path(bounds, bottom_radius, 2.0) {
+                window.paint_path(track, track_color);
+            }
             if frac > 0.001 {
                 window.with_content_mask(
                     Some(ContentMask {
@@ -50,32 +84,12 @@ fn render_group_progress_canvas(
                         ),
                     }),
                     |window| {
-                        window.paint_quad(quad(
-                            bounds,
-                            radii,
-                            fill_color,
-                            Edges::default(),
-                            Hsla::transparent_black(),
-                            BorderStyle::default(),
-                        ));
+                        if let Some(fill) = build_group_progress_path(bounds, bottom_radius, 2.0) {
+                            window.paint_path(fill, fill_color);
+                        }
                     },
                 );
             }
-            // 3. Inner card mask carving out a crisp 2px rounded strip flush to both borders
-            window.paint_quad(quad(
-                Bounds::new(
-                    bounds.origin,
-                    size(
-                        bounds.size.width,
-                        (bounds.size.height - px(2.0)).max(px(0.0)),
-                    ),
-                ),
-                radii,
-                card_bg,
-                Edges::default(),
-                Hsla::transparent_black(),
-                BorderStyle::default(),
-            ));
         },
     )
     .size_full()
@@ -386,7 +400,6 @@ pub(super) fn render_proxy_list_row(
                                         bottom_radius,
                                         p_c.primary.opacity(0.16),
                                         p_c.primary,
-                                        p_c.card,
                                     )),
                             )
                         }),

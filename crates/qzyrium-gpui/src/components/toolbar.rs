@@ -109,6 +109,29 @@ pub fn icon_btn(
         .child(lucide_icon(icon, px(14.0), p.muted_foreground))
 }
 
+/// Disabled square outline icon-only button without pointer cursor or hover/active feedback.
+pub fn icon_btn_disabled(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    icon: &str,
+    size_px: f32,
+) -> Stateful<Div> {
+    let radius = if size_px <= 28.0 { 7.0 } else { 8.0 };
+    div()
+        .id(id)
+        .size(px(size_px))
+        .rounded(px(radius))
+        .bg(p.card.opacity(0.90))
+        .border_1()
+        .border_color(p.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .opacity(0.45)
+        .child(lucide_icon(icon, px(14.0), p.muted_foreground))
+}
+
 /// 32px bordered toolbar pill pairing an animated checkbox with a text label.
 pub fn toolbar_checkbox_pill(
     p: &QzyriumPalette,

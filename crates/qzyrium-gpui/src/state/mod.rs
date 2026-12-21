@@ -76,7 +76,6 @@ pub struct AppState {
     pub app_update_check_succeeded: bool,
     app_update_periodic_started: bool,
     pub error: Option<String>,
-    pub warning: Option<String>,
 
     pub custom_background_path: Option<PathBuf>,
     pub background_enabled: bool,
@@ -114,6 +113,7 @@ pub struct AppState {
     pub connections_ui: ConnectionsUiState,
     pub connections_version: u64,
     connections_pending: bool,
+    connections_consecutive_errors: u32,
     pub view_suspended: bool,
     pub rules: Arc<Vec<RuleItem>>,
     rules_request: u64,
@@ -136,7 +136,6 @@ pub struct AppState {
     pub log_source: LogSource,
     pub log_level_filter: String,
     pub log_auto_scroll: bool,
-    pub logs_paused: bool,
 
     // Config preview & split tunneling modal state
     pub config_preview_open: bool,
@@ -256,7 +255,6 @@ impl AppState {
             background_loading: false,
             bg_crop_session: None,
             error: None,
-            warning: None,
             traffic: TrafficSample::default(),
             traffic_accounting: TrafficAccounting::default(),
             session_upload: 0,
@@ -281,6 +279,7 @@ impl AppState {
             connections_ui: ConnectionsUiState::default(),
             connections_version: 0,
             connections_pending: false,
+            connections_consecutive_errors: 0,
             view_suspended: false,
             rules: Arc::default(),
             rules_request: 0,
@@ -305,7 +304,6 @@ impl AppState {
             log_source: LogSource::Mihomo,
             log_level_filter: "all".to_string(),
             log_auto_scroll: true,
-            logs_paused: false,
             config_preview_open: false,
             config_preview_yaml: Default::default(),
             config_preview_raw: String::new(),

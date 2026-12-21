@@ -24,10 +24,20 @@ use gpui::{
 use gpui_component::StyledExt;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use qzyrium_core::rule_editor::RuleProviderIndex;
+use qzyrium_core::rule_editor::{RuleMatchResult, RuleProviderIndex};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct RuleMatcherCacheKey {
+    pub rules_version: u64,
+    pub provider_load_key: Option<(u64, Option<String>)>,
+    pub target_type: String,
+    pub target_raw: String,
+    pub port_raw: String,
+    pub network: String,
+}
 
 pub struct RulesPageView {
     state: Entity<AppState>,
@@ -41,6 +51,7 @@ pub struct RulesPageView {
     highlighted_rule_idx: Option<usize>,
     provider_index: Option<Arc<RuleProviderIndex>>,
     provider_load_key: Option<(u64, Option<String>)>,
+    matcher_cache: Option<(RuleMatcherCacheKey, Option<RuleMatchResult>)>,
     split_entries: Vec<(String, String, String)>, // (PROCESS-NAME|PROCESS-PATH, payload, route)
     split_route_idx: usize,
     rows: ListState,
@@ -104,6 +115,7 @@ impl RulesPageView {
             highlighted_rule_idx: None,
             provider_index: None,
             provider_load_key: None,
+            matcher_cache: None,
             split_entries: Vec::new(),
             split_route_idx: 0,
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
@@ -142,6 +154,7 @@ impl Render for RulesPageView {
         if self.filter_key.as_ref() != Some(&key) {
             let changed = self.filter_key.as_ref().is_none_or(|old| old.0 != key.0);
             if changed {
+                self.highlighted_rule_idx = None;
                 self.unique_types = s
                     .rules
                     .iter()

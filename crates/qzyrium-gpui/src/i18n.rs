@@ -112,6 +112,15 @@ impl I18n {
             || self.ru.get(ns).and_then(|m| m.get(key)).is_some()
     }
 
+    pub fn has_key_in_locale(&self, lang: &str, ns: &str, key: &str) -> bool {
+        let table = if lang.starts_with("ru") {
+            &self.ru
+        } else {
+            &self.en
+        };
+        table.get(ns).and_then(|m| m.get(key)).is_some()
+    }
+
     pub fn t(&self, ns: &str, key: &str) -> String {
         if let Some(v) = self.custom.get(ns).and_then(|m| m.get(key)) {
             return v.clone();
@@ -211,6 +220,25 @@ mod tests {
                 assert!(!pack.overrides[*ns].is_empty());
             }
         }
+    }
+
+    #[test]
+    fn has_key_in_locale_checks_each_catalog_independently() {
+        let mut i18n = I18n::new("en");
+        i18n.en
+            .entry("test_ns".to_string())
+            .or_default()
+            .insert("only_en".to_string(), "Hello".to_string());
+        i18n.ru
+            .entry("test_ns".to_string())
+            .or_default()
+            .insert("only_ru".to_string(), "Привет".to_string());
+        assert!(i18n.has_key_in_locale("en", "test_ns", "only_en"));
+        assert!(!i18n.has_key_in_locale("ru", "test_ns", "only_en"));
+        assert!(i18n.has_key_in_locale("ru", "test_ns", "only_ru"));
+        assert!(!i18n.has_key_in_locale("en", "test_ns", "only_ru"));
+        assert!(i18n.has_key("test_ns", "only_en"));
+        assert!(i18n.has_key("test_ns", "only_ru"));
     }
 
     #[test]

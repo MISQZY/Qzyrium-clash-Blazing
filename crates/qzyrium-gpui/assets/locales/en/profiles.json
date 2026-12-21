@@ -73,6 +73,7 @@
   "subscriptionURL": "Subscription URL",
   "copySubscriptionUrl": "Copy subscription URL",
   "updateIntervalMinutes": "Update interval (minutes)",
+  "updateIntervalPresetHours": "{count}h",
   "updateSubscription": "Update Subscription",
   "updated": "Updated: {date}",
   "visualMode": "Visual Mode",

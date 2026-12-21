@@ -8,7 +8,9 @@
 //! - Bracketless centered level column + semantic connection log syntax highlighting
 
 use crate::components::form::{SelectConfig, mode_card, plain_select};
-use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_checkbox_pill};
+use crate::components::toolbar::{
+    icon_btn, icon_btn_disabled, search_toolbar, segmented_tabs, toolbar_checkbox_pill,
+};
 use crate::components::{
     app_tooltip, card_frame, copy_with_feedback, empty_state, lucide_icon, page_heading,
     page_spacing,
@@ -246,38 +248,38 @@ impl Render for LogsPageView {
                                     .cursor_pointer()
                                     .child(lucide_icon("check", px(14.0), p.success))
                                     .into_any_element()
+                            } else if visible_count == 0 {
+                                icon_btn_disabled(&p, "logs-copy-redacted-btn", "shield-check", 32.0)
+                                    .into_any_element()
                             } else {
                                 icon_btn(&p, "logs-copy-redacted-btn", "shield-check", 32.0)
-                                    .when(visible_count == 0, |b| b.opacity(0.45))
-                                    .when(visible_count > 0, |b| {
-                                        b.tooltip(app_tooltip(cx.t("logs", "copyRedacted")))
-                                            .on_click(move |_, _, cx| {
-                                                let raw_text: String = entries_for_redacted
-                                                    .iter()
-                                                    .map(|e| {
-                                                        format!(
-                                                            "[{}] {} {}",
-                                                            e.time,
-                                                            normalize_level(&e.log_type)
-                                                                .to_ascii_uppercase(),
-                                                            e.payload
-                                                        )
-                                                    })
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
-                                                let redacted =
-                                                    qzyrium_core::backup::redact_diagnostic_text(
-                                                        &raw_text,
-                                                    );
-                                                let msg = cx.t("logs", "copied");
-                                                copy_with_feedback(
-                                                    &st_copy_redacted,
-                                                    "logs:redacted",
-                                                    redacted,
-                                                    msg,
-                                                    cx,
-                                                );
+                                    .tooltip(app_tooltip(cx.t("logs", "copyRedacted")))
+                                    .on_click(move |_, _, cx| {
+                                        let raw_text: String = entries_for_redacted
+                                            .iter()
+                                            .map(|e| {
+                                                format!(
+                                                    "[{}] {} {}",
+                                                    e.time,
+                                                    normalize_level(&e.log_type)
+                                                        .to_ascii_uppercase(),
+                                                    e.payload
+                                                )
                                             })
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        let redacted =
+                                            qzyrium_core::backup::redact_diagnostic_text(
+                                                &raw_text,
+                                            );
+                                        let msg = cx.t("logs", "copied");
+                                        copy_with_feedback(
+                                            &st_copy_redacted,
+                                            "logs:redacted",
+                                            redacted,
+                                            msg,
+                                            cx,
+                                        );
                                     })
                                     .into_any_element()
                             })
@@ -296,31 +298,31 @@ impl Render for LogsPageView {
                                     .cursor_pointer()
                                     .child(lucide_icon("check", px(14.0), p.success))
                                     .into_any_element()
+                            } else if visible_count == 0 {
+                                icon_btn_disabled(&p, "logs-copy-btn", "copy", 32.0)
+                                    .into_any_element()
                             } else {
                                 icon_btn(&p, "logs-copy-btn", "copy", 32.0)
-                                    .when(visible_count == 0, |b| b.opacity(0.45))
-                                    .when(visible_count > 0, |b| {
-                                        b.tooltip(app_tooltip(cx.t("logs", "copyLogs")))
-                                            .on_click(move |_, _, cx| {
-                                                // Lazy formatting only when user actually clicks Copy!
-                                                let copy_text: String = entries_for_copy
-                                                    .iter()
-                                                    .map(|e| {
-                                                        format!(
-                                                            "[{}] {} {}",
-                                                            e.time,
-                                                            normalize_level(&e.log_type)
-                                                                .to_ascii_uppercase(),
-                                                            e.payload
-                                                        )
-                                                    })
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
-                                                let msg = cx.t("logs", "copied");
-                                                copy_with_feedback(
-                                                    &st_copy, "logs:all", copy_text, msg, cx,
-                                                );
+                                    .tooltip(app_tooltip(cx.t("logs", "copyLogs")))
+                                    .on_click(move |_, _, cx| {
+                                        // Lazy formatting only when user actually clicks Copy!
+                                        let copy_text: String = entries_for_copy
+                                            .iter()
+                                            .map(|e| {
+                                                format!(
+                                                    "[{}] {} {}",
+                                                    e.time,
+                                                    normalize_level(&e.log_type)
+                                                        .to_ascii_uppercase(),
+                                                    e.payload
+                                                )
                                             })
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        let msg = cx.t("logs", "copied");
+                                        copy_with_feedback(
+                                            &st_copy, "logs:all", copy_text, msg, cx,
+                                        );
                                     })
                                     .into_any_element()
                             })
@@ -372,8 +374,7 @@ impl Render for LogsPageView {
                                     .child(lucide_icon("trash", px(14.0), p.muted_foreground))
                                     .into_any_element()
                             } else {
-                                icon_btn(&p, "logs-clear-btn", "trash", 32.0)
-                                    .opacity(0.45)
+                                icon_btn_disabled(&p, "logs-clear-btn", "trash", 32.0)
                                     .into_any_element()
                             }),
                     ),

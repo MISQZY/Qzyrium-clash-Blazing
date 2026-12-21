@@ -366,13 +366,10 @@ impl SettingsPageView {
                                                     .font_family(crate::theme::mono_font(cx))
                                                     .text_size(px(11.0))
                                                     .text_color(p.muted_foreground)
-                                                    .child(format!(
-                                                        "{bg_blur}{}",
-                                                        if cx.locale().starts_with("ru") {
-                                                            " пикс."
-                                                        } else {
-                                                            "px"
-                                                        }
+                                                    .child(cx.t_args(
+                                                        "networksettings",
+                                                        "backgroundBlurValue",
+                                                        &[("value", &bg_blur.to_string())],
                                                     )),
                                             ),
                                     )

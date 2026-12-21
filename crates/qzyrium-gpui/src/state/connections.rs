@@ -49,36 +49,68 @@ impl AppState {
                     s.fetch_connections(cx);
                     return;
                 }
-                if let Ok(Snapshot::Usage(snap)) = res {
-                    s.traffic_accounting.update_from_usage_snapshot(&snap);
-                    let rows = snap.connections.unwrap_or_default();
-                    s.connections_ui.download_total = snap.download_total;
-                    s.connections_ui.upload_total = snap.upload_total;
-                    if !s.view_suspended && s.active_tab == NavTab::Dashboard {
-                        s.globe_chains.clear();
-                        if !s.lite_dashboard {
-                            for row in rows {
-                                *s.globe_chains
-                                    .entry(row.chains.unwrap_or_default())
-                                    .or_default() += 1;
+                match res {
+                    Ok(Snapshot::Usage(snap)) => {
+                        s.connections_consecutive_errors = 0;
+                        s.traffic_accounting.update_from_usage_snapshot(&snap);
+                        let rows = snap.connections.unwrap_or_default();
+                        s.connections_ui.download_total = snap.download_total;
+                        s.connections_ui.upload_total = snap.upload_total;
+                        if !s.view_suspended && s.active_tab == NavTab::Dashboard {
+                            s.globe_chains.clear();
+                            if !s.lite_dashboard {
+                                for row in rows {
+                                    *s.globe_chains
+                                        .entry(row.chains.unwrap_or_default())
+                                        .or_default() += 1;
+                                }
+                                s.recompute_globe_locations();
                             }
-                            s.recompute_globe_locations();
+                            cx.notify();
                         }
+                    }
+                    Ok(Snapshot::Details(snap)) => {
+                        s.connections_consecutive_errors = 0;
+                        s.traffic_accounting.update_from_snapshot(&snap);
+                        s.connections_ui.download_total = snap.download_total;
+                        s.connections_ui.upload_total = snap.upload_total;
+                        // Keep ConnectionDetailsDialog snapshot alive even after connection closes (matches classic)
+                        if let Some(ref sel_id) = s.connections_ui.selected_id {
+                            if let Some(live) = snap.connections.iter().find(|c| &c.id == sel_id) {
+                                s.connections_ui.selected_snapshot = Some(live.clone());
+                            }
+                        }
+                        s.connections_ui.items = Arc::new(snap.connections);
+                        s.connections_version = s.connections_version.wrapping_add(1);
                         cx.notify();
                     }
-                } else if let Ok(Snapshot::Details(snap)) = res {
-                    s.traffic_accounting.update_from_snapshot(&snap);
-                    s.connections_ui.download_total = snap.download_total;
-                    s.connections_ui.upload_total = snap.upload_total;
-                    // Keep ConnectionDetailsDialog snapshot alive even after connection closes (matches classic)
-                    if let Some(ref sel_id) = s.connections_ui.selected_id {
-                        if let Some(live) = snap.connections.iter().find(|c| &c.id == sel_id) {
-                            s.connections_ui.selected_snapshot = Some(live.clone());
+                    Err(err) => {
+                        s.connections_consecutive_errors =
+                            s.connections_consecutive_errors.saturating_add(1);
+                        if s.connections_consecutive_errors == 5 && !s.busy {
+                            tracing::warn!(
+                                "Mihomo connections endpoint failed {} consecutive times: {}",
+                                s.connections_consecutive_errors,
+                                err
+                            );
+                            let session_gen = s.session_gen;
+                            s.spawn_tokio_default(
+                                cx,
+                                |services| async move { services.hooks.is_core_running().await },
+                                move |alive, s, cx| {
+                                    if !alive
+                                        && s.session_gen == session_gen
+                                        && s.core_status == CoreState::Running
+                                        && !s.busy
+                                        && s.connections_consecutive_errors >= 5
+                                    {
+                                        s.core_exited(cx);
+                                    }
+                                },
+                            );
+                            cx.notify();
                         }
                     }
-                    s.connections_ui.items = Arc::new(snap.connections);
-                    s.connections_version = s.connections_version.wrapping_add(1);
-                    cx.notify();
                 }
             },
         );

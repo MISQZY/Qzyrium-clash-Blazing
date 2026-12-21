@@ -47,7 +47,7 @@ pub(super) fn render_proxy_node_card(
     border_pulse: f32,
 ) -> impl IntoElement {
     let is_selected = active_node == node_name;
-    let is_pinned = st_read.proxies_ui.pinned_nodes.contains(node_name);
+    let is_pinned = st_read.proxies_ui.pinned_nodes.contains(node_name.trim());
     let node_meta = st_read.proxies_ui.nodes.get(node_name);
     let group_meta = st_read
         .proxies_ui

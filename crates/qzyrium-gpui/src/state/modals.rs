@@ -12,6 +12,7 @@ const PAGE_DIALOG_IDS: &[&str] = &[
     "bg-crop-backdrop",
     "cfg-prev-backdrop",
     "split-tunnel-backdrop",
+    "rule-matcher-backdrop",
     "providers-dialog-backdrop",
     "service-check-backdrop",
     "quick-rule-backdrop",
@@ -19,6 +20,7 @@ const PAGE_DIALOG_IDS: &[&str] = &[
     "prof-rule-ed-backdrop",
     "file-editor-backdrop",
     "prof-settings-backdrop",
+    "prof-qr-backdrop",
     "diff-backdrop",
     "del-prof-backdrop",
     "add-prof-backdrop",
@@ -325,6 +327,7 @@ impl AppState {
         if self.profiles_ui.rule_editor_profile_id.is_some() { return Some("prof-rule-ed-backdrop"); }
         if self.profiles_ui.editor_dialog_id.is_some() { return Some("file-editor-backdrop"); }
         if self.profiles_ui.info_dialog_id.is_some() { return Some("prof-settings-backdrop"); }
+        if self.profiles_ui.qr_dialog_id.is_some() { return Some("prof-qr-backdrop"); }
         if self.profiles_ui.diff_dialog_id.is_some() { return Some("diff-backdrop"); }
         if self.profiles_ui.delete_confirm_id.is_some() { return Some("del-prof-backdrop"); }
         if self.profiles_ui.add_dialog_open { return Some("add-prof-backdrop"); }
@@ -420,6 +423,7 @@ impl AppState {
                 self.profiles_ui.editor_original = Default::default();
             }
             "prof-settings-backdrop" => self.profiles_ui.info_dialog_id = None,
+            "prof-qr-backdrop" => self.profiles_ui.qr_dialog_id = None,
             "diff-backdrop" => {
                 self.profiles_ui.diff_dialog_id = None;
                 self.profiles_ui.diff_raw = Default::default();

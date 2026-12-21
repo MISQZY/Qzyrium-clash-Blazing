@@ -31,6 +31,7 @@
   "pinnedOnly": "Закреплённые",
   "pinNode": "Закрепить узел",
   "unpinNode": "Открепить узел",
+  "pinLimitReached": "Достигнуто максимальное число закреплённых узлов (256).",
   "geocheckTab": "GeoCheck",
   "customEndpointsTab": "Эндпоинты",
   "copyIp": "Скопировать IP",

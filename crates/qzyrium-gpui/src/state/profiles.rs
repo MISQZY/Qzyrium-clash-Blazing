@@ -477,7 +477,10 @@ impl AppState {
     }
 
     pub fn activate_profile(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.busy || self.profiles_ui.activating_id.is_some() {
+        if self.busy
+            || self.profiles_ui.activating_id.is_some()
+            || self.profiles_ui.active_id.as_deref() == Some(id.as_str())
+        {
             return;
         }
         self.busy = true;
@@ -658,6 +661,9 @@ impl AppState {
                     s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
                     if s.profiles_ui.info_dialog_id.as_deref() == Some(id.as_str()) {
                         s.profiles_ui.info_dialog_id = None;
+                    }
+                    if s.profiles_ui.qr_dialog_id.as_deref() == Some(id.as_str()) {
+                        s.finish_close("prof-qr-backdrop");
                     }
                     if s.profiles_ui.editor_dialog_id.as_deref() == Some(id.as_str()) {
                         s.finish_close("file-editor-backdrop");

@@ -307,9 +307,12 @@ impl ProfilesPageView {
                     false,
                     cx.listener(move |this, _, _, cx| {
                         this.open_menu_id = None;
-                        this.qr_dialog_id = Some(qr_pid.clone());
                         this.qr_as_deeplink = false;
-                        cx.notify();
+                        this.state.update(cx, |s, cx| {
+                            s.closing_dialog = None;
+                            s.profiles_ui.qr_dialog_id = Some(qr_pid.clone());
+                            cx.notify();
+                        });
                     }),
                 ))
             })

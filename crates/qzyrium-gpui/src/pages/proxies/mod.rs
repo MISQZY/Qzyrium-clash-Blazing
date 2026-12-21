@@ -214,7 +214,7 @@ impl ProxiesPageView {
                         {
                             return false;
                         }
-                        if only_pinned && !pinned.contains(*name) {
+                        if only_pinned && !pinned.contains(name.trim()) {
                             return false;
                         }
                         if only_available {
@@ -250,7 +250,7 @@ impl ProxiesPageView {
                 }
 
                 if !pinned.is_empty() {
-                    filtered_nodes.sort_by_key(|name| !pinned.contains(name));
+                    filtered_nodes.sort_by_key(|name| !pinned.contains(name.trim()));
                 }
 
                 group_nodes.push((group_idx, filtered_nodes));

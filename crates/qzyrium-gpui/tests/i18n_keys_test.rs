@@ -19,8 +19,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// and verifies that 100% of referenced translation keys exist in both English and Russian i18n catalogs.
 #[test]
 fn test_all_i18n_keys_exist() {
-    let en = I18n::new("en");
-    let ru = I18n::new("ru");
+    let i18n = I18n::new("en");
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     collect_rs_files(&src_dir, &mut files);
@@ -48,7 +47,7 @@ fn test_all_i18n_keys_exist() {
                                     pos = start.min(bytes.len());
                                     continue;
                                 }
-                                if !en.has_key(ns, key) {
+                                if !i18n.has_key_in_locale("en", ns, key) {
                                     missing.push(format!(
                                         "{}: missing in en: {}:{}",
                                         file.display(),
@@ -56,7 +55,7 @@ fn test_all_i18n_keys_exist() {
                                         key
                                     ));
                                 }
-                                if !ru.has_key(ns, key) {
+                                if !i18n.has_key_in_locale("ru", ns, key) {
                                     missing.push(format!(
                                         "{}: missing in ru: {}:{}",
                                         file.display(),

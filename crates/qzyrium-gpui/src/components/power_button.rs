@@ -34,7 +34,6 @@ pub fn neumorphic_power_button(
 ) -> impl IntoElement {
     let is_dark = p.mode == ThemeModeKind::Dark;
     let switching = matches!(state, PowerButtonVisual::Switching { .. });
-    let running = matches!(state, PowerButtonVisual::Running);
     let is_error = matches!(state, PowerButtonVisual::Error);
 
     let scale = (diameter / 136.0).clamp(0.24, 1.2);
@@ -342,6 +341,4 @@ pub fn neumorphic_power_button(
             };
             el.child(spinner)
         })
-        // Keep `running` referenced cleanly in case of future tweaks
-        .when(running && false, |el| el)
 }

@@ -69,7 +69,7 @@ fn render_qr_canvas(qr: QrMatrix) -> impl IntoElement {
 
 impl ProfilesPageView {
     pub(super) fn render_qr_dialog(
-        &self,
+        &mut self,
         prof: ProfileItem,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -81,11 +81,19 @@ impl ProfilesPageView {
         } else {
             raw_url
         };
-        let qr_result = encode_str(&payload);
+        let cache_key = (prof.id.clone(), payload.clone());
+        let qr_result = match self.qr_cache.as_ref() {
+            Some((k, res)) if k == &cache_key => res.clone(),
+            _ => {
+                let encoded = encode_str(&payload);
+                self.qr_cache = Some((cache_key, encoded.clone()));
+                encoded
+            }
+        };
 
         let copied = self.state.read(cx).is_copied("qr:copy");
         let st_copy = self.state.clone();
-        let view_close = cx.entity().clone();
+        let st_close = self.state.clone();
         let payload_copy = payload.clone();
         let payload_preview = payload.clone();
         let payload_tip = payload;
@@ -106,10 +114,7 @@ impl ProfilesPageView {
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "qrDialogTitle"), Some(subtitle)),
                     dialog_close_btn(&p, "prof-qr-x", move |cx| {
-                        view_close.update(cx, |this, cx| {
-                            this.qr_dialog_id = None;
-                            cx.notify();
-                        });
+                        st_close.update(cx, |s, cx| s.close_active_modal(cx));
                     }),
                 ))
                 .child(segmented_tabs_full(

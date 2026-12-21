@@ -295,11 +295,20 @@ pub(super) fn render_control_panel(
                             .cursor_pointer()
                             .hover(move |st| st.bg(p.secondary))
                             .on_click(move |_, _, cx| {
-                                let _ = support_entity
+                                if let Err(e) = support_entity
                                     .read(cx)
                                     .services
                                     .hooks
-                                    .open_external_url(url.clone());
+                                    .open_external_url(url.clone())
+                                {
+                                    support_entity.update(cx, |s, cx| {
+                                        s.push_toast(
+                                            e.to_string(),
+                                            crate::state::ToastKind::Error,
+                                            cx,
+                                        );
+                                    });
+                                }
                             })
                             .child(
                                 div()

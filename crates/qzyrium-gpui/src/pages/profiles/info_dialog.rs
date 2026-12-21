@@ -88,11 +88,7 @@ impl ProfilesPageView {
         let st_close = self.state.clone();
         let st_cancel = self.state.clone();
 
-        let presets: &[(&str, u32)] = if cx.locale().starts_with("ru") {
-            &[("1ч", 60), ("6ч", 360), ("12ч", 720), ("24ч", 1440)]
-        } else {
-            &[("1h", 60), ("6h", 360), ("12h", 720), ("24h", 1440)]
-        };
+        let presets: &[(u32, u32)] = &[(1, 60), (6, 360), (12, 720), (24, 1440)];
 
         let cur_interval = self.info_interval_input.read(cx).value().trim().to_string();
 
@@ -151,16 +147,21 @@ impl ProfilesPageView {
                                             .flex()
                                             .items_center()
                                             .gap(px(4.0))
-                                            .children(presets.iter().map(|(lbl, mins)| {
+                                            .children(presets.iter().map(|(hours, mins)| {
                                                 let m = *mins;
+                                                let lbl = cx.t_args(
+                                                    "profiles",
+                                                    "updateIntervalPresetHours",
+                                                    &[("count", &hours.to_string())],
+                                                );
                                                 let is_active = cur_interval == m.to_string();
                                                 accent_chip(
                                                     &p,
                                                     SharedString::from(format!(
-                                                        "info-preset-{}",
-                                                        *lbl
+                                                        "info-preset-{}h",
+                                                        hours
                                                     )),
-                                                    (*lbl).to_string(),
+                                                    lbl,
                                                     is_active,
                                                     cx.listener(move |this, _, window, cx| {
                                                         this.info_interval_input.update(

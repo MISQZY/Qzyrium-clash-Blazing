@@ -314,6 +314,7 @@
   "cropResetArea": "Целиком",
   "cropApply": "Применить",
   "backgroundBlur": "Размытие фона",
+  "backgroundBlurValue": "{value} пикс.",
   "delayTestTimeoutInvalid": "Таймаут проверки задержки должен быть целым числом от 500 до 30000 мс.",
   "delayTestConcurrencyInvalid": "Параллельность проверки задержки должна быть целым числом от 1 до 32.",
   "mixedPortInvalid": "Mixed-порт должен быть в диапазоне от 1 до 65535.",

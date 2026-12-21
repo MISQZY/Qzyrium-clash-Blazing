@@ -314,6 +314,7 @@
   "cropResetArea": "Full image",
   "cropApply": "Apply",
   "backgroundBlur": "Background blur",
+  "backgroundBlurValue": "{value}px",
   "delayTestTimeoutInvalid": "Delay test timeout must be an integer between 500 and 30000 ms.",
   "delayTestConcurrencyInvalid": "Delay test concurrency must be an integer between 1 and 32.",
   "mixedPortInvalid": "Mixed port must be between 1 and 65535.",
