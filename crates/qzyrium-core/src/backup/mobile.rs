@@ -333,6 +333,9 @@ fn parse_desktop_settings(
     let background_blur = general
         .and_then(|g| obj_i64(g, "backgroundBlur"))
         .unwrap_or(0);
+    let globe_twinkle = general
+        .and_then(|g| obj_bool(g, "globeTwinkle"))
+        .unwrap_or(true);
 
     let mut selected_group_proxies = Map::new();
     if let Some(sel) = settings
@@ -373,6 +376,7 @@ fn parse_desktop_settings(
         "selectedGroupProxies": selected_group_proxies,
         "backgroundEnabled": background_enabled,
         "backgroundBlur": background_blur,
+        "globeTwinkle": globe_twinkle,
     });
     (mapped, active_id)
 }
@@ -671,7 +675,8 @@ mod tests {
                     "userAgent": "QzyriumDesktop/1.0",
                     "autoUpdateProfiles": true,
                     "backgroundEnabled": false,
-                    "backgroundBlur": 12
+                    "backgroundBlur": 12,
+                    "globeTwinkle": false
                 },
                 "kernel": {
                     "mode": "global",
@@ -750,6 +755,7 @@ mod tests {
         assert_eq!(parsed["settings"]["dnsOverrideEnabled"], true);
         assert_eq!(parsed["settings"]["snifferOverrideEnabled"], true);
         assert_eq!(parsed["settings"]["snifferEnabled"], false);
+        assert_eq!(parsed["settings"]["globeTwinkle"], false);
 
         let profiles = parsed["profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 4);

@@ -440,6 +440,7 @@ internal fun QzyriumDestinationContent(
             onPickBackgroundImage = onPickBackgroundImage,
             onClearBackgroundImage = viewModel::clearCustomBackground,
             onSetBackgroundEnabled = viewModel::setBackgroundEnabled,
+            onSetGlobeTwinkle = viewModel::setGlobeTwinkle,
             onSetBackgroundBlur = viewModel::setBackgroundBlur,
             onClearLiveBackgroundBlur = viewModel::clearLiveBackgroundBlur,
             onSetTun = onSetTun,

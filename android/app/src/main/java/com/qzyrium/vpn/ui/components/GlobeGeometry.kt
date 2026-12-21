@@ -27,7 +27,32 @@ internal object GlobeLandCache {
     @Volatile
     private var cached: FloatArray? = null
 
+    @Volatile
+    private var cachedLayers: GlobeDotLayers? = null
+
+    @Volatile
+    private var cachedLayersSource: FloatArray? = null
+
     fun peek(): FloatArray? = cached
+
+    fun peekDotLayers(): GlobeDotLayers? = cachedLayers
+
+    fun getOrBuildDotLayers(points: FloatArray): GlobeDotLayers {
+        val existing = cachedLayers
+        if (existing != null && cachedLayersSource === points) {
+            return existing
+        }
+        synchronized(this) {
+            val recheck = cachedLayers
+            if (recheck != null && cachedLayersSource === points) {
+                return recheck
+            }
+            val built = buildGlobeDotLayers(points)
+            cachedLayersSource = points
+            cachedLayers = built
+            return built
+        }
+    }
 
     /**
      * Fibonacci sphere land sampling matching Desktop `crates/qzyrium-gpui/src/components/globe.rs`
@@ -87,6 +112,414 @@ internal const val MAX_THETA = 1.45f
 internal const val AUTO_ROTATE_SPEED = 0.11f // ~57s per full revolution on Android TV
 internal const val REVEAL_SECONDS = 2.2f
 internal const val ARC_SEGS = 24
+internal const val TWINKLE_IDLE_DELAY_MS = 120L
+internal const val TWINKLE_POWER_SAVER_DELAY_MS = 240L
+
+internal class GlobeDotLayers(
+    val staticPos: FloatArray,
+    val twinklePos: FloatArray,
+    val twinklePhase: FloatArray,
+    val twinkleSpeed: FloatArray,
+    val twinkleIsSpark: BooleanArray,
+)
+
+private fun hashU32(seed: Int): Int {
+    var x = seed
+    x = (x xor 61) xor (x ushr 16)
+    x += x shl 3
+    x = x xor (x ushr 4)
+    x *= 0x27d4eb2d
+    return x xor (x ushr 15)
+}
+
+private fun hashUnit(seed: Int): Float =
+    (hashU32(seed).toLong() and 0xFFFFFFFFL).toFloat() / 4294967295.0f
+
+/**
+ * Deterministically splits [points] into static continent dots and living-city twinkling dots
+ * matching Desktop `crates/qzyrium-gpui/src/components/globe/geometry.rs`.
+ */
+internal fun buildGlobeDotLayers(points: FloatArray): GlobeDotLayers {
+    val staticCap = (points.size * 4) / 5 + 3
+    val staticTmp = FloatArray(staticCap)
+    var staticLen = 0
+
+    val totalDots = points.size / 3
+    val twinklePosTmp = FloatArray(points.size)
+    val phaseTmp = FloatArray(totalDots)
+    val speedTmp = FloatArray(totalDots)
+    val sparkTmp = BooleanArray(totalDots)
+    var twinkleCount = 0
+
+    val twoPi = (2.0 * PI).toFloat()
+    var idx = 0
+    var pointIdx = 0
+    while (idx + 2 < points.size) {
+        val x = points[idx]
+        val y = points[idx + 1]
+        val z = points[idx + 2]
+        idx += 3
+
+        val isPolar = y <= -0.78f || y >= 0.88f
+        val seed = hashU32((pointIdx * 0x9e3779b9.toInt()) xor 0x517cc1b7)
+        pointIdx++
+
+        if (!isPolar) {
+            val cluster = 0.5f + 0.5f * (
+                sin(x * 5.3f + z * 3.7f) * cos(y * 6.1f - x * 2.9f) +
+                    0.4f * sin(z * 9.7f - y * 4.3f)
+                ).coerceIn(-1f, 1f)
+            if (hashUnit(seed) < (0.12f + 0.16f * cluster)) {
+                val isSpark = hashUnit(seed xor 0x27d4eb2d) < 0.18f
+                val phase = hashUnit(seed xor 0x9e3779b9.toInt()) * twoPi
+                val speed = if (isSpark) {
+                    0.22f + hashUnit(seed xor 0xc2b2ae35.toInt()) * 0.28f
+                } else {
+                    0.18f + hashUnit(seed xor 0x85ebca6b.toInt()) * 0.24f
+                }
+                val basePos = twinkleCount * 3
+                twinklePosTmp[basePos] = x
+                twinklePosTmp[basePos + 1] = y
+                twinklePosTmp[basePos + 2] = z
+                phaseTmp[twinkleCount] = phase
+                speedTmp[twinkleCount] = speed
+                sparkTmp[twinkleCount] = isSpark
+                twinkleCount++
+                continue
+            }
+        }
+
+        if (staticLen + 3 > staticTmp.size) {
+            // Unlikely fallback if distribution deviates slightly.
+            val expanded = staticPosAppend(staticTmp, staticLen, x, y, z)
+            return buildGlobeDotLayersFallback(points)
+        }
+        staticTmp[staticLen++] = x
+        staticTmp[staticLen++] = y
+        staticTmp[staticLen++] = z
+    }
+
+    return GlobeDotLayers(
+        staticPos = staticTmp.copyOf(staticLen),
+        twinklePos = twinklePosTmp.copyOf(twinkleCount * 3),
+        twinklePhase = phaseTmp.copyOf(twinkleCount),
+        twinkleSpeed = speedTmp.copyOf(twinkleCount),
+        twinkleIsSpark = sparkTmp.copyOf(twinkleCount),
+    )
+}
+
+private fun staticPosAppend(arr: FloatArray, len: Int, x: Float, y: Float, z: Float): FloatArray =
+    arr.copyOf(len + 3).also {
+        it[len] = x
+        it[len + 1] = y
+        it[len + 2] = z
+    }
+
+private fun buildGlobeDotLayersFallback(points: FloatArray): GlobeDotLayers {
+    val staticList = ArrayList<Float>(points.size)
+    val twinkleList = ArrayList<Float>(points.size / 3)
+    val phaseList = ArrayList<Float>(points.size / 9)
+    val speedList = ArrayList<Float>(points.size / 9)
+    val sparkList = ArrayList<Boolean>(points.size / 9)
+    val twoPi = (2.0 * PI).toFloat()
+    var idx = 0
+    var pointIdx = 0
+    while (idx + 2 < points.size) {
+        val x = points[idx]
+        val y = points[idx + 1]
+        val z = points[idx + 2]
+        idx += 3
+        val isPolar = y <= -0.78f || y >= 0.88f
+        val seed = hashU32((pointIdx * 0x9e3779b9.toInt()) xor 0x517cc1b7)
+        pointIdx++
+        if (!isPolar) {
+            val cluster = 0.5f + 0.5f * (
+                sin(x * 5.3f + z * 3.7f) * cos(y * 6.1f - x * 2.9f) +
+                    0.4f * sin(z * 9.7f - y * 4.3f)
+                ).coerceIn(-1f, 1f)
+            if (hashUnit(seed) < (0.12f + 0.16f * cluster)) {
+                val isSpark = hashUnit(seed xor 0x27d4eb2d) < 0.18f
+                twinkleList.add(x)
+                twinkleList.add(y)
+                twinkleList.add(z)
+                phaseList.add(hashUnit(seed xor 0x9e3779b9.toInt()) * twoPi)
+                speedList.add(
+                    if (isSpark) {
+                        0.22f + hashUnit(seed xor 0xc2b2ae35.toInt()) * 0.28f
+                    } else {
+                        0.18f + hashUnit(seed xor 0x85ebca6b.toInt()) * 0.24f
+                    },
+                )
+                sparkList.add(isSpark)
+                continue
+            }
+        }
+        staticList.add(x)
+        staticList.add(y)
+        staticList.add(z)
+    }
+    return GlobeDotLayers(
+        staticPos = FloatArray(staticList.size) { staticList[it] },
+        twinklePos = FloatArray(twinkleList.size) { twinkleList[it] },
+        twinklePhase = FloatArray(phaseList.size) { phaseList[it] },
+        twinkleSpeed = FloatArray(speedList.size) { speedList[it] },
+        twinkleIsSpark = BooleanArray(sparkList.size) { sparkList[it] },
+    )
+}
+
+internal fun androidTwinkleDelayMs(powerSaveMode: Boolean): Long =
+    if (powerSaveMode) TWINKLE_POWER_SAVER_DELAY_MS else TWINKLE_IDLE_DELAY_MS
+
+internal fun shouldRunAndroidTwinkleLoop(
+    connected: Boolean,
+    twinkleEnabled: Boolean,
+    animatorsEnabled: Boolean,
+    windowFocused: Boolean,
+): Boolean = connected && twinkleEnabled && animatorsEnabled && windowFocused
+
+private fun scaleChannel(ch: Int, target: Int, t: Float): Int =
+    (ch + ((target - ch) * t)).toInt().coerceIn(0, 255)
+
+private fun packArgb(a: Int, r: Int, g: Int, b: Int): Int =
+    ((a.coerceIn(0, 255)) shl 24) or
+        ((r.coerceIn(0, 255)) shl 16) or
+        ((g.coerceIn(0, 255)) shl 8) or
+        (b.coerceIn(0, 255))
+
+/**
+ * Pure ARGB dimming for base continent dots while twinkling is active (matches Desktop `quiet_base_dot_color`).
+ * Returns exact [activeArgb] when [strength] <= 0.001f.
+ */
+internal fun quietBaseDotArgb(activeArgb: Int, isDark: Boolean, strength: Float): Int {
+    if (strength <= 0.001f) return activeArgb
+    val s = strength.coerceIn(0f, 1f)
+    val a = (activeArgb ushr 24) and 0xFF
+    val r = (activeArgb ushr 16) and 0xFF
+    val g = (activeArgb ushr 8) and 0xFF
+    val b = activeArgb and 0xFF
+    return if (isDark) {
+        val nextA = (a * (1f - 0.26f * s)).toInt().coerceIn(20, 255)
+        packArgb(
+            nextA,
+            scaleChannel(r, 0, 0.14f * s),
+            scaleChannel(g, 0, 0.14f * s),
+            scaleChannel(b, 0, 0.14f * s),
+        )
+    } else {
+        val nextA = (a * (1f - 0.22f * s)).toInt().coerceIn(26, 255)
+        packArgb(
+            nextA,
+            scaleChannel(r, 255, 0.12f * s),
+            scaleChannel(g, 255, 0.12f * s),
+            scaleChannel(b, 255, 0.12f * s),
+        )
+    }
+}
+
+/**
+ * Classifies a twinkling dot into 4 batched intensity buckets so Android draws all visible
+ * twinkling dots in at most 4 tiny `drawPoints` calls with zero allocations.
+ */
+internal fun twinkleBucketIndex(wave: Float, isSpark: Boolean, strength: Float): Int {
+    if (strength <= 0.001f) return 0
+    val w = wave.coerceIn(0f, 1f)
+    val smooth = w * w * (3f - 2f * w)
+    return if (!isSpark) {
+        val level = smooth * strength
+        when {
+            level < 0.34f -> 0
+            level < 0.72f -> 1
+            else -> 2
+        }
+    } else {
+        val glint = smooth * smooth * strength
+        when {
+            glint < 0.20f -> 0
+            glint < 0.45f -> 1
+            glint < 0.72f -> 2
+            else -> 3
+        }
+    }
+}
+
+internal fun twinkleBucketArgb(
+    baseActiveArgb: Int,
+    isDark: Boolean,
+    strength: Float,
+    bucket: Int,
+): Int {
+    if (bucket <= 0) return quietBaseDotArgb(baseActiveArgb, isDark, strength)
+    val s = strength.coerceIn(0f, 1f)
+    val a = (baseActiveArgb ushr 24) and 0xFF
+    val r = (baseActiveArgb ushr 16) and 0xFF
+    val g = (baseActiveArgb ushr 8) and 0xFF
+    val b = baseActiveArgb and 0xFF
+    val boost = when (bucket) {
+        1 -> 0.28f * s
+        2 -> 0.58f * s
+        else -> 0.88f * s
+    }
+    return if (isDark) {
+        val targetA = (a + ((255 - a) * boost)).toInt().coerceIn(25, 255)
+        packArgb(
+            targetA,
+            scaleChannel(r, 255, boost * 0.55f),
+            scaleChannel(g, 255, boost * 0.55f),
+            scaleChannel(b, 255, boost * 0.55f),
+        )
+    } else {
+        val targetA = (a + ((255 - a) * boost)).toInt().coerceIn(30, 255)
+        packArgb(
+            targetA,
+            scaleChannel(r, 0, boost * 0.28f),
+            scaleChannel(g, 0, boost * 0.28f),
+            scaleChannel(b, 0, boost * 0.28f),
+        )
+    }
+}
+
+internal fun twinkleHaloArgb(baseActiveArgb: Int, isDark: Boolean, strength: Float): Int {
+    val s = strength.coerceIn(0f, 1f)
+    val r = (baseActiveArgb ushr 16) and 0xFF
+    val g = (baseActiveArgb ushr 8) and 0xFF
+    val b = baseActiveArgb and 0xFF
+    val haloA = ((if (isDark) 54f else 38f) * s).toInt().coerceIn(0, 255)
+    return if (isDark) {
+        packArgb(haloA, scaleChannel(r, 255, 0.22f), scaleChannel(g, 255, 0.22f), scaleChannel(b, 255, 0.22f))
+    } else {
+        packArgb(haloA, r, g, b)
+    }
+}
+
+/**
+ * Caches projected 2D coordinates for front-hemisphere dots while camera/viewport are unchanged.
+ * Keeps idle twinkle ticks free of 3D rotation matrix math and heap allocations.
+ */
+internal class ProjectedAndroidDotsCache {
+    var staticCoords = FloatArray(3072)
+    var staticCount = 0
+
+    var twinkleX = FloatArray(512)
+    var twinkleY = FloatArray(512)
+    var twinklePhase = FloatArray(512)
+    var twinkleSpeed = FloatArray(512)
+    var twinkleSpark = BooleanArray(512)
+    var twinkleCount = 0
+
+    private var phiBits = 0
+    private var thetaBits = 0
+    private var radiusBits = 0
+    private var cxBits = 0
+    private var cyBits = 0
+    private var pointsRef: FloatArray? = null
+    private var twinkleActive = false
+    private var initialized = false
+
+    fun updateIfNeeded(
+        phi: Float,
+        theta: Float,
+        radius: Float,
+        cx: Float,
+        cy: Float,
+        sp: Float,
+        cp: Float,
+        st: Float,
+        ct: Float,
+        spst: Float,
+        cpst: Float,
+        spct: Float,
+        cpct: Float,
+        points: FloatArray,
+        layers: GlobeDotLayers?,
+        useTwinkle: Boolean,
+    ): Boolean {
+        val nextPhi = phi.toRawBits()
+        val nextTheta = theta.toRawBits()
+        val nextRadius = radius.toRawBits()
+        val nextCx = cx.toRawBits()
+        val nextCy = cy.toRawBits()
+        if (initialized &&
+            phiBits == nextPhi &&
+            thetaBits == nextTheta &&
+            radiusBits == nextRadius &&
+            cxBits == nextCx &&
+            cyBits == nextCy &&
+            pointsRef === points &&
+            twinkleActive == useTwinkle
+        ) {
+            return false
+        }
+
+        val srcStatic = if (useTwinkle && layers != null) layers.staticPos else points
+        var outStatic = staticCoords
+        var outPos = 0
+        var idx = 0
+        val totalStatic = srcStatic.size
+        while (idx + 2 < totalStatic) {
+            val x = srcStatic[idx]
+            val y = srcStatic[idx + 1]
+            val z = srcStatic[idx + 2]
+            idx += 3
+            val depth = -spct * x + st * y + cpct * z
+            if (depth >= 0.0f) {
+                if (outPos + 2 > outStatic.size) {
+                    outStatic = outStatic.copyOf(outStatic.size * 2)
+                    staticCoords = outStatic
+                }
+                outStatic[outPos] = cx + (cp * x + sp * z) * radius
+                outStatic[outPos + 1] = cy - (spst * x + ct * y - cpst * z) * radius
+                outPos += 2
+            }
+        }
+        staticCount = outPos
+
+        var tOut = 0
+        if (useTwinkle && layers != null) {
+            val tPos = layers.twinklePos
+            val tPhase = layers.twinklePhase
+            val tSpeed = layers.twinkleSpeed
+            val tSpark = layers.twinkleIsSpark
+            var pIdx = 0
+            var tIdx = 0
+            val totalT = tPos.size
+            while (tIdx + 2 < totalT && pIdx < tPhase.size) {
+                val x = tPos[tIdx]
+                val y = tPos[tIdx + 1]
+                val z = tPos[tIdx + 2]
+                tIdx += 3
+                val depth = -spct * x + st * y + cpct * z
+                if (depth >= 0.0f) {
+                    if (tOut >= twinkleX.size) {
+                        val nextCap = twinkleX.size * 2
+                        twinkleX = twinkleX.copyOf(nextCap)
+                        twinkleY = twinkleY.copyOf(nextCap)
+                        twinklePhase = twinklePhase.copyOf(nextCap)
+                        twinkleSpeed = twinkleSpeed.copyOf(nextCap)
+                        twinkleSpark = twinkleSpark.copyOf(nextCap)
+                    }
+                    twinkleX[tOut] = cx + (cp * x + sp * z) * radius
+                    twinkleY[tOut] = cy - (spst * x + ct * y - cpst * z) * radius
+                    twinklePhase[tOut] = tPhase[pIdx]
+                    twinkleSpeed[tOut] = tSpeed[pIdx]
+                    twinkleSpark[tOut] = tSpark[pIdx]
+                    tOut++
+                }
+                pIdx++
+            }
+        }
+        twinkleCount = tOut
+
+        phiBits = nextPhi
+        thetaBits = nextTheta
+        radiusBits = nextRadius
+        cxBits = nextCx
+        cyBits = nextCy
+        pointsRef = points
+        twinkleActive = useTwinkle
+        initialized = true
+        return true
+    }
+}
 
 internal fun globeRouteColor(index: Int, isDark: Boolean): Color {
     val colors = baseGlobeRouteColors(isDark)

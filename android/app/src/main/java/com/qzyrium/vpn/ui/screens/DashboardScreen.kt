@@ -48,6 +48,7 @@ internal data class DashboardUiSlice(
     val enableTun: Boolean,
     val mixedPort: Int,
     val dashboardSheetCollapsed: Boolean,
+    val globeTwinkle: Boolean,
     val activeProfile: ProfileItem?,
     val globeLocations: GlobeLocations,
     val primaryGroupName: String,
@@ -108,6 +109,7 @@ fun DashboardScreen(
         state.settings.enableTun,
         state.settings.mixedPort,
         state.settings.dashboardSheetCollapsed,
+        state.settings.globeTwinkle,
         activeProfile,
         state.globeLocations,
         primaryGroup?.name,
@@ -125,6 +127,7 @@ fun DashboardScreen(
             enableTun = state.settings.enableTun,
             mixedPort = state.settings.mixedPort,
             dashboardSheetCollapsed = state.settings.dashboardSheetCollapsed,
+            globeTwinkle = state.settings.globeTwinkle,
             activeProfile = activeProfile,
             globeLocations = state.globeLocations,
             primaryGroupName = primaryGroup?.name.orEmpty(),
@@ -234,6 +237,7 @@ private fun DashboardScreenContent(
                         globeLocations = slice.globeLocations,
                         interactive = true,
                         autoRotate = false,
+                        twinkleEnabled = slice.globeTwinkle,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

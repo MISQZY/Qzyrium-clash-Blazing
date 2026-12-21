@@ -170,6 +170,7 @@ internal object BackupBundleCodec {
             selectedGroupProxies = selectedProxies,
             backgroundEnabled = general?.boolOrNull("backgroundEnabled") ?: defaults.backgroundEnabled,
             backgroundBlur = general?.intOrNull("backgroundBlur") ?: defaults.backgroundBlur,
+            globeTwinkle = general?.boolOrNull("globeTwinkle") ?: defaults.globeTwinkle,
         )
         return mapped to activeId
     }

@@ -174,6 +174,7 @@ data class AppSettings(
     val customBackgroundPath: String? = null,
     val backgroundEnabled: Boolean = true,
     val backgroundBlur: Int = 0,
+    val globeTwinkle: Boolean = true,
     val uriImportAutoGroup: Boolean = false,
     val autoTestIntervalSec: Int = 600,
     val autoTestMaxNodes: Int = 0,

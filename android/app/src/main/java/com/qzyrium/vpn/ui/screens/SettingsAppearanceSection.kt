@@ -89,6 +89,7 @@ internal fun SettingsInterfaceCard(
     onPickBackgroundImage: () -> Unit,
     onClearBackgroundImage: () -> Unit,
     onSetBackgroundEnabled: (Boolean) -> Unit,
+    onSetGlobeTwinkle: (Boolean) -> Unit,
     onSetBackgroundBlur: (Int, Boolean) -> Unit,
     onClearLiveBackgroundBlur: () -> Unit,
 ) {
@@ -455,6 +456,19 @@ internal fun SettingsInterfaceCard(
                 }
             }
         }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Twinkling living-planet globe lights toggle (mirrors Desktop `set-globe-twinkle`)
+        QzyriumToggleRow(
+            title = tr("Мерцание огней на глобусе", "Twinkling globe lights"),
+            description = tr(
+                "Плавное мерцание огней на 3D-глобусе при подключении. Отключите, чтобы вернуть оригинальное статичное свечение.",
+                "Animate subtle twinkling lights on the 3D globe while connected. Disable to restore the original static glow.",
+            ),
+            checked = settings.globeTwinkle,
+            onToggle = { onSetGlobeTwinkle(!settings.globeTwinkle) },
+        )
 
         Spacer(Modifier.height(14.dp))
 

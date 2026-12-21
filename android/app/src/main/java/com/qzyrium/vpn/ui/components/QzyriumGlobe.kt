@@ -1,6 +1,11 @@
 package com.qzyrium.vpn.ui.components
 
+import android.animation.ValueAnimator
+import android.content.Context
 import android.graphics.Paint
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
@@ -21,6 +26,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -49,6 +55,19 @@ import kotlin.math.sin
  * - Supports slow continuous auto-rotation on Android TV (`autoRotate = true`, where drag isn't available)
  *   and zero-idle-cost touch drag + inertia on Phone/Tablet.
  */
+private fun areSystemAnimatorsEnabled(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        ValueAnimator.areAnimatorsEnabled()
+    } else {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) > 0f
+        }.getOrDefault(true)
+    }
+
 @Composable
 fun QzyriumGlobe(
     connected: Boolean,
@@ -56,14 +75,19 @@ fun QzyriumGlobe(
     globeLocations: GlobeLocations = GlobeLocations(),
     interactive: Boolean = true,
     autoRotate: Boolean = false,
+    twinkleEnabled: Boolean = true,
 ) {
     val c = LocalQzyriumColors.current
     val isRu = LocalIsRussian.current
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val lifecycleOwner = LocalLifecycleOwner.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
 
     var points by remember { mutableStateOf(GlobeLandCache.peek() ?: FloatArray(0)) }
+    val dotLayers = remember(points) {
+        if (points.isNotEmpty()) GlobeLandCache.getOrBuildDotLayers(points) else null
+    }
     LaunchedEffect(context) {
         if (points.isEmpty()) {
             val loaded = withContext(Dispatchers.Default) {
@@ -93,12 +117,20 @@ fun QzyriumGlobe(
     val revealAgeState = remember { mutableFloatStateOf(if (connected) REVEAL_SECONDS else 0f) }
     val routeRevealState = remember { mutableFloatStateOf(if (connected && geom.routes.isNotEmpty()) REVEAL_SECONDS else 0f) }
     val dashPhaseState = remember { mutableFloatStateOf(0f) }
+    val twinkleTimeState = remember { mutableFloatStateOf(0f) }
 
     val connectedRef = remember { booleanArrayOf(connected) }
     val wasConnectedRef = remember { booleanArrayOf(connected) }
     val retractStartAgeRef = remember { floatArrayOf(REVEAL_SECONDS) }
     val hasRoutesRef = remember { booleanArrayOf(geom.routes.isNotEmpty()) }
     val autoRotateRef = remember { booleanArrayOf(autoRotate) }
+    val twinkleEnabledRef = remember { booleanArrayOf(twinkleEnabled) }
+    val windowFocusedRef = remember { booleanArrayOf(windowFocused) }
+    val animatorsEnabledRef = remember { booleanArrayOf(areSystemAnimatorsEnabled(context.applicationContext)) }
+    val powerManager = remember(context) {
+        context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
+    val powerSaveCache = remember { longArrayOf(0L, 0L) } // [lastCheckMs, isPowerSave(0/1)]
     val prevRouteIdsHolder = remember { arrayOf<List<String>>(emptyList()) }
     if (wasConnectedRef[0] && !connected) {
         retractStartAgeRef[0] = routeRevealState.floatValue.coerceAtLeast(0.01f)
@@ -107,6 +139,9 @@ fun QzyriumGlobe(
     connectedRef[0] = connected
     hasRoutesRef[0] = geom.routes.isNotEmpty()
     autoRotateRef[0] = autoRotate
+    twinkleEnabledRef[0] = twinkleEnabled
+    windowFocusedRef[0] = windowFocused
+    animatorsEnabledRef[0] = areSystemAnimatorsEnabled(context.applicationContext)
 
     // Replay smooth tunnel reveal when routes arrive/change, and gently frame the first active tunnel
     // if the user hasn't manually spun the globe yet.
@@ -132,8 +167,8 @@ fun QzyriumGlobe(
         }
     }
 
-    // Wake animation loop whenever autoRotate or route state changes
-    LaunchedEffect(autoRotate, connected, geom.routes.size) {
+    // Wake animation loop whenever autoRotate, twinkle, window focus, or route state changes
+    LaunchedEffect(autoRotate, connected, geom.routes.size, twinkleEnabled, windowFocused) {
         wakeChannel.trySend(Unit)
     }
 
@@ -142,8 +177,18 @@ fun QzyriumGlobe(
     DisposableEffect(Unit) {
         onDispose { bgHolder.clear() }
     }
-    val dotCoordsHolder = remember { arrayOf(FloatArray(3072)) }
+    val dotsCache = remember { ProjectedAndroidDotsCache() }
+    val bucket0CoordsHolder = remember { arrayOf(FloatArray(512)) }
+    val bucket1CoordsHolder = remember { arrayOf(FloatArray(512)) }
+    val bucket2CoordsHolder = remember { arrayOf(FloatArray(512)) }
+    val bucket3CoordsHolder = remember { arrayOf(FloatArray(256)) }
     val dotPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val haloPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -208,16 +253,31 @@ fun QzyriumGlobe(
                     abs(physics.targetTheta - renderedThetaState.floatValue) > 0.0005f
 
                 val activePulse = isConn && hasRoutes && isAuto
-                val needsFrame = isAuto || cameraMoving || revealing || activePulse
+                val twinkleLoopActive = shouldRunAndroidTwinkleLoop(
+                    connected = isConn,
+                    twinkleEnabled = twinkleEnabledRef[0],
+                    animatorsEnabled = animatorsEnabledRef[0],
+                    windowFocused = windowFocusedRef[0],
+                )
+                val needsFrame = isAuto || cameraMoving || revealing || activePulse || twinkleLoopActive
                 if (!needsFrame) {
                     lastNanos = 0L
                     wakeChannel.receive()
                     continue
                 }
 
-                // When only slowly auto-rotating on TV (no drag/reveal), pace at ~30 FPS to stay ultra-light
-                if (isAuto && !cameraMoving && !revealing) {
-                    delay(32L)
+                // Pace idle twinkle (120ms normal / 240ms Battery Saver) and TV auto-rotation to minimize GPU wakeups
+                if (!cameraMoving && !revealing) {
+                    if (isAuto) {
+                        delay(32L)
+                    } else if (twinkleLoopActive) {
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - powerSaveCache[0] >= 10_000L || powerSaveCache[0] == 0L) {
+                            powerSaveCache[0] = nowMs
+                            powerSaveCache[1] = if (powerManager?.isPowerSaveMode == true) 1L else 0L
+                        }
+                        delay(androidTwinkleDelayMs(powerSaveCache[1] != 0L))
+                    }
                 }
 
                 withFrameNanos { frameNanos ->
@@ -286,6 +346,17 @@ fun QzyriumGlobe(
                     // 5. Gentle dash motion along active tunnels while animating
                     if (connectedRef[0] && hasRoutesRef[0]) {
                         dashPhaseState.floatValue = (dashPhaseState.floatValue + dt * 16f) % 20f
+                    }
+
+                    // 6. Slow living-city twinkle clock (elapsed seconds)
+                    if (shouldRunAndroidTwinkleLoop(
+                            connected = connectedRef[0],
+                            twinkleEnabled = twinkleEnabledRef[0],
+                            animatorsEnabled = animatorsEnabledRef[0],
+                            windowFocused = windowFocusedRef[0],
+                        )
+                    ) {
+                        twinkleTimeState.floatValue += dt
                     }
                 }
             }
@@ -431,33 +502,126 @@ fun QzyriumGlobe(
                             nc.drawBitmap(cachedBg, bgHolder.drawLeft, bgHolder.drawTop, null)
                         }
 
-                        // 2. Single batched drawPoints call for all front-hemisphere land dots
+                        // 2. Cached 2D projection + single batched drawPoints for static land,
+                        //    plus up to 4 tiny zero-alloc intensity-bucketed drawPoints calls for living-city lights.
                         val pts = points
                         if (pts.isNotEmpty()) {
-                            var coords = dotCoordsHolder[0]
-                            var outPos = 0
-                            var idx = 0
-                            val total = pts.size
-                            while (idx + 2 < total) {
-                                val x = pts[idx]
-                                val y = pts[idx + 1]
-                                val z = pts[idx + 2]
-                                idx += 3
+                            val twinkleAllowed = twinkleEnabledRef[0] && animatorsEnabledRef[0] && dotLayers != null
+                            val twinkleStrength = if (twinkleAllowed) intensity else 0f
+                            val useTwinkle = twinkleStrength > 0.001f
+                            dotsCache.updateIfNeeded(
+                                phi = phi,
+                                theta = theta,
+                                radius = radius,
+                                cx = cx,
+                                cy = cy,
+                                sp = sp,
+                                cp = cp,
+                                st = st,
+                                ct = ct,
+                                spst = spst,
+                                cpst = cpst,
+                                spct = spct,
+                                cpct = cpct,
+                                points = pts,
+                                layers = dotLayers,
+                                useTwinkle = useTwinkle,
+                            )
 
-                                val depth = -spct * x + st * y + cpct * z
-                                if (depth >= 0.0f) {
-                                    if (outPos + 2 > coords.size) {
-                                        coords = coords.copyOf(coords.size * 2)
-                                        dotCoordsHolder[0] = coords
-                                    }
-                                    coords[outPos] = cx + (cp * x + sp * z) * radius
-                                    coords[outPos + 1] = cy - (spst * x + ct * y - cpst * z) * radius
-                                    outPos += 2
+                            val blendedDotArgb = mixColor(activeDotColor, intensity, inactiveDotColor).toArgb()
+                            if (!useTwinkle) {
+                                if (dotsCache.staticCount > 0) {
+                                    dotPaint.strokeWidth = dotDiameter
+                                    dotPaint.color = blendedDotArgb
+                                    nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
                                 }
-                            }
-                            if (outPos > 0) {
-                                dotPaint.color = mixColor(activeDotColor, intensity, inactiveDotColor).toArgb()
-                                nc.drawPoints(coords, 0, outPos, dotPaint)
+                            } else {
+                                val baseArgb = quietBaseDotArgb(blendedDotArgb, c.isDark, twinkleStrength)
+                                dotPaint.strokeWidth = dotDiameter
+                                dotPaint.color = baseArgb
+                                if (dotsCache.staticCount > 0) {
+                                    nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
+                                }
+
+                                val tCount = dotsCache.twinkleCount
+                                if (tCount > 0) {
+                                    val tNow = twinkleTimeState.floatValue
+                                    val tX = dotsCache.twinkleX
+                                    val tY = dotsCache.twinkleY
+                                    val tPhase = dotsCache.twinklePhase
+                                    val tSpeed = dotsCache.twinkleSpeed
+                                    val tSpark = dotsCache.twinkleSpark
+
+                                    var b0 = bucket0CoordsHolder[0]
+                                    var b1 = bucket1CoordsHolder[0]
+                                    var b2 = bucket2CoordsHolder[0]
+                                    var b3 = bucket3CoordsHolder[0]
+                                    var n0 = 0
+                                    var n1 = 0
+                                    var n2 = 0
+                                    var n3 = 0
+
+                                    for (i in 0 until tCount) {
+                                        val wave = 0.5f + 0.5f * sin(tNow * tSpeed[i] + tPhase[i])
+                                        when (twinkleBucketIndex(wave, tSpark[i], twinkleStrength)) {
+                                            0 -> {
+                                                if (n0 + 2 > b0.size) {
+                                                    b0 = b0.copyOf(b0.size * 2)
+                                                    bucket0CoordsHolder[0] = b0
+                                                }
+                                                b0[n0++] = tX[i]
+                                                b0[n0++] = tY[i]
+                                            }
+                                            1 -> {
+                                                if (n1 + 2 > b1.size) {
+                                                    b1 = b1.copyOf(b1.size * 2)
+                                                    bucket1CoordsHolder[0] = b1
+                                                }
+                                                b1[n1++] = tX[i]
+                                                b1[n1++] = tY[i]
+                                            }
+                                            2 -> {
+                                                if (n2 + 2 > b2.size) {
+                                                    b2 = b2.copyOf(b2.size * 2)
+                                                    bucket2CoordsHolder[0] = b2
+                                                }
+                                                b2[n2++] = tX[i]
+                                                b2[n2++] = tY[i]
+                                            }
+                                            else -> {
+                                                if (n3 + 2 > b3.size) {
+                                                    b3 = b3.copyOf(b3.size * 2)
+                                                    bucket3CoordsHolder[0] = b3
+                                                }
+                                                b3[n3++] = tX[i]
+                                                b3[n3++] = tY[i]
+                                            }
+                                        }
+                                    }
+
+                                    if (n0 > 0) {
+                                        nc.drawPoints(b0, 0, n0, dotPaint)
+                                    }
+                                    if (n1 > 0) {
+                                        dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 1)
+                                        nc.drawPoints(b1, 0, n1, dotPaint)
+                                    }
+                                    if (n2 > 0) {
+                                        dotPaint.strokeWidth = dotDiameter * 1.12f
+                                        dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 2)
+                                        nc.drawPoints(b2, 0, n2, dotPaint)
+                                    }
+                                    if (n3 > 0) {
+                                        haloPaint.strokeWidth = dotDiameter * 1.95f
+                                        haloPaint.color = twinkleHaloArgb(blendedDotArgb, c.isDark, twinkleStrength)
+                                        nc.drawPoints(b3, 0, n3, haloPaint)
+
+                                        dotPaint.strokeWidth = dotDiameter * 1.22f
+                                        dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 3)
+                                        nc.drawPoints(b3, 0, n3, dotPaint)
+                                    }
+                                    dotPaint.strokeWidth = dotDiameter
+                                }
                             }
                         }
 

@@ -179,6 +179,7 @@ internal fun TvDashboardLayout(
                     globeLocations = slice.globeLocations,
                     interactive = false,
                     autoRotate = globeAutoRotateActive,
+                    twinkleEnabled = slice.globeTwinkle,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

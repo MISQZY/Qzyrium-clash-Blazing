@@ -164,6 +164,7 @@ internal fun PhoneDashboardSheetLayout(
                 globeLocations = slice.globeLocations,
                 interactive = true,
                 autoRotate = false,
+                twinkleEnabled = slice.globeTwinkle,
                 modifier = Modifier.fillMaxSize(),
             )
         }

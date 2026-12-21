@@ -839,6 +839,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
     fun clearCustomBackground() = performClearCustomBackground()
     fun setBackgroundEnabled(enabled: Boolean) = updateSettings { it.copy(backgroundEnabled = enabled) }
+    fun setGlobeTwinkle(enabled: Boolean) = updateSettings { it.copy(globeTwinkle = enabled) }
     fun setBackgroundBlur(blurPx: Int, persist: Boolean = true) {
         val clamped = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR)
         if (persist) {
