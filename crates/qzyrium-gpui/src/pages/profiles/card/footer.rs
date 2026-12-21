@@ -1,6 +1,6 @@
 use super::super::ProfilesPageView;
 use crate::components::toolbar::icon_btn;
-use crate::components::{app_tooltip, lucide_icon, stable_label};
+use crate::components::{app_tooltip, lucide_icon, stable_slot};
 use crate::format::format_unix_timestamp;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
@@ -41,6 +41,29 @@ impl ProfilesPageView {
         };
         let upd_date = format_unix_timestamp(upd_secs);
         let upd_lbl = cx.t_args("profiles", "updated", &[("date", &upd_date)]);
+
+        let active_lbl = cx.t("profiles", "active");
+        let select_lbl_txt = cx.t("profiles", "select");
+        let activating_lbl = cx.t("profiles", "activating");
+        let make_slot = |with_check: bool, label: String| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .whitespace_nowrap()
+                .when(with_check, |r| {
+                    r.child(lucide_icon("check", px(14.0), p.primary))
+                })
+                .child(label)
+                .into_any_element()
+        };
+        let slot_active = make_slot(is_active && !is_activating, select_lbl);
+        let slot_variants = [
+            make_slot(true, active_lbl),
+            make_slot(false, select_lbl_txt),
+            make_slot(false, activating_lbl),
+        ];
 
         let action_buttons = div()
             .flex()
@@ -84,17 +107,7 @@ impl ProfilesPageView {
                             st_sel.update(cx, |s, cx| s.activate_profile(id_sel.clone(), cx));
                         }
                     })
-                    .when(is_active && !is_activating, |b| {
-                        b.child(lucide_icon("check", px(14.0), p.primary))
-                    })
-                    .child(stable_label(
-                        select_lbl,
-                        [
-                            cx.t("profiles", "select"),
-                            cx.t("profiles", "active"),
-                            cx.t("profiles", "activating"),
-                        ],
-                    )),
+                    .child(stable_slot(slot_active, slot_variants)),
             )
             .child(
                 icon_btn(
