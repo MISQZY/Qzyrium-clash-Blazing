@@ -202,6 +202,7 @@ pub struct GlobeView {
     origin_reveal: Reveal,
     route_reveals: HashMap<String, Reveal>,
     highlight_since: Instant,
+    disconnect_active_age: Option<f32>,
     geom: Arc<CachedGlobeGeometry>,
     highlight_route_id: Option<String>,
     dragging: Option<(Point<Pixels>, Instant)>,
@@ -237,6 +238,7 @@ impl GlobeView {
                     this.geom = Arc::default();
                     this.route_reveals.clear();
                     this.highlight_route_id = None;
+                    this.disconnect_active_age = None;
                 }
                 return;
             }
@@ -263,6 +265,11 @@ impl GlobeView {
 
             let now = Instant::now();
             if running_changed {
+                if !next_running {
+                    this.disconnect_active_age = Some(this.highlight_since.elapsed().as_secs_f32());
+                } else {
+                    this.disconnect_active_age = None;
+                }
                 this.globe_reveal.reverse(now, this.running);
                 this.origin_reveal.reverse(now, this.running);
                 for reveal in this.route_reveals.values_mut() {
@@ -322,6 +329,7 @@ impl GlobeView {
             origin_reveal: Reveal::new(now),
             route_reveals,
             highlight_since: now,
+            disconnect_active_age: None,
             geom,
             highlight_route_id,
             dragging: None,
@@ -437,13 +445,16 @@ impl Render for GlobeView {
             self.geom = Arc::default();
             self.route_reveals.clear();
             self.highlight_route_id = None;
+            self.disconnect_active_age = None;
         }
         let geom = self.geom.clone();
         let highlight_id = self.highlight_route_id.clone();
-        let active_age = if animate {
+        let active_age = if !animate {
+            5.
+        } else if running {
             self.highlight_since.elapsed().as_secs_f32()
         } else {
-            5.
+            self.disconnect_active_age.unwrap_or(5.)
         };
         let playing = if running {
             power < 1.

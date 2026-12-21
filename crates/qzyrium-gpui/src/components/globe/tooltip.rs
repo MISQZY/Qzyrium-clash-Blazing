@@ -350,5 +350,31 @@ mod reveal_tests {
         assert_eq!(hop_marker_alpha(&mid_outer, 0, 2), 1.0);
         assert!((hop_marker_alpha(&crossing_hop, 0, 2) - 0.5).abs() < 1e-5);
         assert_eq!(hop_marker_alpha(&past_hop, 0, 2), 0.0);
+
+        // Freshly highlighted route with frozen active_age retracts strictly monotonically.
+        let frozen_active_age = 0.25_f32;
+        let active_start = route_animation_frame(
+            REVEAL_SECONDS,
+            REVEAL_SECONDS,
+            false,
+            true,
+            frozen_active_age,
+        );
+        let active_mid = route_animation_frame(
+            REVEAL_SECONDS * 0.5,
+            REVEAL_SECONDS,
+            false,
+            true,
+            frozen_active_age,
+        );
+        let active_end = route_animation_frame(
+            REVEAL_SECONDS * (1.0 - 0.86),
+            REVEAL_SECONDS,
+            false,
+            true,
+            frozen_active_age,
+        );
+        assert!(active_mid.draw < active_start.draw);
+        assert_eq!(active_end.draw, 0.0);
     }
 }
