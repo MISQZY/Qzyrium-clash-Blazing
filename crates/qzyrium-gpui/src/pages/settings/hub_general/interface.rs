@@ -438,6 +438,11 @@ impl SettingsPageView {
                             st_lite.update(cx, |s, cx| {
                                 let next = !s.lite_dashboard;
                                 s.lite_dashboard = next;
+                                if next {
+                                } else {
+                                    s.ensure_globe_origin(cx);
+                                    s.recompute_globe_locations(cx);
+                                }
                                 s.save_settings_patch(
                                     json!({ "general": { "liteDashboard": next } }),
                                     cx,

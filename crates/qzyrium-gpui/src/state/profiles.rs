@@ -82,54 +82,93 @@ impl AppState {
             return;
         }
         let logos_dir = self.services.data_dir.join("logos");
-        let checked_keys = pending.clone();
-        self.spawn_tokio_default(
-            cx,
-            move |_| async move {
-                let (cached_hits, to_download) = tokio::task::spawn_blocking({
-                    let logos_dir = logos_dir.clone();
-                    move || {
-                        let mut hits: Vec<(String, PathBuf)> = Vec::new();
-                        let mut missing: Vec<String> = Vec::new();
-                        for url in pending {
-                            let cached = logo_cache_path(&url, &logos_dir);
-                            if cached.exists()
-                                && std::fs::metadata(&cached)
-                                    .map(|m| m.len() > 0)
-                                    .unwrap_or(false)
-                            {
-                                hits.push((url, cached));
-                            } else {
-                                missing.push(url);
-                            }
+        let tokio = self.services.tokio.clone();
+        let (hit_tx, hit_rx) = tokio::sync::oneshot::channel();
+        let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel::<(String, Option<PathBuf>)>(32);
+
+        tokio.spawn(async move {
+            use futures_util::stream::{self, StreamExt};
+            let (cached_hits, to_download) = tokio::task::spawn_blocking({
+                let logos_dir = logos_dir.clone();
+                move || {
+                    let mut hits: Vec<(String, PathBuf)> = Vec::new();
+                    let mut missing: Vec<String> = Vec::new();
+                    for url in pending {
+                        let cached = logo_cache_path(&url, &logos_dir);
+                        if cached.exists()
+                            && std::fs::metadata(&cached)
+                                .map(|m| m.len() > 0)
+                                .unwrap_or(false)
+                        {
+                            hits.push((url, cached));
+                        } else {
+                            missing.push(url);
                         }
-                        (hits, missing)
+                    }
+                    (hits, missing)
+                }
+            })
+            .await
+            .unwrap_or_default();
+
+            // Phase 1: publish disk hits immediately before downloading missing logos.
+            let _ = hit_tx.send(cached_hits);
+
+            if to_download.is_empty() {
+                return;
+            }
+            // Phase 2: download misses with bounded concurrency (4) and stream partial updates.
+            stream::iter(to_download)
+                .for_each_concurrent(4, |url| {
+                    let logos_dir = logos_dir.clone();
+                    let dl_tx = dl_tx.clone();
+                    async move {
+                        let path = download_profile_logo(&url, &logos_dir).await.ok();
+                        let _ = dl_tx.send((url, path)).await;
                     }
                 })
-                .await
-                .unwrap_or_default();
+                .await;
+        });
 
-                let mut out = cached_hits;
-                for url in to_download {
-                    if let Ok(path) = download_profile_logo(&url, &logos_dir).await {
-                        out.push((url, path));
+        cx.spawn(async move |this, cx| {
+            if let Ok(hits) = hit_rx.await {
+                let _ = this.update(cx, |s, cx| {
+                    let changed = !hits.is_empty();
+                    for (url, path) in hits {
+                        s.logo_cache_inflight.remove(&url);
+                        s.insert_logo_path(url, path);
                     }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            }
+            while let Some(first) = dl_rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(item) = dl_rx.try_recv() {
+                    batch.push(item);
                 }
-                out
-            },
-            move |resolved, s, cx| {
-                for key in checked_keys {
-                    s.logo_cache_inflight.remove(&key);
-                }
-                if resolved.is_empty() {
+                let ok = this
+                    .update(cx, |s, cx| {
+                        let mut changed = false;
+                        for (url, path) in batch {
+                            s.logo_cache_inflight.remove(&url);
+                            if let Some(p) = path {
+                                s.insert_logo_path(url, p);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
                     return;
                 }
-                for (url, path) in resolved {
-                    s.insert_logo_path(url, path);
-                }
-                cx.notify();
-            },
-        );
+            }
+        })
+        .detach();
     }
 
     pub(super) fn refresh_effective_core(&mut self) {
@@ -141,17 +180,68 @@ impl AppState {
     }
 
     pub fn set_active_profile_yaml(&mut self, yaml: &str) {
+        self.profile_yaml_gen = self.profile_yaml_gen.wrapping_add(1);
         self.cached_profile_header = parse_profile_header_fast(yaml);
         self.refresh_effective_core();
     }
 
     pub(super) fn apply_active_profile_yaml(&mut self, yaml: String, cx: &mut Context<Self>) {
-        self.set_active_profile_yaml(&yaml);
-        if self.core_status == CoreState::Running {
+        self.apply_active_profile_yaml_opts(yaml, true, cx);
+    }
+
+    pub(super) fn apply_active_profile_yaml_opts(
+        &mut self,
+        yaml: String,
+        reload_if_running: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.profile_yaml_gen = self.profile_yaml_gen.wrapping_add(1);
+        let gen = self.profile_yaml_gen;
+        let running = self.core_status == CoreState::Running;
+        if running && reload_if_running {
             self.reload_core_if_running(cx);
-        } else {
-            self.load_offline_proxies_from_yaml(&yaml);
         }
+        let selected: std::collections::HashMap<String, String> = self.settings
+            ["selectedGroupProxies"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let run_dir = self.services.data_dir.join("run");
+        self.spawn_tokio_blocking(
+            cx,
+            move |_| {
+                let header = parse_profile_header_fast(&yaml);
+                let offline = if running {
+                    None
+                } else {
+                    Some(qzyrium_core::converter::parse_offline_proxies(
+                        &yaml, &run_dir, &selected,
+                    ))
+                };
+                Ok((header, offline))
+            },
+            move |res, s, cx| {
+                if s.profile_yaml_gen != gen {
+                    return;
+                }
+                if let Ok((header, offline)) = res {
+                    s.cached_profile_header = header;
+                    s.refresh_effective_core();
+                    if s.core_status != CoreState::Running {
+                        if let Some((groups, nodes)) = offline {
+                            s.apply_offline_proxies(groups, nodes);
+                            s.ensure_proxy_icons_and_emojis_cached(cx);
+                        }
+                    }
+                    s.recompute_globe_locations(cx);
+                    cx.notify();
+                }
+            },
+        );
     }
 
     pub fn check_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -598,15 +688,13 @@ impl AppState {
                     Ok(ActivateProfileOutcome::Activated(aid, yaml, seq, updated)) => {
                         s.apply_persisted_settings(seq, updated);
                         s.profiles_ui.active_id = Some(aid);
-                        s.set_active_profile_yaml(&yaml);
                         s.proxies_ui.expanded_groups.clear();
-                        s.load_offline_proxies_from_yaml(&yaml);
+                        s.apply_active_profile_yaml_opts(yaml, false, cx);
                         s.ensure_backgrounds_cached(cx);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
                         if s.core_status == CoreState::Running {
                             s.fetch_proxies(cx);
                             s.fetch_rules(cx);
-                            s.recompute_globe_locations();
                         }
                     }
                     Ok(ActivateProfileOutcome::ProfileRollbackFailed(err, rollback)) => {

@@ -19,7 +19,7 @@ impl AppState {
         self.fetch_proxies(cx);
         self.fetch_rules(cx);
         self.fetch_connections(cx);
-        self.recompute_globe_locations();
+        self.recompute_globe_locations(cx);
     }
 
     pub fn vpn_status_kind(&self) -> VpnStatusKind {
@@ -121,7 +121,7 @@ impl AppState {
                 state.profiles_ui.items = profiles.0;
                 state.profiles_ui.active_id = profiles.1;
                 state.initial_profiles_loaded = true;
-                state.set_active_profile_yaml(&active_yaml);
+                state.apply_active_profile_yaml_opts(active_yaml, false, cx);
                 state.core_status = if running {
                     CoreState::Running
                 } else {
@@ -134,8 +134,6 @@ impl AppState {
                         state.fetch_rules(cx);
                         state.fetch_connections(cx);
                     }
-                } else {
-                    state.load_offline_proxies_from_yaml(&active_yaml);
                 }
                 state.ensure_profile_logos_cached(cx);
                 state.ensure_backgrounds_cached(cx);
@@ -205,8 +203,8 @@ impl AppState {
                 }
                 state.ensure_periodic_app_update_check(cx);
 
-                // Fetch direct origin for 3D Globe
-                state.refresh_globe_origin(cx);
+                // Fetch direct origin for 3D Globe lazily (only when Dashboard globe is actually visible)
+                state.ensure_globe_origin(cx);
                 cx.notify();
             },
         );
@@ -286,7 +284,7 @@ impl AppState {
         if load_offline {
             self.load_offline_proxies_from_active_yaml(cx);
         }
-        self.recompute_globe_locations();
+        self.recompute_globe_locations(cx);
     }
 
     fn handle_core_error(&mut self, err: anyhow::Error, cx: &mut Context<Self>) {
@@ -680,7 +678,7 @@ impl AppState {
                         }
                         s.fetch_proxies(cx);
                         s.fetch_rules(cx);
-                        s.recompute_globe_locations();
+                        s.recompute_globe_locations(cx);
                     }
                     Err(e) => {
                         let msg = cx.t_args("app", "reloadFailed", &[("error", &e.to_string())]);
@@ -859,7 +857,7 @@ impl AppState {
                 if let Some((seq, v)) = res {
                     s.apply_persisted_settings(seq, v);
                     s.mode = mode;
-                    s.recompute_globe_locations();
+                    s.recompute_globe_locations(cx);
                 }
                 s.drain_pending_reload(cx);
                 cx.notify();

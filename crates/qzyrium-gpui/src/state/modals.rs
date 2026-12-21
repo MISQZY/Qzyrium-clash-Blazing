@@ -61,14 +61,20 @@ impl AppState {
             self.active_tab = tab;
             if tab != NavTab::Dashboard {
                 self.globe_chains = HashMap::new();
-                LocalGeoIp::clear_cache();
+                if self.settings["general"]["lowMemoryMode"]
+                    .as_bool()
+                    .unwrap_or(false)
+                {
+                    LocalGeoIp::clear_cache();
+                }
             }
             if !self.needs_connection_rows() && !self.connections_ui.paused {
                 self.connections_ui.items = Arc::default();
                 self.connections_version = self.connections_version.wrapping_add(1);
             }
             if tab == NavTab::Dashboard {
-                self.recompute_globe_locations();
+                self.ensure_globe_origin(cx);
+                self.recompute_globe_locations(cx);
                 if self.core_status == CoreState::Running {
                     self.fetch_connections(cx);
                 }
@@ -297,7 +303,8 @@ impl AppState {
         } else {
             self.ensure_background_blur_ready(0, cx);
             if self.active_tab == NavTab::Dashboard {
-                self.recompute_globe_locations();
+                self.ensure_globe_origin(cx);
+                self.recompute_globe_locations(cx);
             }
             if self.core_status == CoreState::Running {
                 match self.active_tab {

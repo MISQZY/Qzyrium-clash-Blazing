@@ -70,7 +70,7 @@ impl AppState {
                                         .entry(row.chains.unwrap_or_default())
                                         .or_default() += 1;
                                 }
-                                s.recompute_globe_locations();
+                                s.recompute_globe_locations(cx);
                             }
                             cx.notify();
                         }

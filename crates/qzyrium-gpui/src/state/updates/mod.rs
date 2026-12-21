@@ -88,7 +88,7 @@ impl AppState {
                 match res {
                     Ok(bytes) => {
                         LocalGeoIp::clear_cache();
-                        s.recompute_globe_locations();
+                        s.recompute_globe_locations(cx);
                         let msg = cx.t_args(
                             "networksettings",
                             "geoUpdatedFile",

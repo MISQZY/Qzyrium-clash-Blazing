@@ -105,12 +105,16 @@ pub struct AppState {
 
     // Globe
     pub globe_origin: Option<GlobePoint>,
+    globe_origin_inflight: bool,
+    globe_origin_last_attempt: Option<std::time::Instant>,
     pub globe_locations: Arc<GlobeLocations>,
     pub globe_version: u64,
+    pub(crate) globe_compute_gen: u64,
     globe_chains: HashMap<Vec<String>, usize>,
     pub globe_hovered_route: Option<String>,
     pub globe_pinned_route: Option<String>,
     pub cached_profile_header: CachedProfileHeader,
+    pub(crate) profile_yaml_gen: u64,
     pub cached_service_check_targets: Vec<ServiceCheckTarget>,
 
     // Domain states
@@ -283,12 +287,16 @@ impl AppState {
             session_download: 0,
             session_started_at: None,
             globe_origin: None,
+            globe_origin_inflight: false,
+            globe_origin_last_attempt: None,
             globe_locations: Arc::new(GlobeLocations::default()),
             globe_version: 0,
+            globe_compute_gen: 0,
             globe_chains: HashMap::new(),
             globe_hovered_route: None,
             globe_pinned_route: None,
             cached_profile_header: CachedProfileHeader::default(),
+            profile_yaml_gen: 0,
             cached_service_check_targets: default_service_check_targets(),
             settings: Value::Object(Default::default()),
             effective_core: EffectiveCoreSummary::default(),
