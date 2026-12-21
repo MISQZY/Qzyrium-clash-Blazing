@@ -41,11 +41,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.Build
+import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.core.GeoDatabaseKind
+import com.qzyrium.vpn.core.ProfileAutoTestSummary
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.data.formatBytes
+import com.qzyrium.vpn.data.formatDuration
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumBadge
@@ -68,6 +73,9 @@ internal fun SettingsMihomoCoreCard(
     coreVersion: String,
     mihomoVersion: String?,
     hevAvailable: Boolean,
+    vpnDiagnostics: VpnDiagnosticsSnapshot,
+    manualDelayProbeCount: Long,
+    autoTestSummary: ProfileAutoTestSummary,
     isTv: Boolean,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
@@ -146,6 +154,53 @@ internal fun SettingsMihomoCoreCard(
                 text = if (NativeCore.isLoaded) "JNI" else tr("Резерв", "Fallback"),
                 color = c.primary,
                 backgroundColor = c.primarySoft,
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Anonymized power diagnostics: versions, ABI, active generator, AUTO summary, session counters.
+        val abi = remember { Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" } }
+        val autoIntervalLabel = autoTestSummary.minIntervalSec?.let { "${it}s" } ?: "off"
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.muted.copy(alpha = 0.28f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "APK v${BuildConfig.VERSION_NAME} · ABI $abi",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = c.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Builder: ${if (NativeCore.isLoaded) "JNI" else "Fallback"} · HEV: ${if (hevAvailable) "on" else "off"} · Mihomo: ${mihomoVersion ?: "—"}",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = c.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "AUTO: ${autoTestSummary.autoGroupCount} groups · ${autoTestSummary.candidateCount} candidates · min $autoIntervalLabel",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = c.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Session: starts=${vpnDiagnostics.coreStarts} · readyProbes=${vpnDiagnostics.readinessProbes} · reloads=${vpnDiagnostics.reloads} · pingProbes=$manualDelayProbeCount · monitor=${formatDuration(vpnDiagnostics.trafficMonitorActiveMs)}",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = c.mutedForeground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 

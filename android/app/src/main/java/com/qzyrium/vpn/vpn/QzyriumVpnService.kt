@@ -29,6 +29,7 @@ import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
 import com.qzyrium.vpn.data.isActive
@@ -250,6 +251,13 @@ class QzyriumVpnService : VpnService() {
     @Volatile
     private var isScreenInteractive: Boolean = true
 
+    @Volatile
+    private var isDeviceIdle: Boolean = false
+
+    private val coreStartCount = AtomicLong(0L)
+    private val readinessProbeCount = AtomicLong(0L)
+    private val reloadCount = AtomicLong(0L)
+
     private var screenReceiverRegistered: Boolean = false
 
     @Volatile
@@ -271,6 +279,17 @@ class QzyriumVpnService : VpnService() {
         }
     }
 
+    private fun currentDiagnostics(): VpnDiagnosticsSnapshot = VpnDiagnosticsSnapshot(
+        coreStarts = coreStartCount.get(),
+        readinessProbes = readinessProbeCount.get(),
+        reloads = reloadCount.get(),
+        trafficMonitorActiveMs = if (::trafficMonitor.isInitialized) trafficMonitor.totalActiveDurationMs() else 0L,
+    )
+
+    private fun publishServiceSnapshot(next: VpnServiceSnapshot) {
+        publishSnapshot(next.copy(diagnostics = currentDiagnostics()))
+    }
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -281,14 +300,28 @@ class QzyriumVpnService : VpnService() {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
-                    if (trafficSubscribers.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                    if (!isDeviceIdle &&
+                        trafficSubscribers.isNotEmpty() &&
+                        _snapshot.value.state == VpnConnectionState.CONNECTED &&
+                        processManager.isRunning()
+                    ) {
                         trafficMonitor.syncTotalsAndOpen()
                     }
                 }
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     val pm = getSystemService(PowerManager::class.java)
-                    if (pm?.isDeviceIdleMode == true) {
+                    val idle = pm?.isDeviceIdleMode == true
+                    isDeviceIdle = idle
+                    if (idle) {
                         trafficMonitor.suspendAndEvictSockets("Device entered Doze")
+                    } else if (
+                        isScreenInteractive &&
+                        trafficSubscribers.isNotEmpty() &&
+                        _snapshot.value.state == VpnConnectionState.CONNECTED &&
+                        processManager.isRunning() &&
+                        !trafficMonitor.hasOpenSocket
+                    ) {
+                        trafficMonitor.syncTotalsAndOpen()
                     }
                 }
             }
@@ -313,13 +346,15 @@ class QzyriumVpnService : VpnService() {
         trafficMonitor = VpnTrafficMonitor(
             scope = scope,
             apiClient = apiClient,
-            isUiActive = { isScreenInteractive && trafficSubscribers.isNotEmpty() },
+            isUiActive = { isScreenInteractive && !isDeviceIdle && trafficSubscribers.isNotEmpty() },
             isConnected = { _snapshot.value.state == VpnConnectionState.CONNECTED },
             isCoreConnected = { _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() },
             currentTraffic = { _traffic.value },
             publishTraffic = ::publishTraffic,
         )
-        isScreenInteractive = (getSystemService(PowerManager::class.java)?.isInteractive) != false
+        val pm = getSystemService(PowerManager::class.java)
+        isScreenInteractive = (pm?.isInteractive) != false
+        isDeviceIdle = pm?.isDeviceIdleMode == true
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -353,7 +388,7 @@ class QzyriumVpnService : VpnService() {
                     client,
                     VpnIpcContract.MSG_SNAPSHOT,
                     VpnIpcContract.snapshotToBundle(
-                        snap = _snapshot.value,
+                        snap = _snapshot.value.copy(diagnostics = currentDiagnostics()),
                         controllerPort = activeControllerPort,
                         controllerSecret = NetworkClients.sessionControllerSecret,
                     ),
@@ -373,7 +408,7 @@ class QzyriumVpnService : VpnService() {
                         VpnIpcContract.MSG_TRAFFIC,
                         VpnIpcContract.trafficToBundle(_traffic.value),
                     )
-                    if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
+                    if (isScreenInteractive && !isDeviceIdle && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
                         trafficMonitor.syncTotalsAndOpen()
                     }
                 }
@@ -403,7 +438,7 @@ class QzyriumVpnService : VpnService() {
                             VpnIpcContract.trafficToBundle(_traffic.value),
                         )
                     }
-                    if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
+                    if (isScreenInteractive && !isDeviceIdle && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
                         trafficMonitor.syncTotalsAndOpen()
                     }
                 } else {
@@ -437,7 +472,7 @@ class QzyriumVpnService : VpnService() {
                 val newMode = RoutingMode.fromWire(wire)
                 val cur = _snapshot.value
                 if (cur.mode != newMode) {
-                    publishSnapshot(cur.copy(mode = newMode))
+                    publishServiceSnapshot(cur.copy(mode = newMode))
                     if (cur.state == VpnConnectionState.CONNECTED) {
                         notificationHelper.updateConnected(
                             profileName = cur.activeProfileName,
@@ -480,6 +515,7 @@ class QzyriumVpnService : VpnService() {
             }
             ACTION_RELOAD -> {
                 isStopping.set(false)
+                reloadCount.incrementAndGet()
                 val myGen = transitionGen.incrementAndGet()
                 cancelCrashRecovery()
                 activeTransitionJob?.cancel()
@@ -511,7 +547,7 @@ class QzyriumVpnService : VpnService() {
                     val msg = "Failed to enter foreground service state; aborting VPN startup"
                     appendLog("error", msg, "app")
                     val cur = _snapshot.value
-                    publishSnapshot(
+                    publishServiceSnapshot(
                         VpnServiceSnapshot(
                             state = VpnConnectionState.ERROR,
                             activeProfileName = cur.activeProfileName,
@@ -551,7 +587,7 @@ class QzyriumVpnService : VpnService() {
         val cur = _snapshot.value
         if (cur.state != VpnConnectionState.DISCONNECTED) {
             publishTraffic(VpnTrafficSnapshot())
-            publishSnapshot(
+            publishServiceSnapshot(
                 VpnServiceSnapshot(
                     state = VpnConnectionState.DISCONNECTED,
                     activeProfileName = cur.activeProfileName,
@@ -593,7 +629,7 @@ class QzyriumVpnService : VpnService() {
         val cur = _snapshot.value
         if (cur.state.isActive) {
             publishTraffic(VpnTrafficSnapshot())
-            publishSnapshot(
+            publishServiceSnapshot(
                 VpnServiceSnapshot(
                     state = VpnConnectionState.DISCONNECTED,
                     activeProfileName = cur.activeProfileName,
@@ -641,7 +677,7 @@ class QzyriumVpnService : VpnService() {
         activeEnableTun = settings.enableTun
         activeMixedPort = settings.mixedPort
         apiClient.port = settings.controllerPort
-        publishSnapshot(
+        publishServiceSnapshot(
             VpnServiceSnapshot(
                 state = VpnConnectionState.CONNECTING,
                 activeProfileName = profile.name,
@@ -688,7 +724,7 @@ class QzyriumVpnService : VpnService() {
 
         lastConnectedElapsedMs = SystemClock.elapsedRealtime()
         publishTraffic(VpnTrafficSnapshot())
-        publishSnapshot(
+        publishServiceSnapshot(
             VpnServiceSnapshot(
                 state = VpnConnectionState.CONNECTED,
                 activeProfileName = profile.name,
@@ -702,7 +738,7 @@ class QzyriumVpnService : VpnService() {
             enableTun = settings.enableTun,
             mixedPort = settings.mixedPort,
         )
-        if (isScreenInteractive && trafficSubscribers.isNotEmpty()) {
+        if (isScreenInteractive && !isDeviceIdle && trafficSubscribers.isNotEmpty()) {
             trafficMonitor.open()
         }
         QzyriumTileService.requestTileSync(applicationContext)
@@ -714,6 +750,7 @@ class QzyriumVpnService : VpnService() {
         customRules: List<CustomRuleItem>,
         expectedGen: Long,
     ): Result<Unit> {
+        coreStartCount.incrementAndGet()
         val started = processManager.start(
             runDir = repository.runDir,
             profileYaml = yaml,
@@ -739,6 +776,7 @@ class QzyriumVpnService : VpnService() {
                 isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen
             },
             isProcessRunning = { processManager.isRunning() },
+            onProbeAttempt = { readinessProbeCount.incrementAndGet() },
             probeVersion = { apiClient.getVersion() },
         )
 
@@ -875,7 +913,7 @@ class QzyriumVpnService : VpnService() {
                     val msg = "VPN core exited unexpectedly (code $initialCode) after ${CRASH_RETRY_BACKOFF_MS.size} restart attempts"
                     appendLog("error", msg, "app")
                     teardownMediaLocked()
-                    publishSnapshot(
+                    publishServiceSnapshot(
                         VpnServiceSnapshot(
                             state = VpnConnectionState.ERROR,
                             activeProfileName = cur.activeProfileName,
@@ -894,7 +932,7 @@ class QzyriumVpnService : VpnService() {
                 // Keep tun0 and HevTunBridge intact during bounded restart attempts to avoid
                 // traffic leaks and unnecessary TUN teardown; close controller traffic WebSocket only.
                 trafficMonitor.close("Core crashed; restarting")
-                publishSnapshot(
+                publishServiceSnapshot(
                     VpnServiceSnapshot(
                         state = VpnConnectionState.CONNECTING,
                         activeProfileName = cur.activeProfileName,
@@ -984,7 +1022,7 @@ class QzyriumVpnService : VpnService() {
                         activeEnableTun = settings.enableTun
                         activeMixedPort = settings.mixedPort
                         lastConnectedElapsedMs = SystemClock.elapsedRealtime()
-                        publishSnapshot(
+                        publishServiceSnapshot(
                             VpnServiceSnapshot(
                                 state = VpnConnectionState.CONNECTED,
                                 activeProfileName = profile.name,
@@ -998,7 +1036,7 @@ class QzyriumVpnService : VpnService() {
                             enableTun = settings.enableTun,
                             mixedPort = settings.mixedPort,
                         )
-                        if (isScreenInteractive && trafficSubscribers.isNotEmpty()) {
+                        if (isScreenInteractive && !isDeviceIdle && trafficSubscribers.isNotEmpty()) {
                             trafficMonitor.open()
                         }
                         QzyriumTileService.requestTileSync(applicationContext)
@@ -1045,7 +1083,7 @@ class QzyriumVpnService : VpnService() {
     private fun failAndStopLocked(message: String, settings: AppSettings, profileName: String, expectedGen: Long) {
         appendLog("error", message, "app")
         teardownMediaLocked()
-        publishSnapshot(
+        publishServiceSnapshot(
             VpnServiceSnapshot(
                 state = VpnConnectionState.ERROR,
                 activeProfileName = profileName,
@@ -1100,7 +1138,7 @@ class QzyriumVpnService : VpnService() {
     private fun stopTunnelLocked(stopSelfService: Boolean, expectedGen: Long, stopStartId: Int) {
         teardownMediaLocked()
         val cur = _snapshot.value
-        publishSnapshot(
+        publishServiceSnapshot(
             VpnServiceSnapshot(
                 state = VpnConnectionState.DISCONNECTED,
                 activeProfileName = cur.activeProfileName,

@@ -108,6 +108,7 @@ private fun QzyriumViewModel.applyProxyDelayResults(
         cur.copy(
             proxyNodes = updatedNodes,
             testingGroups = if (finishedGroups.isNotEmpty()) cur.testingGroups - finishedGroups else cur.testingGroups,
+            manualDelayProbeCount = manualDelayProbeCount.get(),
         )
     }
 }
@@ -273,6 +274,7 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
                 cur.copy(
                     testingAllGroups = false,
                     testingGroups = cur.testingGroups - allNames,
+                    manualDelayProbeCount = manualDelayProbeCount.get(),
                 )
             }
         }

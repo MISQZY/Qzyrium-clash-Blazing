@@ -56,6 +56,10 @@ object VpnIpcContract {
     const val KEY_ERROR_MSG = "error_msg"
     const val KEY_CONTROLLER_PORT = "ctrl_port"
     const val KEY_CONTROLLER_SECRET = "ctrl_secret"
+    const val KEY_DIAG_CORE_STARTS = "diag_core_starts"
+    const val KEY_DIAG_READINESS_PROBES = "diag_readiness_probes"
+    const val KEY_DIAG_RELOADS = "diag_reloads"
+    const val KEY_DIAG_MONITOR_ACTIVE_MS = "diag_monitor_active_ms"
 
     // Traffic bundle keys
     const val KEY_UP = "up"
@@ -80,7 +84,7 @@ object VpnIpcContract {
         snap: VpnServiceSnapshot,
         controllerPort: Int,
         controllerSecret: String,
-    ): Bundle = Bundle(7).apply {
+    ): Bundle = Bundle(11).apply {
         putString(KEY_STATE, snap.state.name)
         putString(KEY_PROFILE_NAME, snap.activeProfileName)
         putString(KEY_MODE, snap.mode.wireValue)
@@ -88,6 +92,10 @@ object VpnIpcContract {
         if (snap.errorMessage != null) putString(KEY_ERROR_MSG, snap.errorMessage)
         putInt(KEY_CONTROLLER_PORT, controllerPort)
         putString(KEY_CONTROLLER_SECRET, controllerSecret)
+        putLong(KEY_DIAG_CORE_STARTS, snap.diagnostics.coreStarts)
+        putLong(KEY_DIAG_READINESS_PROBES, snap.diagnostics.readinessProbes)
+        putLong(KEY_DIAG_RELOADS, snap.diagnostics.reloads)
+        putLong(KEY_DIAG_MONITOR_ACTIVE_MS, snap.diagnostics.trafficMonitorActiveMs)
     }
 
     fun bundleToSnapshot(b: Bundle): Triple<VpnServiceSnapshot, Int, String> {
@@ -95,12 +103,19 @@ object VpnIpcContract {
             VpnConnectionState.valueOf(b.getString(KEY_STATE) ?: VpnConnectionState.DISCONNECTED.name)
         }.getOrDefault(VpnConnectionState.DISCONNECTED)
         val connectedSince = b.getLong(KEY_CONNECTED_SINCE, -1L).takeIf { it > 0L }
+        val diagnostics = com.qzyrium.vpn.data.VpnDiagnosticsSnapshot(
+            coreStarts = b.getLong(KEY_DIAG_CORE_STARTS, 0L),
+            readinessProbes = b.getLong(KEY_DIAG_READINESS_PROBES, 0L),
+            reloads = b.getLong(KEY_DIAG_RELOADS, 0L),
+            trafficMonitorActiveMs = b.getLong(KEY_DIAG_MONITOR_ACTIVE_MS, 0L),
+        )
         val snap = VpnServiceSnapshot(
             state = state,
             activeProfileName = b.getString(KEY_PROFILE_NAME).orEmpty(),
             mode = RoutingMode.fromWire(b.getString(KEY_MODE)),
             connectedSinceMs = connectedSince,
             errorMessage = b.getString(KEY_ERROR_MSG),
+            diagnostics = diagnostics,
         )
         val port = b.getInt(KEY_CONTROLLER_PORT, AppConstants.DEFAULT_CONTROLLER_PORT)
         val secret = b.getString(KEY_CONTROLLER_SECRET).orEmpty()

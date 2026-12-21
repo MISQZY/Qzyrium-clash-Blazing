@@ -18,12 +18,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.core.GeoDatabaseKind
+import com.qzyrium.vpn.core.ProfileAutoTestSummary
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
@@ -51,6 +53,9 @@ private data class SettingsUiSlice(
     val proxyGroups: List<ProxyGroup>,
     val hasInstalledApps: Boolean,
     val backgroundLoading: Boolean,
+    val vpnDiagnostics: VpnDiagnosticsSnapshot,
+    val manualDelayProbeCount: Long,
+    val autoTestSummary: ProfileAutoTestSummary,
 )
 
 /**
@@ -125,6 +130,9 @@ fun SettingsScreen(
         state.proxyGroups,
         hasInstalledApps,
         state.backgroundLoading,
+        state.vpn.diagnostics,
+        state.manualDelayProbeCount,
+        state.autoTestSummary,
     ) {
         SettingsUiSlice(
             vpnState = state.vpn.state,
@@ -145,6 +153,9 @@ fun SettingsScreen(
             proxyGroups = state.proxyGroups,
             hasInstalledApps = hasInstalledApps,
             backgroundLoading = state.backgroundLoading,
+            vpnDiagnostics = state.vpn.diagnostics,
+            manualDelayProbeCount = state.manualDelayProbeCount,
+            autoTestSummary = state.autoTestSummary,
         )
     }
 
@@ -421,6 +432,9 @@ private fun SettingsScreenContent(
                 coreVersion = slice.coreVersion,
                 mihomoVersion = slice.mihomoVersion,
                 hevAvailable = hevAvailable,
+                vpnDiagnostics = slice.vpnDiagnostics,
+                manualDelayProbeCount = slice.manualDelayProbeCount,
+                autoTestSummary = slice.autoTestSummary,
                 isTv = isTv,
                 expanded = corePortsExpanded,
                 onToggleExpanded = { corePortsExpanded = !corePortsExpanded },

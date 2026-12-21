@@ -18,6 +18,8 @@ import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.core.ProfileAutoTestInspector
+import com.qzyrium.vpn.core.ProfileAutoTestSummary
 import com.qzyrium.vpn.core.ProfileLogoCache
 import com.qzyrium.vpn.core.ServiceCheckRunner
 import com.qzyrium.vpn.data.AppRepository
@@ -81,6 +83,8 @@ data class QzyriumUiState(
     val selectedGroupName: String? = null,
     val testingGroups: Set<String> = emptySet(),
     val testingAllGroups: Boolean = false,
+    val manualDelayProbeCount: Long = 0L,
+    val autoTestSummary: ProfileAutoTestSummary = ProfileAutoTestSummary(),
     val connections: List<ConnectionEntry> = emptyList(),
     val connectionsDownloadTotal: Long = 0L,
     val connectionsUploadTotal: Long = 0L,
@@ -193,6 +197,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal var serviceCheckJob: Job? = null
     internal var providersLoadJob: Job? = null
     internal var autoUpdateJob: Job? = null
+    internal var autoTestSummaryJob: Job? = null
 
     @Volatile
     internal var autoUpdateRanThisForegroundSession: Boolean = false
@@ -254,6 +259,33 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         if (clearGlobeSignature) {
             lastGlobeResolveSignature = 0
         }
+        refreshAutoTestSummary()
+    }
+
+    internal fun refreshAutoTestSummary() {
+        autoTestSummaryJob?.cancel()
+        autoTestSummaryJob = viewModelScope.launch(Dispatchers.IO) {
+            val st = _uiState.value
+            val active = st.activeProfile
+            if (active == null) {
+                _uiState.update { it.copy(autoTestSummary = ProfileAutoTestSummary()) }
+                return@launch
+            }
+            val yaml = repository.readProfileYaml(active.id).orEmpty()
+            if (yaml.isBlank()) {
+                _uiState.update { it.copy(autoTestSummary = ProfileAutoTestSummary()) }
+                return@launch
+            }
+            val rendered = NativeCore.safeBuildActiveConfig(
+                profileYaml = yaml,
+                settings = st.settings,
+                customRules = active.customRules,
+            ).getOrDefault(yaml)
+            val summary = ProfileAutoTestInspector.inspectRenderedYaml(rendered)
+            if (isActive && _uiState.value.activeProfile?.id == active.id) {
+                _uiState.update { it.copy(autoTestSummary = summary) }
+            }
+        }
     }
 
     internal fun reloadVpnOrRefreshOffline(
@@ -311,6 +343,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 }
                 checkAppUpdate(silent = true)
                 maybeAutoUpdateStaleProfiles()
+                refreshAutoTestSummary()
             } finally {
                 if (!_uiState.value.initialDataLoaded) {
                     _uiState.update { it.copy(initialDataLoaded = true) }
@@ -853,11 +886,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun setAutoConnectOnBoot(enabled: Boolean) = updateSettings { it.copy(autoConnectOnBoot = enabled) }
     fun setAutoUpdateProfiles(enabled: Boolean) = updateSettings { it.copy(autoUpdateProfiles = enabled) }
     fun setUriImportAutoGroup(enabled: Boolean) = updateSettings { it.copy(uriImportAutoGroup = enabled) }
-    fun setAutoTestIntervalSec(seconds: Int) = updateSettings(reloadVpn = true) {
-        it.copy(autoTestIntervalSec = seconds.coerceIn(300, 86_400))
+    fun setAutoTestIntervalSec(seconds: Int) {
+        updateSettings(reloadVpn = true) {
+            it.copy(autoTestIntervalSec = seconds.coerceIn(300, 86_400))
+        }
+        refreshAutoTestSummary()
     }
-    fun setAutoTestMaxNodes(maxNodes: Int) = updateSettings(reloadVpn = true) {
-        it.copy(autoTestMaxNodes = maxNodes.coerceIn(0, 500))
+    fun setAutoTestMaxNodes(maxNodes: Int) {
+        updateSettings(reloadVpn = true) {
+            it.copy(autoTestMaxNodes = maxNodes.coerceIn(0, 500))
+        }
+        refreshAutoTestSummary()
     }
     fun setTvOverscan(enabled: Boolean) = updateSettings { it.copy(tvOverscanPadding = enabled) }
     fun setSplitTunnelMode(mode: SplitTunnelMode) = updateSettings(
@@ -904,6 +943,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         serviceCheckJob?.cancel()
         providersLoadJob?.cancel()
         autoUpdateJob?.cancel()
+        autoTestSummaryJob?.cancel()
         proxySelectJobs.values.forEach { it.cancel() }
         proxySelectJobs.clear()
         cancelAllDelayTests()

@@ -23,6 +23,11 @@ internal class VpnTrafficMonitor(
     private val isCoreConnected: () -> Boolean,
     private val currentTraffic: () -> VpnTrafficSnapshot,
     private val publishTraffic: (VpnTrafficSnapshot) -> Unit,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val openStream: (
+        onSample: (WebSocket, TrafficSample) -> Unit,
+        onClosed: (WebSocket) -> Unit,
+    ) -> WebSocket = { onSample, onClosed -> apiClient.openTrafficStream(onSample, onClosed) },
 ) {
     private val trafficSocketLock = Any()
 
@@ -35,8 +40,21 @@ internal class VpnTrafficMonitor(
     @Volatile
     private var trafficReconnectJob: Job? = null
 
+    private var socketOpenedAtMs: Long? = null
+    private var accumulatedActiveMs: Long = 0L
+
     val hasOpenSocket: Boolean
         get() = trafficSocket != null
+
+    fun totalActiveDurationMs(): Long = synchronized(trafficSocketLock) {
+        accumulatedActiveMs + (socketOpenedAtMs?.let { (clockMs() - it).coerceAtLeast(0L) } ?: 0L)
+    }
+
+    private fun flushActiveWindowLocked(nowMs: Long = clockMs()) {
+        val opened = socketOpenedAtMs ?: return
+        accumulatedActiveMs += (nowMs - opened).coerceAtLeast(0L)
+        socketOpenedAtMs = null
+    }
 
     fun suspendAndEvictSockets(reason: String) {
         close(reason)
@@ -53,6 +71,7 @@ internal class VpnTrafficMonitor(
             trafficSyncJob = null
             trafficReconnectJob?.cancel()
             trafficReconnectJob = null
+            flushActiveWindowLocked()
             prev = trafficSocket
             trafficSocket = null
         }
@@ -87,15 +106,18 @@ internal class VpnTrafficMonitor(
             if (!isUiActive()) return
             trafficReconnectJob?.cancel()
             trafficReconnectJob = null
+            flushActiveWindowLocked()
             prev = trafficSocket
             trafficSocket = null
-            trafficSocket = apiClient.openTrafficStream(
-                onSample = { ws: WebSocket, sample: TrafficSample ->
-                    if (ws !== trafficSocket) return@openTrafficStream
-                    if (!isConnected()) return@openTrafficStream
+            val nowMs = clockMs()
+            socketOpenedAtMs = nowMs
+            trafficSocket = openStream(
+                { ws: WebSocket, sample: TrafficSample ->
+                    if (ws !== trafficSocket) return@openStream
+                    if (!isConnected()) return@openStream
                     if (!isUiActive()) {
                         close("UI backgrounded")
-                        return@openTrafficStream
+                        return@openStream
                     }
                     val cur = currentTraffic()
                     publishTraffic(
@@ -107,10 +129,11 @@ internal class VpnTrafficMonitor(
                         ),
                     )
                 },
-                onClosed = { ws ->
+                { ws ->
                     // Ignore callbacks from superseded/closed sockets so reopening never causes a reconnect storm.
                     synchronized(trafficSocketLock) {
-                        if (ws !== trafficSocket) return@openTrafficStream
+                        if (ws !== trafficSocket) return@openStream
+                        flushActiveWindowLocked()
                         trafficSocket = null
                         if (isUiActive() && isCoreConnected()) {
                             trafficReconnectJob?.cancel()

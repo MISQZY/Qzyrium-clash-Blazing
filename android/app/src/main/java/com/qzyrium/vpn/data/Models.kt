@@ -353,12 +353,20 @@ data class VpnTrafficSnapshot(
     val sessionUpload: Long = 0L,
 )
 
+data class VpnDiagnosticsSnapshot(
+    val coreStarts: Long = 0L,
+    val readinessProbes: Long = 0L,
+    val reloads: Long = 0L,
+    val trafficMonitorActiveMs: Long = 0L,
+)
+
 data class VpnServiceSnapshot(
     val state: VpnConnectionState = VpnConnectionState.DISCONNECTED,
     val activeProfileName: String = "",
     val mode: RoutingMode = RoutingMode.RULE,
     val connectedSinceMs: Long? = null,
     val errorMessage: String? = null,
+    val diagnostics: VpnDiagnosticsSnapshot = VpnDiagnosticsSnapshot(),
 )
 
 enum class NavDestination {
