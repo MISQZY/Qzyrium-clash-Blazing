@@ -22,10 +22,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 import urllib.parse
 import urllib.request
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -186,6 +188,144 @@ def fetch_mihomo_android(
                 raise RuntimeError(f"Decompressed {name} exceeds {MAX_DECOMPRESSED_BYTES} bytes")
             dest_file.write_bytes(decompressed)
         dest_file.chmod(0o755)
+
+
+def _find_android_ndk() -> Path:
+    for env_key in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"):
+        raw = os.environ.get(env_key)
+        if raw and Path(raw).is_dir():
+            return Path(raw)
+    sdk_root = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if sdk_root:
+        ndk_parent = Path(sdk_root) / "ndk"
+        if ndk_parent.is_dir():
+            candidates = sorted(
+                (p for p in ndk_parent.iterdir() if p.is_dir()),
+                key=lambda p: [int(x) if x.isdigit() else 0 for x in re.split(r"([0-9]+)", p.name)],
+            )
+            if candidates:
+                return candidates[-1]
+    raise RuntimeError(
+        "Android NDK not found. Set ANDROID_NDK_HOME / ANDROID_NDK_ROOT or install NDK under ANDROID_HOME/ndk/."
+    )
+
+
+def _resolve_ndk_clang(ndk_dir: Path, abi: str, api_level: int = 24) -> tuple[Path, str]:
+    triples = {
+        "arm64-v8a": f"aarch64-linux-android{api_level}",
+        "armeabi-v7a": f"armv7a-linux-androideabi{api_level}",
+        "x86_64": f"x86_64-linux-android{api_level}",
+    }
+    triple = triples.get(abi)
+    if not triple:
+        raise RuntimeError(f"Unsupported Android ABI for Mihomo cmfa build: {abi}")
+    prebuilt_root = ndk_dir / "toolchains" / "llvm" / "prebuilt"
+    if not prebuilt_root.is_dir():
+        raise RuntimeError(f"NDK LLVM prebuilt directory not found: {prebuilt_root}")
+    host_dirs = [p for p in prebuilt_root.iterdir() if p.is_dir()]
+    if not host_dirs:
+        raise RuntimeError(f"No host LLVM toolchain found under: {prebuilt_root}")
+    bin_dir = host_dirs[0] / "bin"
+    candidates = [bin_dir / f"{triple}-clang.cmd", bin_dir / f"{triple}-clang"] if os.name == "nt" else [bin_dir / f"{triple}-clang"]
+    # Also allow clang.exe / clang with explicit --target=<triple> if wrapper isn't present.
+    fallback = bin_dir / ("clang.exe" if os.name == "nt" else "clang")
+    for cand in candidates:
+        if cand.is_file():
+            return cand, triple
+    if fallback.is_file():
+        return fallback, triple
+    raise RuntimeError(f"Could not find NDK clang compiler for {abi} in {bin_dir}")
+
+
+def _resolve_mihomo_tag(repo: str, wanted_tag: str) -> str:
+    if not wanted_tag or wanted_tag.lower() == "latest":
+        endpoint = github_release_endpoint(repo, "latest")
+        rel = json.loads(http_get_bytes(endpoint))
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag:
+            raise RuntimeError(f"Could not resolve latest release tag for {repo}")
+        validate_core_spec(repo, "mihomo", tag)
+        return tag
+    return wanted_tag
+
+
+def build_mihomo_cmfa(
+    abis: list[str],
+    core_spec: tuple[str, str, str] | None = None,
+    go_bin: str = "go",
+    api_level: int = 24,
+) -> None:
+    """Build official MetaCubeX/mihomo with `-tags with_gvisor,cmfa` for non-root Direct TUN FD."""
+    go_exe = shutil.which(go_bin) or (go_bin if Path(go_bin).is_file() else None)
+    if not go_exe:
+        raise RuntimeError(
+            f"Go compiler ({go_bin!r}) not found. Install Go or pass --go-bin <path/to/go>."
+        )
+    go_path = Path(go_exe).resolve()
+    repo, _prefix, wanted_tag = core_spec or load_core_spec()
+    validate_core_spec(repo, "mihomo", wanted_tag)
+    resolved_tag = _resolve_mihomo_tag(repo, wanted_tag)
+    ndk_dir = _find_android_ndk()
+    build_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    go_arch_env = {
+        "arm64-v8a": {"GOARCH": "arm64", "GOARM64": "v8.0"},
+        "armeabi-v7a": {"GOARCH": "arm", "GOARM": "7"},
+        "x86_64": {"GOARCH": "amd64", "GOAMD64": "v1"},
+    }
+
+    print(f"Building {repo} ({resolved_tag}) with tags 'with_gvisor,cmfa' using {go_path} and NDK {ndk_dir}...")
+    clone_url = f"https://github.com/{repo}.git"
+    with tempfile.TemporaryDirectory(prefix="qzyrium-mihomo-src-") as tmp_dir:
+        src_dir = Path(tmp_dir) / "mihomo"
+        run(["git", "clone", "--depth", "1", "--branch", resolved_tag, clone_url, str(src_dir)])
+
+        for abi in abis:
+            arch_env = go_arch_env.get(abi)
+            if not arch_env:
+                print(f"Skipping unsupported ABI for Mihomo cmfa build: {abi}")
+                continue
+            cc, triple = _resolve_ndk_clang(ndk_dir, abi, api_level=api_level)
+            dest_dir = JNI_LIBS / abi
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_file = dest_dir / "libmihomo.so"
+
+            env = os.environ.copy()
+            env["PATH"] = f"{go_path.parent}{os.pathsep}{env.get('PATH', '')}"
+            env["GOOS"] = "android"
+            env["CGO_ENABLED"] = "1"
+            env["CC"] = str(cc)
+            if cc.name in ("clang", "clang.exe"):
+                env["CGO_CFLAGS"] = f"--target={triple}"
+                env["CGO_LDFLAGS"] = f"--target={triple} -Wl,-z,max-page-size=16384"
+            else:
+                env["CGO_LDFLAGS"] = "-Wl,-z,max-page-size=16384"
+            env.update(arch_env)
+
+            # Avoid nested single quotes inside -ldflags so Windows/Linux/macOS behave identically.
+            ldflags = (
+                f"-X github.com/metacubex/mihomo/constant.Version={resolved_tag} "
+                f"-X github.com/metacubex/mihomo/constant.BuildTime={build_time} "
+                "-w -s -buildid="
+            )
+            cmd = [
+                str(go_path),
+                "build",
+                "-tags",
+                "with_gvisor,cmfa",
+                "-trimpath",
+                "-ldflags",
+                ldflags,
+                "-o",
+                str(dest_file),
+                ".",
+            ]
+            print(f">>> [abi={abi}, GOARCH={arch_env['GOARCH']}] {' '.join(cmd)}")
+            subprocess.run(cmd, cwd=str(src_dir), env=env, check=True)
+            dest_file.chmod(0o755)
+            if abi in ("arm64-v8a", "x86_64"):
+                _check_elf64_16k_alignment(dest_file)
+            print(f"Built {dest_file.relative_to(ROOT)} ({dest_file.stat().st_size} bytes)")
 
 
 def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
@@ -458,6 +598,16 @@ def main() -> int:
         action="store_true",
         help="Automatically download official Android Mihomo, hev-socks5-tunnel & geodata",
     )
+    parser.add_argument(
+        "--build-mihomo-cmfa",
+        action="store_true",
+        help="Build libmihomo.so from official MetaCubeX/mihomo tag with -tags with_gvisor,cmfa (enables non-root Direct TUN FD)",
+    )
+    parser.add_argument(
+        "--go-bin",
+        default="go",
+        help="Path to Go executable used by --build-mihomo-cmfa (default: go)",
+    )
     parser.add_argument("--skip-rust", action="store_true", help="Skip cargo-ndk build")
     parser.add_argument("--skip-gradle", action="store_true", help="Skip Gradle APK build")
     parser.add_argument("--abis", nargs="+", default=DEFAULT_ABIS, help="Target Android ABIs")
@@ -507,8 +657,11 @@ def main() -> int:
         build_rust_jni(args.abis, args.release)
     copy_geo_assets()
     core_spec = load_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
+    if args.build_mihomo_cmfa:
+        build_mihomo_cmfa(args.abis, core_spec, go_bin=args.go_bin)
     if args.fetch_deps:
-        fetch_mihomo_android(args.abis, core_spec)
+        if not args.build_mihomo_cmfa:
+            fetch_mihomo_android(args.abis, core_spec)
         fetch_hev_socks5_tunnel(args.abis, strict=args.release)
         fetch_geodata_assets()
     copy_mihomo_binaries(args.mihomo_dir, args.abis, asset_prefix=core_spec[1])
