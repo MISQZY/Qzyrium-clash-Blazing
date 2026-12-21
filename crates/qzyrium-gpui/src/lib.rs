@@ -59,6 +59,8 @@ pub struct QzyriumRootView {
     pub state: Entity<AppState>,
     active_page: ActivePage,
     focus_handle: FocusHandle,
+    smooth_scroll: components::smooth_scroll::SmoothScroll,
+    last_scroll_context: (NavTab, bool),
 }
 
 impl Focusable for QzyriumRootView {
@@ -96,10 +98,19 @@ impl QzyriumRootView {
         let active_page = Self::build_page(initial_tab, &state, window, cx);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let any_modal = {
+            let s = state.read(cx);
+            s.has_page_modal_open()
+                || s.tour_open
+                || s.whats_new_open
+                || s.sysproxy_tun_warning_open
+        };
         Self {
             state,
             active_page,
             focus_handle,
+            smooth_scroll: components::smooth_scroll::SmoothScroll::new(),
+            last_scroll_context: (initial_tab, any_modal),
         }
     }
 
@@ -181,6 +192,12 @@ impl Render for QzyriumRootView {
         }
         let s = self.state.read(cx);
         let page_modal_open = s.has_page_modal_open();
+        let any_modal =
+            page_modal_open || s.tour_open || s.whats_new_open || s.sysproxy_tun_warning_open;
+        if self.last_scroll_context != (active_tab, any_modal) {
+            self.last_scroll_context = (active_tab, any_modal);
+            self.smooth_scroll.cancel();
+        }
         let closing =
             s.closing_dialog.is_some() && !s.whats_new_open && !s.sysproxy_tun_warning_open;
         let active_profile = s.active_profile().cloned();
@@ -579,6 +596,7 @@ impl Render for QzyriumRootView {
             .flex_col()
             .bg(p.background)
             .text_color(p.foreground)
+            .child(self.smooth_scroll.interceptor())
             .child(titlebar_el)
             .child(workspace)
             .child(tour_el)

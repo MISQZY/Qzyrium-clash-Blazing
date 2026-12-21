@@ -827,12 +827,16 @@ impl Render for GlobeView {
                 }
             }))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
-                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
-                let factor = if delta_y > 0.0 { 1.1 } else { 0.9 };
+                let delta_y: f32 = ev.delta.pixel_delta(px(22.0)).y.into();
+                if !delta_y.is_finite() || delta_y.abs() < 1e-4 {
+                    return;
+                }
+                let factor = 1.1_f32.powf((delta_y / 66.0).clamp(-4.0, 4.0));
                 this.target_camera.scale = (this.target_camera.scale * factor).clamp(0.8, 2.0);
                 if this.last_frame_at.is_none() {
                     this.last_frame_at = Some(Instant::now());
                 }
+                cx.stop_propagation();
                 cx.notify();
             }))
             .child(globe_canvas)
