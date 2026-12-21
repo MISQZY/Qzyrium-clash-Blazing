@@ -2,6 +2,7 @@
 //! Displays live Mihomo applied rules in a 4-column table with Rule Type filter, search,
 //! click-to-copy payload, Rule Providers dialog, and full SplitTunnelingDialog persisting to custom_rules.
 
+mod matcher_bar;
 mod split_dialog;
 
 use crate::components::form::{SelectConfig, plain_select};
@@ -30,6 +31,11 @@ pub struct RulesPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
     split_app_input: Entity<InputState>,
+    matcher_open: bool,
+    matcher_target_input: Entity<InputState>,
+    matcher_port_input: Entity<InputState>,
+    matcher_network: String,
+    highlighted_rule_idx: Option<usize>,
     split_entries: Vec<(String, String, String)>, // (PROCESS-NAME|PROCESS-PATH, payload, route)
     split_route_idx: usize,
     rows: ListState,
@@ -53,6 +59,12 @@ impl RulesPageView {
         );
         let app_ph = cx.t("rules", "appNamePlaceholder");
         let split_app_input = cx.new(|cx| InputState::new(window, cx).placeholder(app_ph));
+        let matcher_target_ph = cx.t("rules", "matcherTargetPlaceholder");
+        let matcher_target_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(matcher_target_ph));
+        let matcher_port_ph = cx.t("rules", "matcherPortPlaceholder");
+        let matcher_port_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(matcher_port_ph));
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
         let sub3 = cx.subscribe_in(
             &split_app_input,
@@ -65,17 +77,32 @@ impl RulesPageView {
                 }
             },
         );
+        let sub4 = cx.subscribe(&matcher_target_input, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let sub5 = cx.subscribe(&matcher_port_input, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         Self {
             state,
             search_input,
             split_app_input,
+            matcher_open: false,
+            matcher_target_input,
+            matcher_port_input,
+            matcher_network: "any".to_string(),
+            highlighted_rule_idx: None,
             split_entries: Vec::new(),
             split_route_idx: 0,
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
             filter_key: None,
             indices: Rc::default(),
             unique_types: Vec::new(),
-            _subs: vec![sub1, sub2, sub3],
+            _subs: vec![sub1, sub2, sub3, sub4, sub5],
         }
     }
 
@@ -132,6 +159,8 @@ impl Render for RulesPageView {
         let st_type = self.state.clone();
         let p_list = p.clone();
         let emoji_arc = s.emoji_paths.clone();
+        let matcher_open = self.matcher_open;
+        let highlighted_rule_idx = self.highlighted_rule_idx;
         let mut type_items = vec![("all".to_string(), cx.t("rules", "allTypes"))];
         type_items.extend(unique_types.into_iter().map(|rt| (rt.clone(), rt)));
 
@@ -158,6 +187,32 @@ impl Render for RulesPageView {
                             .items_center()
                             .justify_end()
                             .gap(px(8.0))
+                            .child(
+                                toolbar_btn(
+                                    &p,
+                                    "rules-matcher-toggle-btn",
+                                    Some("route"),
+                                    cx.t("rules", "testRule"),
+                                )
+                                .when(matcher_open, |btn| {
+                                    btn.bg(crate::theme::mix_hsla(p.primary, 0.12, p.card))
+                                        .border_color(p.primary.opacity(0.55))
+                                        .text_color(p.primary)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.matcher_open = !this.matcher_open;
+                                    if this.matcher_open {
+                                        let handle = gpui::Focusable::focus_handle(
+                                            this.matcher_target_input.read(cx),
+                                            cx,
+                                        );
+                                        window.focus(&handle, cx);
+                                    } else {
+                                        this.highlighted_rule_idx = None;
+                                    }
+                                    cx.notify();
+                                })),
+                            )
                             .child(
                                 toolbar_btn(
                                     &p,
@@ -247,6 +302,10 @@ impl Render for RulesPageView {
                     },
                 ),
             ))
+            // Inline interactive rule matcher bar
+            .when(matcher_open, |col| {
+                col.child(self.render_matcher_bar(window, cx))
+            })
             // Virtualized 4-Column Rules Table (88px | 22% | 1fr | 24%)
             .child(
                 card_frame(&p)
@@ -357,14 +416,24 @@ impl Render for RulesPageView {
                                                 let p_c = p_list.clone();
                                                 let p_h = p_list.clone();
                                                 let p_h2 = p_list.clone();
+                                                let is_highlighted =
+                                                    highlighted_rule_idx == Some(idx);
                                                 div()
                                                     .id(("rule-row", idx))
+                                                    .relative()
                                                     .w_full()
                                                     .min_h(px(41.0))
                                                     .py(px(12.0))
                                                     .line_height(px(16.0))
                                                     .border_b_1()
                                                     .border_color(p_c.border)
+                                                    .when(is_highlighted, |r| {
+                                                        r.bg(crate::theme::mix_hsla(
+                                                            p_c.primary,
+                                                            0.14,
+                                                            p_c.card,
+                                                        ))
+                                                    })
                                                     .when(pos + 1 == filtered_count, |r| {
                                                         r.rounded_b(px(11.0)).border_b_0()
                                                     })
@@ -374,6 +443,17 @@ impl Render for RulesPageView {
                                                         st.bg(crate::theme::mix_hsla(
                                                             p_h.muted, 0.45, p_h.card,
                                                         ))
+                                                    })
+                                                    .when(is_highlighted, |r| {
+                                                        r.child(
+                                                            div()
+                                                                .absolute()
+                                                                .left_0()
+                                                                .top_0()
+                                                                .bottom_0()
+                                                                .w(px(3.0))
+                                                                .bg(p_c.primary),
+                                                        )
                                                     })
                                                     .child(
                                                         div()

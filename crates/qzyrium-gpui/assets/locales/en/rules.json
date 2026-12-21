@@ -34,6 +34,18 @@
   "removeApp": "Remove: {app}",
   "selectProfileForApps": "Select an active profile to configure applications.",
   "splitTunnelingSaved": "Application routes saved.",
+  "testRule": "Test rule",
+  "matcherTargetPlaceholder": "example.com, https://..., 1.1.1.1:443",
+  "matcherPortPlaceholder": "443",
+  "matcherNetworkAny": "Any",
+  "matcherEnterTarget": "Enter a domain, URL, IP address, or port to see which rule matches first.",
+  "matcherNoMatch": "No rule matched locally.",
+  "matcherJumpToRule": "Jump to rule",
+  "matcherClose": "Close",
+  "matcherSkippedDynamic": {
+    "one": "{count} dynamic rule (RULE-SET / GEOSITE / GEOIP) above this match was skipped offline.",
+    "other": "{count} dynamic rules (RULE-SET / GEOSITE / GEOIP) above this match were skipped offline."
+  },
   "errPayloadRequired": "Rule value is required.",
   "errPayloadControlChars": "Rule value cannot contain newlines or control characters.",
   "errExpectedIpOrCidrSuffix": "Expected a valid IP or CIDR suffix (e.g. 8.8.8.8/24).",

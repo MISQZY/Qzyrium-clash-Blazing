@@ -1,9 +1,12 @@
+pub mod matcher;
 mod merge;
 mod parser;
 mod quarantine;
 mod types;
 mod validator;
 mod yaml;
+
+pub use matcher::{match_rules, parse_match_target, RuleMatchQuery, RuleMatchResult};
 
 pub use merge::{
     merge_rule_overrides, normalize_moved_flags, parse_base_rules_from_yaml,
