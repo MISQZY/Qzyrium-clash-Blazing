@@ -1,4 +1,5 @@
-//! Exact 1-to-1 port of Electron `TrayPopup.tsx` + `tray-popup-position.ts` (304×256, 10px radius).
+//! Compact floating tray hover window with single-row header, sidebar-matched
+//! VPN status pill, routing/mode switches, proxy selector, and icon-only footer.
 
 mod position;
 mod sections;
@@ -9,17 +10,18 @@ pub use position::win_hover;
 
 use gpui::prelude::*;
 use gpui::{div, px, Context, Entity, Render, Window};
-use qzyrium_core::{is_vpn_actively_routed, VpnStatusKind};
+use qzyrium_core::VpnStatusKind;
 use qzyrium_gpui::components::power_button::PowerButtonVisual;
-use qzyrium_gpui::components::render_emoji_text;
+use qzyrium_gpui::components::sidebar::render_vpn_status_dot;
+use qzyrium_gpui::components::{reduced_motion, render_emoji_text};
 use qzyrium_gpui::format::format_speed_locale;
 use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::theme::ActiveQzyriumPalette;
 use qzyrium_gpui::{AppState, CoreState, TunnelMode};
 use std::sync::Arc;
 
-pub const TRAY_POPUP_WIDTH: f32 = 304.0;
-pub const TRAY_POPUP_HEIGHT: f32 = 262.0;
+pub const TRAY_POPUP_WIDTH: f32 = 340.0;
+pub const TRAY_POPUP_HEIGHT: f32 = 264.0;
 pub const TRAY_POPUP_RADIUS: f32 = 10.0;
 
 pub type OpenMainCallback = Arc<dyn Fn(&mut gpui::App) + Send + Sync>;
@@ -63,7 +65,19 @@ pub(super) fn profile_switcher_items(
     Some((selected_id, pairs))
 }
 
-/// Compact floating tray hover window matching Electron `TrayPopup.tsx` 1-to-1.
+/// Map `VpnStatusKind` to the exact `(namespace, key)` used in the app sidebar footer.
+pub(super) fn status_i18n_key(status: VpnStatusKind) -> (&'static str, &'static str) {
+    match status {
+        VpnStatusKind::Starting => ("common", "vpnStarting"),
+        VpnStatusKind::Error => ("common", "vpnError"),
+        VpnStatusKind::Tun => ("common", "tunMode"),
+        VpnStatusKind::SysProxy => ("common", "systemProxy"),
+        VpnStatusKind::CoreOnly => ("dashboard", "coreRunningState"),
+        VpnStatusKind::Disconnected => ("common", "disconnected"),
+    }
+}
+
+/// Compact floating tray hover window.
 pub struct TrayPopupView {
     pub(super) state: Entity<AppState>,
     pub(super) shutting_down: Arc<std::sync::atomic::AtomicBool>,
@@ -90,7 +104,7 @@ impl TrayPopupView {
 }
 
 impl Render for TrayPopupView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let locale = cx.locale().to_string();
         let s = self.state.read(cx);
@@ -102,7 +116,9 @@ impl Render for TrayPopupView {
         let tun = s.tun_enabled;
         let sys_proxy = s.sys_proxy_enabled;
         let mode = s.mode;
-        let actively_routed = is_vpn_actively_routed(status, mode);
+        let low_memory = s.settings["general"]["lowMemoryMode"]
+            .as_bool()
+            .unwrap_or(false);
 
         let down_rate = format_speed_locale(if running { s.traffic.down } else { 0 }, &locale);
         let up_rate = format_speed_locale(if running { s.traffic.up } else { 0 }, &locale);
@@ -114,12 +130,16 @@ impl Render for TrayPopupView {
         let profile_switcher =
             profile_switcher_items(&s.profiles_ui.items, s.profiles_ui.active_id.as_deref());
 
-        let (dot_color, status_text) = match status {
-            VpnStatusKind::Starting => (p.warning, cx.t("common", "vpnStarting")),
-            VpnStatusKind::Error => (p.destructive, cx.t("common", "vpnError")),
-            _ if actively_routed => (p.success, cx.t("common", "vpnOn")),
-            _ => (p.muted_foreground.opacity(0.65), cx.t("common", "vpnOff")),
+        let (dot_color, has_halo) = match status {
+            VpnStatusKind::Tun => (p.success, true),
+            VpnStatusKind::SysProxy => (p.info, true),
+            VpnStatusKind::CoreOnly => (p.warning, true),
+            VpnStatusKind::Starting => (p.warning, true),
+            VpnStatusKind::Error => (p.destructive, false),
+            VpnStatusKind::Disconnected => (p.muted_foreground, false),
         };
+        let (status_ns, status_key) = status_i18n_key(status);
+        let status_text = cx.t(status_ns, status_key);
 
         let power_visual = if busy {
             PowerButtonVisual::Switching {
@@ -136,6 +156,15 @@ impl Render for TrayPopupView {
         // Primary selectable proxy group (matching Electron getSelectableProxyGroups)
         let primary_group = primary_selector_group(&s.proxies_ui.groups, mode)
             .map(|g| (g.name.clone(), g.now.clone(), g.all.clone()));
+        let selected_delay = if running {
+            primary_group
+                .as_ref()
+                .and_then(|(_, now, _)| s.proxies_ui.nodes.get(now))
+                .and_then(|node| node.delay)
+                .filter(|&ms| ms > 0)
+        } else {
+            None
+        };
         let group_label = primary_group
             .as_ref()
             .map(|(n, _, _)| n.clone())
@@ -145,6 +174,20 @@ impl Render for TrayPopupView {
             render_emoji_text(&profile_label, &s.emoji_paths, 13.0).into_any_element();
         let group_label_el =
             render_emoji_text(&group_label, &s.emoji_paths, 11.0).into_any_element();
+
+        let animate = !reduced_motion() && !low_memory;
+        let stopping = busy && !matches!(status, VpnStatusKind::Starting);
+        let animate_ripple = animate && (has_halo || busy);
+        let status_dot_el = render_vpn_status_dot(
+            dot_color,
+            has_halo,
+            animate_ripple,
+            busy,
+            stopping,
+            window,
+            cx,
+        )
+        .into_any_element();
 
         let routing_val = if tun {
             "tun"
@@ -161,22 +204,20 @@ impl Render for TrayPopupView {
             .border_1()
             .border_color(p.border)
             .rounded(px(TRAY_POPUP_RADIUS))
-            .px(px(8.0))
-            .py(px(6.0))
+            .px(px(10.0))
+            .py(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(px(8.0))
             .child(self.render_header(
                 &p,
                 sections::HeaderViewProps {
                     profile_title_el,
                     profile_switcher,
                     busy,
-                    dot_color,
+                    status_dot_el,
                     status_text,
                     power_visual,
-                    down_rate,
-                    up_rate,
                 },
                 cx,
             ))
@@ -187,16 +228,42 @@ impl Render for TrayPopupView {
                 mode,
                 group_label_el,
                 primary_group,
+                selected_delay,
                 cx,
             ))
-            .child(self.render_footer(&p, busy, cx))
+            .child(self.render_footer(&p, busy, running, down_rate, up_rate, cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::profile_switcher_items;
-    use qzyrium_core::ProfileItem;
+    use super::{profile_switcher_items, status_i18n_key};
+    use qzyrium_core::{ProfileItem, VpnStatusKind};
+
+    #[test]
+    fn status_i18n_key_matches_sidebar_keys() {
+        assert_eq!(
+            status_i18n_key(VpnStatusKind::Starting),
+            ("common", "vpnStarting")
+        );
+        assert_eq!(
+            status_i18n_key(VpnStatusKind::Error),
+            ("common", "vpnError")
+        );
+        assert_eq!(status_i18n_key(VpnStatusKind::Tun), ("common", "tunMode"));
+        assert_eq!(
+            status_i18n_key(VpnStatusKind::SysProxy),
+            ("common", "systemProxy")
+        );
+        assert_eq!(
+            status_i18n_key(VpnStatusKind::CoreOnly),
+            ("dashboard", "coreRunningState")
+        );
+        assert_eq!(
+            status_i18n_key(VpnStatusKind::Disconnected),
+            ("common", "disconnected")
+        );
+    }
 
     fn make_profile(id: &str, name: &str) -> ProfileItem {
         ProfileItem {

@@ -229,6 +229,22 @@ impl gpui::Render for VpnRippleDotView {
     }
 }
 
+pub fn render_vpn_status_dot(
+    dot_color: Hsla,
+    has_halo: bool,
+    animate_ripple: bool,
+    busy: bool,
+    stopping: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let ripple_dot = window.use_state(cx, |_, _| VpnRippleDotView::default());
+    ripple_dot.update(cx, |v, cx| {
+        v.sync(dot_color, has_halo, animate_ripple, busy, stopping, cx);
+    });
+    ripple_dot
+}
+
 struct SidebarFrame {
     palette: QzyriumPalette,
     state: Entity<AppState>,
@@ -454,13 +470,18 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
             .child(lucide_icon(icon, px(16.0), fg))
     };
 
-    let ripple_dot = window.use_state(cx, |_, _| VpnRippleDotView::default());
     let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
     // Low-FPS timer-paced canvas ripple with 0-FPS rest pause; stops fully when idle/unfocused/low-memory.
     let animate_ripple = frame.animate && (has_halo || busy);
-    ripple_dot.update(cx, |v, cx| {
-        v.sync(dot_color, has_halo, animate_ripple, busy, stopping, cx);
-    });
+    let ripple_dot = render_vpn_status_dot(
+        dot_color,
+        has_halo,
+        animate_ripple,
+        busy,
+        stopping,
+        window,
+        cx,
+    );
 
     div()
         .flex()
