@@ -164,6 +164,16 @@ class QzyriumVpnService : VpnService() {
             synchronized(logLock) { logRing.clear() }
         }
 
+        internal fun trimLogsForMemoryPressure(maxEntries: Int = 32) {
+            val cap = maxEntries.coerceAtLeast(0)
+            synchronized(logLock) {
+                if (logSubscribers.isNotEmpty() || logRing.size <= cap) return
+                while (logRing.size > cap) {
+                    logRing.removeFirst()
+                }
+            }
+        }
+
         fun startVpn(context: Context): Boolean {
             val intent = Intent(context, QzyriumVpnService::class.java).setAction(ACTION_START)
             return runCatching {
@@ -605,6 +615,21 @@ class QzyriumVpnService : VpnService() {
         super.onRevoke()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            trimLogsForMemoryPressure(32)
+            scope.launch {
+                if (::apiClient.isInitialized) {
+                    apiClient.evictIdleConnections()
+                }
+                NetworkClients.evictSharedPool()
+            }
+        }
+    }
+
     override fun onDestroy() {
         isStopping.set(true)
         isDestroyed.set(true)
@@ -757,11 +782,12 @@ class QzyriumVpnService : VpnService() {
             settings = settings,
             customRules = customRules,
             onLogLine = { lvl, line ->
-                if (isScreenInteractive || logSubscribers.isNotEmpty() || MihomoProcessManager.isHighSeverityLogLevel(lvl)) {
+                val verboseAllowed = (isScreenInteractive && !isDeviceIdle) || logSubscribers.isNotEmpty()
+                if (verboseAllowed || MihomoProcessManager.isHighSeverityLogLevel(lvl)) {
                     appendLog(lvl, line, "mihomo")
                 }
             },
-            shouldAcceptVerboseLogs = { isScreenInteractive || logSubscribers.isNotEmpty() },
+            shouldAcceptVerboseLogs = { (isScreenInteractive && !isDeviceIdle) || logSubscribers.isNotEmpty() },
             onUnexpectedExit = { code ->
                 handleUnexpectedCoreExit(code, expectedGen)
             },

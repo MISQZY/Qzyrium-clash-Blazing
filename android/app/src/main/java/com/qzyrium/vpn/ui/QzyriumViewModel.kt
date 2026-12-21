@@ -378,10 +378,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     refreshLiveProxiesWithRetry()
                     refreshMihomoVersion()
                     refreshGeoFileSizes()
-                    if (!initialUpdateCheckSucceeded) {
+                    if (appInForeground && !initialUpdateCheckSucceeded) {
                         viewModelScope.launch(Dispatchers.IO) {
                             delay(3000L)
-                            if (!initialUpdateCheckSucceeded) {
+                            if (appInForeground && !initialUpdateCheckSucceeded) {
                                 checkAppUpdate(silent = true)
                             }
                         }

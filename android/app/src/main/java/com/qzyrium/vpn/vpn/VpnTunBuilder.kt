@@ -94,6 +94,98 @@ internal object VpnTunBuilder {
 }
 
 /**
+ * Pure-Kotlin priority tracker that short-circuits unchanged `(isValid, priority)` capability
+ * updates so Wi-Fi RSSI / link-speed jitter causes zero map rescans or `setUnderlyingNetworks` calls.
+ */
+internal class UnderlyingNetworkTracker<K> {
+    data class NetworkSelectionDecision<K>(
+        val selectionChanged: Boolean,
+        val best: K?,
+        val switchedOrRecovered: Boolean,
+    )
+
+    private val networkPriorities = LinkedHashMap<K, Int>()
+    private var lastSelected: K? = null
+    private var lastActiveNonNull: K? = null
+
+    fun onAvailable(network: K, priority: Int): NetworkSelectionDecision<K> {
+        if (networkPriorities[network] == priority) {
+            return NetworkSelectionDecision(
+                selectionChanged = false,
+                best = lastSelected,
+                switchedOrRecovered = false,
+            )
+        }
+        networkPriorities[network] = priority
+        return recompute()
+    }
+
+    fun onCapabilitiesChanged(network: K, isValid: Boolean, priority: Int): NetworkSelectionDecision<K> {
+        if (!isValid) {
+            if (networkPriorities.remove(network) == null) {
+                return NetworkSelectionDecision(
+                    selectionChanged = false,
+                    best = lastSelected,
+                    switchedOrRecovered = false,
+                )
+            }
+            return recompute()
+        }
+        if (networkPriorities[network] == priority) {
+            return NetworkSelectionDecision(
+                selectionChanged = false,
+                best = lastSelected,
+                switchedOrRecovered = false,
+            )
+        }
+        networkPriorities[network] = priority
+        return recompute()
+    }
+
+    fun onLost(network: K): NetworkSelectionDecision<K> {
+        if (networkPriorities.remove(network) == null) {
+            return NetworkSelectionDecision(
+                selectionChanged = false,
+                best = lastSelected,
+                switchedOrRecovered = false,
+            )
+        }
+        return recompute()
+    }
+
+    fun clear() {
+        networkPriorities.clear()
+        lastSelected = null
+        lastActiveNonNull = null
+    }
+
+    private fun recompute(): NetworkSelectionDecision<K> {
+        val best = networkPriorities.entries
+            .maxByOrNull { it.value }
+            ?.key
+        val prev = lastSelected
+        val prevNonNull = lastActiveNonNull
+        if (best == prev) {
+            return NetworkSelectionDecision(
+                selectionChanged = false,
+                best = best,
+                switchedOrRecovered = false,
+            )
+        }
+        lastSelected = best
+        if (best != null) {
+            lastActiveNonNull = best
+        }
+        val switchedOrRecovered = best != null && (prevNonNull != null && (prev == null || prevNonNull != best))
+        return NetworkSelectionDecision(
+            selectionChanged = true,
+            best = best,
+            switchedOrRecovered = switchedOrRecovered,
+        )
+    }
+}
+
+/**
  * Tracks active non-VPN physical networks so Android's [VpnService.setUnderlyingNetworks]
  * seamlessly handles Wi-Fi <-> Cellular handoffs and closes stale Mihomo sockets on switch/recovery.
  */
@@ -107,13 +199,7 @@ internal class UnderlyingNetworkMonitor(
         private set
 
     private val networkLock = Any()
-    private val availableUnderlyingNetworks = LinkedHashMap<Network, NetworkCapabilities>()
-
-    @Volatile
-    private var lastUnderlyingNetwork: Network? = null
-
-    @Volatile
-    private var lastActiveNonNullNetwork: Network? = null
+    private val tracker = UnderlyingNetworkTracker<Network>()
 
     private fun networkPriority(caps: NetworkCapabilities): Int {
         val validatedBonus = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
@@ -126,25 +212,18 @@ internal class UnderlyingNetworkMonitor(
         return validatedBonus + transportScore
     }
 
-    private fun selectBestUnderlyingNetwork(closeStaleOnSwitch: Boolean) {
+    private fun applyDecision(
+        decision: UnderlyingNetworkTracker.NetworkSelectionDecision<Network>,
+        closeStaleOnSwitch: Boolean,
+    ) {
+        if (!decision.selectionChanged) return
         val shouldNotify = synchronized(networkLock) {
             if (!isRegistered) return
-            val best = availableUnderlyingNetworks.entries
-                .maxByOrNull { networkPriority(it.value) }
-                ?.key
-            val prev = lastUnderlyingNetwork
-            val prevNonNull = lastActiveNonNullNetwork
-            if (best == prev) return
-            lastUnderlyingNetwork = best
-            if (best != null) {
-                lastActiveNonNullNetwork = best
-            }
+            val best = decision.best
             runCatching {
                 service.setUnderlyingNetworks(if (best != null) arrayOf(best) else emptyArray())
             }
-            // Close stale sockets both on direct Wi-Fi <-> 5G handoff AND when recovering from an offline gap (prev == null).
-            val switchedOrRecovered = best != null && (prevNonNull != null && (prev == null || prevNonNull != best))
-            closeStaleOnSwitch && switchedOrRecovered && isConnected()
+            closeStaleOnSwitch && decision.switchedOrRecovered && isConnected()
         }
         if (shouldNotify) {
             onNetworkSwitchedOrRecovered()
@@ -156,41 +235,30 @@ internal class UnderlyingNetworkMonitor(
             val cm = service.getSystemService(ConnectivityManager::class.java)
             val caps = cm?.getNetworkCapabilities(network) ?: return
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
-            synchronized(networkLock) {
+            val decision = synchronized(networkLock) {
                 if (!isRegistered) return
-                availableUnderlyingNetworks[network] = caps
+                tracker.onAvailable(network, networkPriority(caps))
             }
-            selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
+            applyDecision(decision, closeStaleOnSwitch = true)
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            ) {
-                val removed = synchronized(networkLock) {
-                    if (!isRegistered) return
-                    availableUnderlyingNetworks.remove(network) != null
-                }
-                if (removed) {
-                    selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
-                }
-                return
-            }
-            synchronized(networkLock) {
+            val isValid = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            val priority = if (isValid) networkPriority(networkCapabilities) else 0
+            val decision = synchronized(networkLock) {
                 if (!isRegistered) return
-                availableUnderlyingNetworks[network] = networkCapabilities
+                tracker.onCapabilitiesChanged(network, isValid, priority)
             }
-            selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
+            applyDecision(decision, closeStaleOnSwitch = true)
         }
 
         override fun onLost(network: Network) {
-            val removed = synchronized(networkLock) {
+            val decision = synchronized(networkLock) {
                 if (!isRegistered) return
-                availableUnderlyingNetworks.remove(network) != null
+                tracker.onLost(network)
             }
-            if (removed) {
-                selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
-            }
+            applyDecision(decision, closeStaleOnSwitch = true)
         }
     }
 
@@ -205,15 +273,21 @@ internal class UnderlyingNetworkMonitor(
             .build()
         runCatching {
             cm.registerNetworkCallback(req, underlyingNetworkCallback)
-            synchronized(networkLock) {
+            val decision = synchronized(networkLock) {
                 isRegistered = true
                 val active = cm.activeNetwork
                 val caps = active?.let { cm.getNetworkCapabilities(it) }
                 if (active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
-                    availableUnderlyingNetworks[active] = caps
+                    tracker.onAvailable(active, networkPriority(caps))
+                } else {
+                    UnderlyingNetworkTracker.NetworkSelectionDecision<Network>(
+                        selectionChanged = false,
+                        best = null,
+                        switchedOrRecovered = false,
+                    )
                 }
             }
-            selectBestUnderlyingNetwork(closeStaleOnSwitch = false)
+            applyDecision(decision, closeStaleOnSwitch = false)
         }
     }
 
@@ -222,9 +296,7 @@ internal class UnderlyingNetworkMonitor(
         val wasRegistered = synchronized(networkLock) {
             if (!isRegistered) return
             isRegistered = false
-            availableUnderlyingNetworks.clear()
-            lastUnderlyingNetwork = null
-            lastActiveNonNullNetwork = null
+            tracker.clear()
             runCatching { service.setUnderlyingNetworks(null) }
             true
         }

@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class QzyriumTileService : TileService() {
 
     companion object {
+        private const val LANGUAGE_SYNC_TTL_MS = 60_000L
+
         fun requestTileSync(context: Context) {
             runCatching {
                 requestListeningState(
@@ -45,6 +47,9 @@ class QzyriumTileService : TileService() {
 
     @Volatile
     private var cachedLanguage: String = ""
+
+    @Volatile
+    private var lastLanguageSyncElapsedMs: Long = 0L
 
     override fun onStartListening() {
         super.onStartListening()
@@ -85,6 +90,7 @@ class QzyriumTileService : TileService() {
                     repo.loadSettings() to (repo.getActiveProfileWithYaml() != null)
                 }
                 cachedLanguage = settings.language
+                lastLanguageSyncElapsedMs = System.nanoTime() / 1_000_000L
                 val needsVpnPermission = settings.enableTun && VpnService.prepare(applicationContext) != null
 
                 if (!hasProfile || needsVpnPermission) {
@@ -138,10 +144,15 @@ class QzyriumTileService : TileService() {
     private fun syncTileState() {
         val immediateLang = cachedLanguage
         applyTileState(immediateLang)
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (immediateLang.isNotEmpty() && (nowMs - lastLanguageSyncElapsedMs) < LANGUAGE_SYNC_TTL_MS) {
+            return
+        }
         tileScope.launch {
             val lang = withContext(Dispatchers.IO) {
                 runCatching { AppRepository(applicationContext).loadSettings().language }.getOrDefault("")
             }
+            lastLanguageSyncElapsedMs = System.nanoTime() / 1_000_000L
             if (lang != immediateLang) {
                 cachedLanguage = lang
                 applyTileState(lang)
