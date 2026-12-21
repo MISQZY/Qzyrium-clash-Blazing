@@ -883,6 +883,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
     fun setTunEngine(engine: com.qzyrium.vpn.data.TunEngine) =
         updateSettings(reloadVpn = _uiState.value.settings.enableTun) { it.copy(tunEngine = engine) }
+    fun setTunStack(stack: com.qzyrium.vpn.data.TunStack) =
+        updateSettings(
+            reloadVpn = _uiState.value.settings.enableTun &&
+                _uiState.value.settings.tunEngine == com.qzyrium.vpn.data.TunEngine.MIHOMO_DIRECT,
+        ) { it.copy(tunStack = stack) }
     fun setIpv6(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(ipv6 = enabled) }
     fun setAllowLan(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(allowLan = enabled) }
     fun setAutoConnectOnBoot(enabled: Boolean) = updateSettings { it.copy(autoConnectOnBoot = enabled) }

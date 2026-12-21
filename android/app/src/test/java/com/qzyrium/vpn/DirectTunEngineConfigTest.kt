@@ -5,6 +5,7 @@ import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.TunEngine
+import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.vpn.VpnIpcContract
@@ -84,5 +85,38 @@ class DirectTunEngineConfigTest {
         assertTrue(MihomoApiClient.parseTunEnabledJson("""{"tun":{"enable":true,"stack":"gVisor"}}"""))
         assertFalse(MihomoApiClient.parseTunEnabledJson("""{"tun":{"enable":false,"stack":"gVisor"}}"""))
         assertFalse(MihomoApiClient.parseTunEnabledJson("""{}"""))
+    }
+
+    @Test
+    fun tunStackRoundTripsAndOverridesDirectTunJson() {
+        assertEquals(TunStack.GVISOR, AppSettings().tunStack)
+        for (stack in TunStack.entries) {
+            val encoded = JsonFormats.Default.encodeToString(AppSettings(tunStack = stack))
+            val decoded = JsonFormats.Default.decodeFromString<AppSettings>(encoded)
+            assertEquals(stack, decoded.tunStack)
+
+            val jsonObj = JsonFormats.Default.parseToJsonElement(
+                MihomoProcessManager.buildCoreSettingsJson(
+                    settings = AppSettings(tunStack = stack),
+                    directTunFd = MihomoProcessManager.DIRECT_TUN_INHERITED_FD,
+                ),
+            ).jsonObject
+            assertEquals(
+                stack.wireValue,
+                jsonObj["kernel"]!!.jsonObject["tun"]!!.jsonObject["stack"]!!.jsonPrimitive.content,
+            )
+        }
+
+        val overridden = JsonFormats.Default.parseToJsonElement(
+            MihomoProcessManager.buildCoreSettingsJson(
+                settings = AppSettings(tunStack = TunStack.MIXED),
+                directTunFd = MihomoProcessManager.DIRECT_TUN_INHERITED_FD,
+                directTunStackOverride = TunStack.GVISOR,
+            ),
+        ).jsonObject
+        assertEquals(
+            "gvisor",
+            overridden["kernel"]!!.jsonObject["tun"]!!.jsonObject["stack"]!!.jsonPrimitive.content,
+        )
     }
 }

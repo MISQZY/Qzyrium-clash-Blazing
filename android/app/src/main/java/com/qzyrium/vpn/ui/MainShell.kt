@@ -444,6 +444,7 @@ internal fun QzyriumDestinationContent(
             onClearLiveBackgroundBlur = viewModel::clearLiveBackgroundBlur,
             onSetTun = onSetTun,
             onSetTunEngine = viewModel::setTunEngine,
+            onSetTunStack = viewModel::setTunStack,
             onSetIpv6 = viewModel::setIpv6,
             onSetAllowLan = viewModel::setAllowLan,
             onSetAutoConnectBoot = viewModel::setAutoConnectOnBoot,

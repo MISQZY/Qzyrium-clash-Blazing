@@ -49,6 +49,7 @@ import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.ProfileAutoTestSummary
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.TunEngine
+import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatDuration
@@ -95,6 +96,7 @@ internal fun SettingsMihomoCoreCard(
     onSetAutoTestIntervalSec: (Int) -> Unit,
     onSetAutoTestMaxNodes: (Int) -> Unit,
     onSetTunEngine: (TunEngine) -> Unit,
+    onSetTunStack: (TunStack) -> Unit,
     onOpenConfigPreview: () -> Unit,
     onOpenTvPortsDialog: () -> Unit,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String, delayTimeoutMs: Int) -> Boolean,
@@ -237,6 +239,28 @@ internal fun SettingsMihomoCoreCard(
                 onSetTunEngine(if (id == "direct") TunEngine.MIHOMO_DIRECT else TunEngine.HEV)
             },
         )
+
+        if (s.tunEngine == TunEngine.MIHOMO_DIRECT) {
+            Spacer(Modifier.height(8.dp))
+            val tunStackOptions = listOf(
+                TunStack.MIXED.wireValue to tr("Mixed (TCP ядро + UDP gVisor)", "Mixed (System TCP + gVisor UDP)"),
+                TunStack.SYSTEM.wireValue to tr("System (Ядро ОС)", "System (OS Kernel)"),
+                TunStack.GVISOR.wireValue to "gVisor (Userspace)",
+            )
+            DesktopSelectSettingRow(
+                title = tr("Стек Direct TUN", "Direct TUN Stack"),
+                hint = tr(
+                    "Mixed и System передают TCP напрямую в ядро Linux для меньшего расхода CPU и батареи (при ошибке автооткат на gVisor, затем HEV).",
+                    "Mixed and System offload TCP to the Linux kernel for lower CPU/battery (auto-falls back to gVisor, then HEV).",
+                ),
+                selectedId = s.tunStack.wireValue,
+                options = tunStackOptions,
+                onSelect = { id ->
+                    val next = TunStack.entries.firstOrNull { it.wireValue == id } ?: TunStack.GVISOR
+                    onSetTunStack(next)
+                },
+            )
+        }
 
         Spacer(Modifier.height(10.dp))
 

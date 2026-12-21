@@ -25,6 +25,7 @@ import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.TunEngine
+import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.ui.QzyriumUiState
@@ -83,6 +84,7 @@ fun SettingsScreen(
     onClearLiveBackgroundBlur: () -> Unit,
     onSetTun: (Boolean) -> Unit,
     onSetTunEngine: (TunEngine) -> Unit,
+    onSetTunStack: (TunStack) -> Unit,
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
     onSetAutoConnectBoot: (Boolean) -> Unit,
@@ -177,6 +179,7 @@ fun SettingsScreen(
         onClearLiveBackgroundBlur = onClearLiveBackgroundBlur,
         onSetTun = onSetTun,
         onSetTunEngine = onSetTunEngine,
+        onSetTunStack = onSetTunStack,
         onSetIpv6 = onSetIpv6,
         onSetAllowLan = onSetAllowLan,
         onSetAutoConnectBoot = onSetAutoConnectBoot,
@@ -233,6 +236,7 @@ private fun SettingsScreenContent(
     onClearLiveBackgroundBlur: () -> Unit,
     onSetTun: (Boolean) -> Unit,
     onSetTunEngine: (TunEngine) -> Unit,
+    onSetTunStack: (TunStack) -> Unit,
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
     onSetAutoConnectBoot: (Boolean) -> Unit,
@@ -457,6 +461,7 @@ private fun SettingsScreenContent(
                 onSetAutoTestIntervalSec = onSetAutoTestIntervalSec,
                 onSetAutoTestMaxNodes = onSetAutoTestMaxNodes,
                 onSetTunEngine = onSetTunEngine,
+                onSetTunStack = onSetTunStack,
                 onOpenConfigPreview = { showConfigPreviewDialog = true },
                 onOpenTvPortsDialog = {
                     mixedPortText = s.mixedPort.toString()

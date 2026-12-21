@@ -29,6 +29,7 @@ import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.TunEngine
+import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.data.VpnServiceSnapshot
@@ -256,6 +257,9 @@ class QzyriumVpnService : VpnService() {
 
     @Volatile
     private var activeTunEngineName: String = ""
+
+    @Volatile
+    private var activeDirectTunStack: TunStack = TunStack.GVISOR
 
     private val transitionGen = AtomicLong(0L)
 
@@ -834,55 +838,79 @@ class QzyriumVpnService : VpnService() {
         if (pfd == null) {
             return Result.failure(IllegalStateException("Failed to establish Android TUN interface"))
         }
-        val tunStartError = java.util.concurrent.atomic.AtomicReference<String?>(null)
-        val started = startMihomoAndAwaitControllerLocked(
-            yaml = yaml,
-            settings = settings,
-            customRules = customRules,
-            expectedGen = expectedGen,
-            directTunFd = pfd.fd,
-            onTunStartError = { errLine -> tunStartError.compareAndSet(null, errLine) },
-        )
-        val verifiedErr = if (started.isSuccess) {
-            val reportedErr = tunStartError.get()
-            val tunActive = apiClient.isTunEnabled() == true
-            when {
-                reportedErr != null -> reportedErr
-                !tunActive -> "Mihomo reported tun.enable=false after startup"
-                else -> null
-            }
+        val candidateStacks = if (settings.tunStack != TunStack.GVISOR) {
+            listOf(settings.tunStack, TunStack.GVISOR)
         } else {
-            null
+            listOf(TunStack.GVISOR)
         }
-        if (started.isFailure || verifiedErr != null) {
+        var lastError: Throwable? = null
+        for ((idx, stack) in candidateStacks.withIndex()) {
+            val tunStartError = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val started = startMihomoAndAwaitControllerLocked(
+                yaml = yaml,
+                settings = settings,
+                customRules = customRules,
+                expectedGen = expectedGen,
+                directTunFd = pfd.fd,
+                directTunStackOverride = stack,
+                onTunStartError = { errLine -> tunStartError.compareAndSet(null, errLine) },
+            )
+            val verifiedErr = if (started.isSuccess) {
+                val reportedErr = tunStartError.get()
+                val tunActive = apiClient.isTunEnabled() == true
+                when {
+                    reportedErr != null -> reportedErr
+                    !tunActive -> "Mihomo reported tun.enable=false after startup"
+                    else -> null
+                }
+            } else {
+                null
+            }
+            if (started.isSuccess && verifiedErr == null) {
+                synchronized(tunLock) {
+                    activeTunIpv6 = settings.ipv6
+                    activeTunSplitTunnelMode = settings.splitTunnelMode
+                    activeTunSplitTunnelPackages = settings.splitTunnelPackages.toSet()
+                }
+                activeDirectTunStack = stack
+                activeTunEngineName = "direct-tun (${stack.wireValue})"
+                networkMonitor.register()
+                appendLog("info", "Direct Mihomo TUN active (${stack.wireValue}, fd=${pfd.fd}, zero-HEV)", "app")
+                return Result.success(Unit)
+            }
             val err = started.exceptionOrNull()
             processManager.stop()
-            synchronized(tunLock) {
-                runCatching { pfd.close() }
-                if (vpnInterface === pfd) vpnInterface = null
-                activeTunIpv6 = false
-                activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
-                activeTunSplitTunnelPackages = emptySet()
-            }
-            activeTunEngineName = ""
             if (err is CancellationException) {
+                synchronized(tunLock) {
+                    runCatching { pfd.close() }
+                    if (vpnInterface === pfd) vpnInterface = null
+                    activeTunIpv6 = false
+                    activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+                    activeTunSplitTunnelPackages = emptySet()
+                }
+                activeTunEngineName = ""
                 return Result.failure(err)
             }
-            return Result.failure(
-                verifiedErr?.let { IllegalStateException(it) }
-                    ?: err
-                    ?: IllegalStateException("Direct Mihomo TUN core failed to start"),
-            )
+            val failureMsg = verifiedErr ?: err?.message ?: "Direct Mihomo TUN core failed to start"
+            lastError = IllegalStateException(failureMsg)
+            if (idx < candidateStacks.lastIndex) {
+                val nextStack = candidateStacks[idx + 1]
+                appendLog(
+                    "warning",
+                    "Direct Mihomo TUN stack=${stack.wireValue} failed ($failureMsg); retrying with ${nextStack.wireValue}",
+                    "app",
+                )
+            }
         }
         synchronized(tunLock) {
-            activeTunIpv6 = settings.ipv6
-            activeTunSplitTunnelMode = settings.splitTunnelMode
-            activeTunSplitTunnelPackages = settings.splitTunnelPackages.toSet()
+            runCatching { pfd.close() }
+            if (vpnInterface === pfd) vpnInterface = null
+            activeTunIpv6 = false
+            activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+            activeTunSplitTunnelPackages = emptySet()
         }
-        activeTunEngineName = "direct-tun"
-        networkMonitor.register()
-        appendLog("info", "Direct Mihomo TUN active (gvisor, fd=${pfd.fd}, zero-HEV)", "app")
-        return Result.success(Unit)
+        activeTunEngineName = ""
+        return Result.failure(lastError ?: IllegalStateException("Direct Mihomo TUN core failed to start"))
     }
 
     private suspend fun startMihomoAndAwaitControllerLocked(
@@ -891,6 +919,7 @@ class QzyriumVpnService : VpnService() {
         customRules: List<CustomRuleItem>,
         expectedGen: Long,
         directTunFd: Int? = null,
+        directTunStackOverride: TunStack? = null,
         onTunStartError: ((String) -> Unit)? = null,
     ): Result<Unit> {
         coreStartCount.incrementAndGet()
@@ -900,6 +929,7 @@ class QzyriumVpnService : VpnService() {
             settings = settings,
             customRules = customRules,
             directTunFd = directTunFd,
+            directTunStackOverride = directTunStackOverride,
             onLogLine = { lvl, line ->
                 if (directTunFd != null && line.contains("Start TUN listening error:", ignoreCase = true)) {
                     onTunStartError?.invoke(line)
@@ -1153,6 +1183,7 @@ class QzyriumVpnService : VpnService() {
                                 customRules = profile.customRules,
                                 expectedGen = expectedGen,
                                 directTunFd = existingDirectPfd.fd,
+                                directTunStackOverride = activeDirectTunStack,
                                 onTunStartError = { errLine -> tunStartError.compareAndSet(null, errLine) },
                             )
                             if (restartDirect.isSuccess) {
@@ -1166,7 +1197,7 @@ class QzyriumVpnService : VpnService() {
                                         ),
                                     )
                                 } else {
-                                    activeTunEngineName = "direct-tun"
+                                    activeTunEngineName = "direct-tun (${activeDirectTunStack.wireValue})"
                                     restartDirect
                                 }
                             } else {
@@ -1215,7 +1246,7 @@ class QzyriumVpnService : VpnService() {
                             return@withLock
                         }
                         if (settings.enableTun) {
-                            val usingDirect = activeTunEngineName == "direct-tun" && synchronized(tunLock) {
+                            val usingDirect = activeTunEngineName.startsWith("direct-tun") && synchronized(tunLock) {
                                 vpnInterface != null && !HevTunBridge.isRunning
                             }
                             if (!usingDirect) {

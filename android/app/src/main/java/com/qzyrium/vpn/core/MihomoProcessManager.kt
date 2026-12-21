@@ -8,6 +8,7 @@ import android.util.Log
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomRuleItem
+import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -70,9 +71,11 @@ class MihomoProcessManager(private val context: Context) {
         internal fun buildCoreSettingsJson(
             settings: AppSettings,
             directTunFd: Int? = null,
+            directTunStackOverride: TunStack? = null,
         ): String {
             val resolvedLogLevel = sanitizeLogLevel(settings.logLevel)
             val useDirectTun = directTunFd != null && directTunFd >= 3
+            val resolvedStack = (directTunStackOverride ?: settings.tunStack).wireValue
             val obj = buildJsonObject {
                 putJsonObject("general") {
                     put("language", settings.language)
@@ -90,14 +93,14 @@ class MihomoProcessManager(private val context: Context) {
                     put("mobileAutoTestIntervalSec", settings.autoTestIntervalSec.coerceIn(300, 86_400))
                     put("mobileAutoTestMaxNodes", settings.autoTestMaxNodes.coerceIn(0, 500))
                     // Direct TUN mode passes the inherited VpnService FD straight into Mihomo's
-                    // gVisor sing-tun stack (zero HEV, zero 250ms lwIP timer, zero loopback hop).
+                    // sing-tun stack (zero HEV, zero 250ms lwIP timer, zero loopback hop).
                     // Otherwise HevTunBridge owns tun0 and forwards into Mihomo's mixed-port.
                     putJsonObject("tun") {
                         put("enable", useDirectTun)
                         if (useDirectTun) {
                             put("fileDescriptor", directTunFd)
                         }
-                        put("stack", "gvisor")
+                        put("stack", resolvedStack)
                         put("autoRoute", false)
                         put("strictRoute", false)
                         put("mtu", AppConstants.TUN_MTU)
@@ -233,6 +236,7 @@ class MihomoProcessManager(private val context: Context) {
         settings: AppSettings,
         customRules: List<CustomRuleItem>,
         directTunFd: Int? = null,
+        directTunStackOverride: TunStack? = null,
         onLogLine: (level: String, message: String) -> Unit,
         shouldAcceptVerboseLogs: () -> Boolean = { true },
         onUnexpectedExit: ((exitCode: Int) -> Unit)? = null,
@@ -253,7 +257,11 @@ class MihomoProcessManager(private val context: Context) {
             } else {
                 null
             }
-            val settingsJson = buildCoreSettingsJson(settings, directTunFd = inheritedTargetFd)
+            val settingsJson = buildCoreSettingsJson(
+                settings,
+                directTunFd = inheritedTargetFd,
+                directTunStackOverride = directTunStackOverride,
+            )
             val rulesJson = JsonFormats.Default.encodeToString(customRules)
             val rendered = NativeCore.safeBuildConfig(
                 profileYaml = profileYaml,

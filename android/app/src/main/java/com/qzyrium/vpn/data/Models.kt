@@ -35,6 +35,13 @@ enum class TunEngine {
 }
 
 @Serializable
+enum class TunStack(val wireValue: String) {
+    GVISOR("gvisor"),
+    MIXED("mixed"),
+    SYSTEM("system"),
+}
+
+@Serializable
 enum class ThemePreference {
     DARK,
     LIGHT,
@@ -171,6 +178,7 @@ data class AppSettings(
     val autoTestIntervalSec: Int = 600,
     val autoTestMaxNodes: Int = 0,
     val tunEngine: TunEngine = TunEngine.HEV,
+    val tunStack: TunStack = TunStack.GVISOR,
 )
 
 @Serializable
