@@ -26,7 +26,6 @@ pub enum TrayAction {
     ToggleVpn,
     RestartCore,
     EnterCoreOnly,
-    SetRoutingOff,
     SetRoutingProxy,
     SetRoutingTun,
     SetMode(VpnMode),
@@ -45,12 +44,10 @@ struct TrayCore {
     mode_sub: Submenu,
     profiles_sub: Submenu,
     proxies_sub: Submenu,
-    route_off_item: CheckMenuItem,
     route_proxy_item: CheckMenuItem,
     route_tun_item: CheckMenuItem,
     mode_rule_item: CheckMenuItem,
     mode_global_item: CheckMenuItem,
-    mode_direct_item: CheckMenuItem,
     quit_item: MenuItem,
     dynamic_actions: Arc<RwLock<HashMap<String, TrayAction>>>,
     popup_on_left_click: Arc<AtomicBool>,
@@ -89,20 +86,16 @@ impl TrayCore {
         let core_only_item = MenuItem::new(labels.core_only.as_str(), true, None);
 
         let routing_sub = Submenu::new(labels.routing_type.as_str(), true);
-        let route_off_item = CheckMenuItem::new(labels.route_off.as_str(), true, true, None);
         let route_proxy_item = CheckMenuItem::new(labels.route_proxy.as_str(), true, false, None);
         let route_tun_item = CheckMenuItem::new("TUN", true, false, None);
-        routing_sub.append(&route_off_item)?;
         routing_sub.append(&route_proxy_item)?;
         routing_sub.append(&route_tun_item)?;
 
         let mode_sub = Submenu::new(labels.routing_mode.as_str(), true);
         let mode_rule_item = CheckMenuItem::new(labels.mode_rule.as_str(), true, true, None);
         let mode_global_item = CheckMenuItem::new(labels.mode_global.as_str(), true, false, None);
-        let mode_direct_item = CheckMenuItem::new(labels.mode_direct.as_str(), true, false, None);
         mode_sub.append(&mode_rule_item)?;
         mode_sub.append(&mode_global_item)?;
-        mode_sub.append(&mode_direct_item)?;
 
         let profiles_sub = Submenu::new(labels.profiles.as_str(), true);
         let proxies_sub = Submenu::new(labels.proxies.as_str(), true);
@@ -114,7 +107,6 @@ impl TrayCore {
             (toggle_item.id().0.clone(), TrayAction::ToggleVpn),
             (restart_item.id().0.clone(), TrayAction::RestartCore),
             (core_only_item.id().0.clone(), TrayAction::EnterCoreOnly),
-            (route_off_item.id().0.clone(), TrayAction::SetRoutingOff),
             (route_proxy_item.id().0.clone(), TrayAction::SetRoutingProxy),
             (route_tun_item.id().0.clone(), TrayAction::SetRoutingTun),
             (
@@ -124,10 +116,6 @@ impl TrayCore {
             (
                 mode_global_item.id().0.clone(),
                 TrayAction::SetMode(VpnMode::Global),
-            ),
-            (
-                mode_direct_item.id().0.clone(),
-                TrayAction::SetMode(VpnMode::Direct),
             ),
             (quit_item.id().0.clone(), TrayAction::Quit),
         ]);
@@ -170,12 +158,10 @@ impl TrayCore {
                 mode_sub,
                 profiles_sub,
                 proxies_sub,
-                route_off_item,
                 route_proxy_item,
                 route_tun_item,
                 mode_rule_item,
                 mode_global_item,
-                mode_direct_item,
                 quit_item,
                 dynamic_actions,
                 popup_on_left_click,
@@ -312,12 +298,10 @@ impl TrayCore {
             self.core_only_item.set_text(labels.core_only.as_str());
             self.restart_item.set_text(labels.restart.as_str());
             self.routing_sub.set_text(labels.routing_type.as_str());
-            self.route_off_item.set_text(labels.route_off.as_str());
             self.route_proxy_item.set_text(labels.route_proxy.as_str());
             self.mode_sub.set_text(labels.routing_mode.as_str());
             self.mode_rule_item.set_text(labels.mode_rule.as_str());
             self.mode_global_item.set_text(labels.mode_global.as_str());
-            self.mode_direct_item.set_text(labels.mode_direct.as_str());
             self.profiles_sub.set_text(labels.profiles.as_str());
             self.proxies_sub
                 .set_text(labels.proxies_header(&self.last_proxies_sig.0));
@@ -336,8 +320,6 @@ impl TrayCore {
         }
 
         if self.last_tun != Some(tun_enabled) || self.last_sys_proxy != Some(sys_proxy_enabled) {
-            self.route_off_item
-                .set_checked(!tun_enabled && !sys_proxy_enabled);
             self.route_proxy_item
                 .set_checked(sys_proxy_enabled && !tun_enabled);
             self.route_tun_item.set_checked(tun_enabled);
@@ -348,7 +330,6 @@ impl TrayCore {
         if self.last_mode != Some(mode) {
             self.mode_rule_item.set_checked(mode == VpnMode::Rule);
             self.mode_global_item.set_checked(mode == VpnMode::Global);
-            self.mode_direct_item.set_checked(mode == VpnMode::Direct);
             self.last_mode = Some(mode);
         }
 

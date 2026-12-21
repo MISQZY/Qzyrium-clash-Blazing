@@ -38,7 +38,7 @@ impl TrayPopupView {
                     emoji_paths,
                     SelectConfig {
                         height: px(28.0),
-                        menu_min_w: px(210.0),
+                        menu_min_w: px(200.0),
                         menu_max_h: px(160.0),
                         disabled: props.busy,
                         ..Default::default()
@@ -88,23 +88,13 @@ impl TrayPopupView {
 
         let status_el = div()
             .id("tp-vpn-status")
-            .w(px(134.0))
             .flex_shrink_0()
+            .size(px(24.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .child(props.status_dot_el)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(11.0))
-                    .line_height(px(14.0))
-                    .text_color(p.muted_foreground)
-                    .child(props.status_text),
-            );
+            .justify_center()
+            .tooltip(app_tooltip(props.status_text))
+            .child(props.status_dot_el);
 
         div()
             .flex()
@@ -143,17 +133,15 @@ impl TrayPopupView {
         selected_delay: Option<u32>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let st_off = self.state.clone();
         let st_proxy = self.state.clone();
         let st_tun = self.state.clone();
         let st_rule = self.state.clone();
         let st_global = self.state.clone();
-        let st_direct = self.state.clone();
 
         div()
             .flex()
             .flex_col()
-            .gap(px(7.0))
+            .gap(px(6.0))
             .flex_shrink_0()
             .child(tray_switch(
                 p,
@@ -161,20 +149,20 @@ impl TrayPopupView {
                 busy,
                 [
                     (
-                        "tp-r-off",
-                        cx.t("common", "trayRoutingOff"),
-                        routing_val == "off",
-                    ),
-                    (
                         "tp-r-proxy",
-                        cx.t("common", "trayRoutingProxy"),
+                        "tabler/device-desktop-cog",
+                        cx.t("common", "systemProxy"),
                         routing_val == "sysproxy",
                     ),
-                    ("tp-r-tun", "TUN".to_string(), routing_val == "tun"),
+                    (
+                        "tp-r-tun",
+                        "tabler/network",
+                        cx.t("common", "tunMode"),
+                        routing_val == "tun",
+                    ),
                 ],
                 move |idx, cx| match idx {
-                    0 => st_off.update(cx, |s, cx| s.set_connection_routing("off", cx)),
-                    1 => st_proxy.update(cx, |s, cx| s.set_connection_routing("sysproxy", cx)),
+                    0 => st_proxy.update(cx, |s, cx| s.set_connection_routing("sysproxy", cx)),
                     _ => st_tun.update(cx, |s, cx| s.set_connection_routing("tun", cx)),
                 },
             ))
@@ -185,24 +173,20 @@ impl TrayPopupView {
                 [
                     (
                         "tp-m-rule",
+                        "tabler/route",
                         cx.t("common", "rulesMode"),
                         mode == TunnelMode::Rule,
                     ),
                     (
                         "tp-m-global",
+                        "tabler/world",
                         cx.t("common", "globalMode"),
                         mode == TunnelMode::Global,
-                    ),
-                    (
-                        "tp-m-direct",
-                        cx.t("dashboard", "direct"),
-                        mode == TunnelMode::Direct,
                     ),
                 ],
                 move |idx, cx| match idx {
                     0 => st_rule.update(cx, |s, cx| s.update_mode(TunnelMode::Rule, cx)),
-                    1 => st_global.update(cx, |s, cx| s.update_mode(TunnelMode::Global, cx)),
-                    _ => st_direct.update(cx, |s, cx| s.update_mode(TunnelMode::Direct, cx)),
+                    _ => st_global.update(cx, |s, cx| s.update_mode(TunnelMode::Global, cx)),
                 },
             ))
             .child(self.render_proxy_dropdown(
@@ -288,8 +272,8 @@ impl TrayPopupView {
                 emoji_paths,
                 SelectConfig {
                     height: px(28.0),
-                    menu_min_w: px(318.0),
-                    menu_max_h: px(160.0),
+                    menu_min_w: px(228.0),
+                    menu_max_h: px(155.0),
                     disabled,
                     ..Default::default()
                 },
@@ -343,21 +327,19 @@ impl TrayPopupView {
                     .flex_1()
                     .min_w(px(0.0))
                     .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                    .flex_col()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
                             .flex()
                             .items_center()
-                            .gap(px(3.0))
-                            .child(lucide_icon("arrow-down", px(12.0), down_icon_color))
+                            .gap(px(4.0))
+                            .overflow_hidden()
+                            .child(lucide_icon("arrow-down", px(11.0), down_icon_color))
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .line_height(px(14.0))
+                                    .line_height(px(13.0))
                                     .font_family(mono.clone())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rate_color)
@@ -367,17 +349,15 @@ impl TrayPopupView {
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
                             .flex()
                             .items_center()
-                            .gap(px(3.0))
-                            .child(lucide_icon("arrow-up", px(12.0), up_icon_color))
+                            .gap(px(4.0))
+                            .overflow_hidden()
+                            .child(lucide_icon("arrow-up", px(11.0), up_icon_color))
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .line_height(px(14.0))
+                                    .line_height(px(13.0))
                                     .font_family(mono)
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rate_color)
@@ -453,11 +433,12 @@ fn tray_switch(
     p: &QzyriumPalette,
     label: String,
     disabled: bool,
-    options: [(&'static str, String, bool); 3],
+    options: [(&'static str, &'static str, String, bool); 2],
     on_select: impl Fn(usize, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let cb = std::rc::Rc::new(on_select);
     div()
+        .w_full()
         .flex()
         .flex_col()
         .gap(px(3.0))
@@ -467,6 +448,8 @@ fn tray_switch(
                 .text_size(px(11.0))
                 .line_height(px(14.0))
                 .text_color(p.muted_foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .child(label),
         )
         .child(
@@ -481,34 +464,28 @@ fn tray_switch(
                     options
                         .into_iter()
                         .enumerate()
-                        .map(|(idx, (id, text, active))| {
+                        .map(|(idx, (id, icon, tip, active))| {
                             let cb_c = cb.clone();
                             let p_h = p.clone();
+                            let icon_color = if active {
+                                p.primary
+                            } else {
+                                p.muted_foreground
+                            };
                             div()
                                 .id(SharedString::from(id))
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .h(px(24.0))
-                                .px(px(4.0))
+                                .h(px(26.0))
                                 .rounded(px(6.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(11.0))
-                                .font_weight(if active {
-                                    gpui::FontWeight::MEDIUM
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
+                                .tooltip(app_tooltip(tip))
                                 .bg(if active {
                                     p.background
                                 } else {
                                     gpui::transparent_black()
-                                })
-                                .text_color(if active {
-                                    p.foreground
-                                } else {
-                                    p.muted_foreground
                                 })
                                 .when(active, |el| {
                                     el.border_1()
@@ -518,7 +495,9 @@ fn tray_switch(
                                 .when(!disabled, |el| {
                                     el.cursor_pointer()
                                         .when(!active, |el| {
-                                            el.hover(move |st| st.text_color(p_h.foreground))
+                                            el.hover(move |st| {
+                                                st.bg(p_h.background.opacity(0.45))
+                                            })
                                         })
                                         .on_click(move |_, _, cx| {
                                             if !active {
@@ -526,7 +505,7 @@ fn tray_switch(
                                             }
                                         })
                                 })
-                                .child(div().overflow_hidden().whitespace_nowrap().child(text))
+                                .child(lucide_icon(icon, px(15.0), icon_color))
                         }),
                 ),
         )

@@ -20,8 +20,8 @@ use qzyrium_gpui::theme::ActiveQzyriumPalette;
 use qzyrium_gpui::{AppState, CoreState, TunnelMode};
 use std::sync::Arc;
 
-pub const TRAY_POPUP_WIDTH: f32 = 340.0;
-pub const TRAY_POPUP_HEIGHT: f32 = 264.0;
+pub const TRAY_POPUP_WIDTH: f32 = 248.0;
+pub const TRAY_POPUP_HEIGHT: f32 = 266.0;
 pub const TRAY_POPUP_RADIUS: f32 = 10.0;
 
 pub type OpenMainCallback = Arc<dyn Fn(&mut gpui::App) + Send + Sync>;
@@ -204,11 +204,11 @@ impl Render for TrayPopupView {
             .border_1()
             .border_color(p.border)
             .rounded(px(TRAY_POPUP_RADIUS))
-            .px(px(10.0))
+            .px(px(9.0))
             .py(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(7.0))
             .child(self.render_header(
                 &p,
                 sections::HeaderViewProps {

@@ -50,9 +50,6 @@ fn spawn_tray_event_handler(
                 TrayAction::EnterCoreOnly => {
                     let _ = ui_cmd_tx.send(UiWindowCmd::EnterHeadless);
                 }
-                TrayAction::SetRoutingOff => {
-                    state_entity.update(cx, |s, cx| s.set_connection_routing("off", cx));
-                }
                 TrayAction::SetRoutingProxy => {
                     state_entity.update(cx, |s, cx| s.set_connection_routing("sysproxy", cx));
                 }
@@ -104,12 +101,10 @@ fn tray_labels_from_i18n(cx: &gpui::App) -> TrayLabels {
         restart: cx.t("app", "trayRestart"),
         core_only: cx.t("app", "trayCoreOnly"),
         routing_type: cx.t("app", "trayRoutingType"),
-        route_off: cx.t("app", "trayRouteOff"),
         route_proxy: cx.t("app", "trayRouteProxy"),
         routing_mode: cx.t("app", "trayRoutingMode"),
         mode_rule: cx.t("app", "trayModeRule"),
         mode_global: cx.t("app", "trayModeGlobal"),
-        mode_direct: cx.t("app", "trayModeDirect"),
         profiles: cx.t("app", "trayProfiles"),
         proxies: cx.t("app", "trayProxies"),
         quit: cx.t("app", "trayQuit"),

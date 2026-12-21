@@ -76,7 +76,6 @@ impl SettingsPageView {
             "off"
         };
 
-        let st_off = self.state.clone();
         let st_sp = self.state.clone();
         let st_tun = self.state.clone();
         let st_admin = self.state.clone();
@@ -289,18 +288,6 @@ impl SettingsPageView {
                                                     .bg(p.muted.opacity(0.75))
                                                     .border_1()
                                                     .border_color(p.border.opacity(0.8))
-                                                    .child(mode_card(
-                                                        &p,
-                                                        "cm-off",
-                                                        None,
-                                                        cx.t("networksettings", "captureModeDisabled"),
-                                                        cur_routing == "off",
-                                                        false,
-                                                        cx.listener(move |this, _, _, cx| {
-                                                            this.tun_admin_prompt = false;
-                                                            st_off.update(cx, |s, cx| s.set_connection_routing("off", cx));
-                                                        }),
-                                                    ))
                                                     .child(mode_card(
                                                         &p,
                                                         "cm-sysproxy",
