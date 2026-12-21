@@ -296,11 +296,20 @@ impl AppState {
     }
 
     pub fn fetch_proxies(&mut self, cx: &mut Context<Self>) {
+        self.proxies_request = self.proxies_request.wrapping_add(1);
+        let request = self.proxies_request;
+        let session_gen = self.session_gen;
         self.spawn_tokio(
             cx,
             |services| async move { services.api_client.get_proxies().await },
-            |res, s, cx| {
+            move |res, s, cx| {
+                if s.session_gen != session_gen || s.proxies_request != request {
+                    return;
+                }
                 if let Ok((groups, nodes)) = res {
+                    if s.core_status != CoreState::Running {
+                        return;
+                    }
                     for node in &nodes {
                         if let Some(d) = node.delay {
                             s.proxies_ui.delays.insert(node.name.clone(), d as i64);
@@ -364,23 +373,57 @@ impl AppState {
     }
 
     pub fn select_proxy(&mut self, group: String, proxy: String, cx: &mut Context<Self>) {
-        let prev_now = self
+        let already_inflight = self.proxy_select_inflight.contains_key(&group);
+        let current_now = self
             .proxies_ui
             .groups
             .iter()
             .find(|g| g.name == group)
             .map(|g| g.now.clone());
+        if !already_inflight && current_now.as_deref() == Some(proxy.as_str()) {
+            return;
+        }
         let prev_setting = self.settings["selectedGroupProxies"].get(&group).cloned();
         if let Some(g) = self.proxies_ui.groups.iter_mut().find(|g| g.name == group) {
             g.now = proxy.clone();
             self.proxies_version = self.proxies_version.wrapping_add(1);
         }
+        self.settings_mutation_gen = self.settings_mutation_gen.wrapping_add(1);
         if let Some(map) = self.settings["selectedGroupProxies"].as_object_mut() {
             map.insert(group.clone(), json!(proxy));
         } else {
             self.settings["selectedGroupProxies"] = json!({ group.clone(): proxy });
         }
         cx.notify();
+
+        if let Some(flight) = self.proxy_select_inflight.get_mut(&group) {
+            flight.pending_proxy = Some(proxy);
+            return;
+        }
+        self.proxy_select_inflight.insert(
+            group.clone(),
+            super::ProxySelectFlight {
+                confirmed_now: current_now.unwrap_or_default(),
+                confirmed_setting: prev_setting,
+                pending_proxy: None,
+            },
+        );
+        let session_gen = self.session_gen;
+        self.dispatch_proxy_select(group, proxy, session_gen, cx);
+    }
+
+    fn dispatch_proxy_select(
+        &mut self,
+        group: String,
+        proxy: String,
+        session_gen: u64,
+        cx: &mut Context<Self>,
+    ) {
+        enum SelectOutcome {
+            Ok(u64, serde_json::Value),
+            PutOkSaveFailed(anyhow::Error),
+            PutFailed(anyhow::Error),
+        }
 
         let auto_close = self.settings["general"]["autoCloseConnection"]
             .as_bool()
@@ -389,56 +432,98 @@ impl AppState {
         let write_tx = self.settings_write_tx.clone();
         let group_c = group.clone();
         let proxy_c = proxy.clone();
-        let group_rb = group.clone();
-        let proxy_rb = proxy.clone();
+        let group_cb = group.clone();
+        let proxy_cb = proxy.clone();
+
         self.spawn_tokio(
             cx,
             move |services| async move {
                 if running {
-                    services.api_client.select_proxy(&group, &proxy).await?;
+                    if let Err(e) = services.api_client.select_proxy(&group, &proxy).await {
+                        return Ok(SelectOutcome::PutFailed(e));
+                    }
                     if auto_close {
                         let _ = services.api_client.close_all_connections().await;
                     }
                 }
-                // Persist selection atomically via the serialized settings writer queue;
-                // SettingService::update_value deep-merges nested objects so rapid selections
-                // across different groups never clobber one another.
-                super::settings::write_settings_via_queue(
+                match super::settings::write_settings_via_queue(
                     &write_tx,
                     json!({ "selectedGroupProxies": { group_c: proxy_c } }),
                 )
                 .await
+                {
+                    Ok((seq, updated)) => Ok(SelectOutcome::Ok(seq, updated)),
+                    Err(e) => Ok(SelectOutcome::PutOkSaveFailed(e)),
+                }
             },
             move |res, s, cx| {
-                match res {
-                    Ok((seq, updated)) => {
+                let outcome = match res {
+                    Ok(o) => o,
+                    Err(e) => SelectOutcome::PutFailed(e),
+                };
+                if s.session_gen != session_gen {
+                    return;
+                }
+                let next_pending = s
+                    .proxy_select_inflight
+                    .get_mut(&group_cb)
+                    .and_then(|flight| {
+                        match &outcome {
+                            SelectOutcome::Ok(_, _) => {
+                                flight.confirmed_now = proxy_cb.clone();
+                                flight.confirmed_setting = Some(json!(proxy_cb));
+                            }
+                            SelectOutcome::PutOkSaveFailed(_) => {
+                                flight.confirmed_now = proxy_cb.clone();
+                            }
+                            SelectOutcome::PutFailed(_) => {}
+                        }
+                        flight.pending_proxy.take()
+                    });
+
+                if let Some(next_proxy) = next_pending {
+                    if let SelectOutcome::Ok(seq, updated) = outcome {
                         s.apply_persisted_settings(seq, updated);
                     }
-                    Err(e) => {
-                        if let Some(prev) = prev_now {
+                    s.dispatch_proxy_select(group_cb, next_proxy, session_gen, cx);
+                    return;
+                }
+
+                let flight = s.proxy_select_inflight.remove(&group_cb);
+                match outcome {
+                    SelectOutcome::Ok(seq, updated) => {
+                        s.apply_persisted_settings(seq, updated);
+                    }
+                    SelectOutcome::PutOkSaveFailed(e) => {
+                        // Core already switched; keep UI selection intact and warn about persistence.
+                        s.push_toast(e.to_string(), ToastKind::Warning, cx);
+                    }
+                    SelectOutcome::PutFailed(e) => {
+                        if let Some(flight) = flight {
                             if let Some(g) = s
                                 .proxies_ui
                                 .groups
                                 .iter_mut()
-                                .find(|g| g.name == group_rb && g.now == proxy_rb)
+                                .find(|g| g.name == group_cb)
                             {
-                                g.now = prev;
+                                g.now = flight.confirmed_now;
                                 s.proxies_version = s.proxies_version.wrapping_add(1);
                             }
-                        }
-                        if let Some(map) = s.settings["selectedGroupProxies"].as_object_mut() {
-                            if map.get(&group_rb).and_then(|v| v.as_str()) == Some(proxy_rb.as_str()) {
-                                match prev_setting {
+                            if let Some(map) = s.settings["selectedGroupProxies"].as_object_mut() {
+                                match flight.confirmed_setting {
                                     Some(v) => {
-                                        map.insert(group_rb.clone(), v);
+                                        map.insert(group_cb.clone(), v);
                                     }
                                     None => {
-                                        map.remove(&group_rb);
+                                        map.remove(&group_cb);
                                     }
                                 }
                             }
                         }
                         s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        if s.core_status == CoreState::Running {
+                            s.fetch_proxies(cx);
+                        }
                     }
                 }
                 s.recompute_globe_locations();
@@ -644,42 +729,48 @@ impl AppState {
     pub fn open_providers_dialog(&mut self, is_proxy: bool, cx: &mut Context<Self>) {
         self.proxies_ui.providers_open = true;
         self.proxies_ui.providers_is_proxy = is_proxy;
+        self.proxies_ui.providers_list.clear();
+        self.proxies_ui.providers_error = None;
+        self.proxies_ui.providers_loading = true;
         self.fetch_providers(cx);
         cx.notify();
     }
 
     pub fn fetch_providers(&mut self, cx: &mut Context<Self>) {
         let want_proxy = self.proxies_ui.providers_is_proxy;
-        self.spawn_tokio_default(
+        let session_gen = self.session_gen;
+        self.proxies_ui.providers_fetch_gen = self.proxies_ui.providers_fetch_gen.wrapping_add(1);
+        let fetch_gen = self.proxies_ui.providers_fetch_gen;
+        self.proxies_ui.providers_loading = true;
+        self.proxies_ui.providers_error = None;
+        self.spawn_tokio(
             cx,
             move |services| async move {
                 let mut list = Vec::new();
                 if want_proxy {
-                    if let Ok(val) = services.api_client.get_proxy_providers().await {
-                        if let Some(map) = val.get("providers").and_then(|v| v.as_object()) {
-                            for (name, data) in map {
-                                let vtype = data["vehicleType"]
-                                    .as_str()
-                                    .unwrap_or("Compatible")
-                                    .to_string();
-                                if vtype.eq_ignore_ascii_case("Compatible") {
-                                    continue;
-                                }
-                                let count =
-                                    data["proxies"].as_array().map(|a| a.len()).unwrap_or(0);
-                                let updated =
-                                    data["updatedAt"].as_str().unwrap_or("").to_string();
-                                list.push(ProviderItem {
-                                    name: name.clone(),
-                                    vehicle_type: vtype,
-                                    count,
-                                    updated_at: updated,
-                                    is_proxy: true,
-                                });
+                    let val = services.api_client.get_proxy_providers().await?;
+                    if let Some(map) = val.get("providers").and_then(|v| v.as_object()) {
+                        for (name, data) in map {
+                            let vtype = data["vehicleType"]
+                                .as_str()
+                                .unwrap_or("Compatible")
+                                .to_string();
+                            if vtype.eq_ignore_ascii_case("Compatible") {
+                                continue;
                             }
+                            let count = data["proxies"].as_array().map(|a| a.len()).unwrap_or(0);
+                            let updated = data["updatedAt"].as_str().unwrap_or("").to_string();
+                            list.push(ProviderItem {
+                                name: name.clone(),
+                                vehicle_type: vtype,
+                                count,
+                                updated_at: updated,
+                                is_proxy: true,
+                            });
                         }
                     }
-                } else if let Ok(val) = services.api_client.get_rule_providers().await {
+                } else {
+                    let val = services.api_client.get_rule_providers().await?;
                     if let Some(map) = val.get("providers").and_then(|v| v.as_object()) {
                         for (name, data) in map {
                             let vtype = data["vehicleType"].as_str().unwrap_or("File").to_string();
@@ -696,10 +787,27 @@ impl AppState {
                     }
                 }
                 list.sort_by(|a, b| a.name.cmp(&b.name));
-                list
+                Ok::<Vec<ProviderItem>, anyhow::Error>(list)
             },
-            |items, s, cx| {
-                s.proxies_ui.providers_list = items;
+            move |res, s, cx| {
+                if s.session_gen != session_gen
+                    || s.proxies_ui.providers_fetch_gen != fetch_gen
+                    || !s.proxies_ui.providers_open
+                    || s.proxies_ui.providers_is_proxy != want_proxy
+                {
+                    return;
+                }
+                s.proxies_ui.providers_loading = false;
+                match res {
+                    Ok(items) => {
+                        s.proxies_ui.providers_error = None;
+                        s.proxies_ui.providers_list = items;
+                    }
+                    Err(err) => {
+                        s.proxies_ui.providers_list.clear();
+                        s.proxies_ui.providers_error = Some(err.to_string());
+                    }
+                }
                 cx.notify();
             },
         );
@@ -707,7 +815,8 @@ impl AppState {
 
     pub fn update_provider(&mut self, name: String, is_proxy: bool, cx: &mut Context<Self>) {
         let session_gen = self.session_gen;
-        self.proxies_ui.updating_providers.insert(name.clone());
+        let key = (is_proxy, name.clone());
+        self.proxies_ui.updating_providers.insert(key.clone());
         cx.notify();
         let n = name.clone();
         self.spawn_tokio(
@@ -720,7 +829,7 @@ impl AppState {
                 }
             },
             move |res, s, cx| {
-                s.proxies_ui.updating_providers.remove(&name);
+                s.proxies_ui.updating_providers.remove(&key);
                 if s.session_gen != session_gen {
                     cx.notify();
                     return;
@@ -729,7 +838,10 @@ impl AppState {
                     Ok(()) => {
                         let msg = cx.t_args("profiles", "profileUpdated", &[("name", &name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
-                        s.fetch_providers(cx);
+                        if s.proxies_ui.providers_open && s.proxies_ui.providers_is_proxy == is_proxy
+                        {
+                            s.fetch_providers(cx);
+                        }
                         if is_proxy {
                             s.fetch_proxies(cx);
                         } else {

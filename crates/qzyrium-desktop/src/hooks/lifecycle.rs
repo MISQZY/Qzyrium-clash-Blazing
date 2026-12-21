@@ -20,15 +20,62 @@ use tracing::warn;
 
 impl DesktopBridgeHooks {
     pub(super) async fn restore_saved_proxy_selections(&self, s: &serde_json::Value) {
-        if let Some(map) = s["selectedGroupProxies"].as_object() {
-            for (group, proxy_val) in map {
-                if let Some(proxy) = proxy_val.as_str() {
-                    if !proxy.is_empty() {
-                        let _ = self.api_client.select_proxy(group, proxy).await;
-                    }
-                }
-            }
+        use futures_util::stream::{self, StreamExt};
+
+        let Some(map) = s["selectedGroupProxies"].as_object() else {
+            return;
+        };
+        let saved_pairs: Vec<(String, String)> = map
+            .iter()
+            .filter_map(|(group, proxy_val)| {
+                proxy_val
+                    .as_str()
+                    .filter(|p| !p.is_empty())
+                    .map(|p| (group.clone(), p.to_string()))
+            })
+            .collect();
+        if saved_pairs.is_empty() {
+            return;
         }
+
+        // Skip already-applied and absent pairs when a fresh snapshot is available (without
+        // deleting stale entries belonging to other profiles from settings).
+        let pairs_to_apply: Vec<(String, String)> =
+            match tokio::time::timeout(Duration::from_secs(1), self.api_client.get_proxies()).await {
+                Ok(Ok((groups, _))) => saved_pairs
+                    .into_iter()
+                    .filter(|(group, target)| {
+                        groups.iter().any(|g| {
+                            g.name == *group
+                                && g.now != *target
+                                && g.all.iter().any(|cand| cand == target)
+                        })
+                    })
+                    .collect(),
+                _ => saved_pairs,
+            };
+
+        if pairs_to_apply.is_empty() {
+            return;
+        }
+        let api = self.api_client.clone();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async move {
+            stream::iter(pairs_to_apply)
+                .map(|(group, proxy)| {
+                    let api = api.clone();
+                    async move {
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(1500),
+                            api.select_proxy(&group, &proxy),
+                        )
+                        .await;
+                    }
+                })
+                .buffer_unordered(8)
+                .collect::<Vec<()>>()
+                .await
+        })
+        .await;
     }
 
     pub(crate) async fn is_any_core_running(&self) -> bool {

@@ -392,6 +392,10 @@ impl AppState {
             "rule-matcher-backdrop" => self.rule_matcher_open = false,
             "providers-dialog-backdrop" => {
                 self.proxies_ui.providers_open = false;
+                self.proxies_ui.providers_fetch_gen =
+                    self.proxies_ui.providers_fetch_gen.wrapping_add(1);
+                self.proxies_ui.providers_loading = false;
+                self.proxies_ui.providers_error = None;
                 self.proxies_ui.providers_list = Default::default();
             }
             "service-check-backdrop" => {

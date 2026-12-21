@@ -20,6 +20,9 @@ impl AppState {
             Details(qzyrium_core::ConnectionsSnapshot),
         }
         self.connections_pending = true;
+        self.connections_request = self.connections_request.wrapping_add(1);
+        let request = self.connections_request;
+        let session_gen = self.session_gen;
         let details = self.needs_connection_rows();
         self.spawn_tokio(
             cx,
@@ -39,6 +42,9 @@ impl AppState {
                 }
             },
             move |res, s, cx| {
+                if s.session_gen != session_gen || s.connections_request != request {
+                    return;
+                }
                 s.connections_pending = false;
                 if s.core_status != CoreState::Running
                     || (s.connections_ui.paused && s.needs_connection_rows())

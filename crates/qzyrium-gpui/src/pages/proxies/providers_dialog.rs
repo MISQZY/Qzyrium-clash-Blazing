@@ -23,6 +23,8 @@ pub fn render_providers_dialog(
     let s = state_entity.read(cx);
     let is_proxy = s.proxies_ui.providers_is_proxy;
     let list = s.proxies_ui.providers_list.clone();
+    let is_loading = s.proxies_ui.providers_loading;
+    let load_error = s.proxies_ui.providers_error.clone();
     let updating = s.proxies_ui.updating_providers.clone();
 
     let title = if is_proxy {
@@ -90,6 +92,13 @@ pub fn render_providers_dialog(
                     .gap(px(8.0))
                     .overflow_y_scrollbar()
                     .when(list.is_empty(), |col| {
+                        let empty_msg = if is_loading {
+                            "...".to_string()
+                        } else if let Some(err) = load_error {
+                            err
+                        } else {
+                            no_prov_lbl
+                        };
                         col.items_center()
                             .justify_center()
                             .py(px(36.0))
@@ -97,11 +106,11 @@ pub fn render_providers_dialog(
                                 div()
                                     .text_xs()
                                     .text_color(p.muted_foreground)
-                                    .child(no_prov_lbl),
+                                    .child(empty_msg),
                             )
                     })
                     .children(list.into_iter().map(|item| {
-                        let is_upd = updating.contains(&item.name);
+                        let is_upd = updating.contains(&(item.is_proxy, item.name.clone()));
                         let is_http = item.vehicle_type.eq_ignore_ascii_case("HTTP");
                         let v_label = match item.vehicle_type.as_str() {
                             "HTTP" => cx.t("common", "providerVehicleHttp"),

@@ -457,7 +457,7 @@ impl MihomoApiClient {
     }
 
     /// Poll `/version` and `/proxies` until Mihomo controller is ready, `timeout` elapses,
-    /// or `is_alive()` returns `false`.
+    /// or `is_alive()` returns `false`. Every probe and sleep is bounded by the remaining deadline.
     pub async fn wait_ready<F: FnMut() -> bool>(
         &self,
         timeout: Duration,
@@ -468,15 +468,116 @@ impl MihomoApiClient {
             if !is_alive() {
                 anyhow::bail!("Mihomo process exited during startup");
             }
-            if let Ok(ver) = self.get_version().await {
-                if self.get_proxies().await.is_ok() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                anyhow::bail!("Timed out waiting for Mihomo controller API");
+            }
+            let ver_budget = remaining.min(Duration::from_secs(1));
+            if let Ok(Ok(ver)) = tokio::time::timeout(ver_budget, self.get_version()).await {
+                let remaining_after_ver =
+                    deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining_after_ver.is_zero() {
+                    anyhow::bail!("Timed out waiting for Mihomo controller API");
+                }
+                let proxies_budget = remaining_after_ver.min(Duration::from_secs(2));
+                if let Ok(Ok(_)) = tokio::time::timeout(proxies_budget, self.get_proxies()).await {
                     return Ok(ver);
                 }
             }
-            if tokio::time::Instant::now() >= deadline {
+            let sleep_budget = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if sleep_budget.is_zero() {
                 anyhow::bail!("Timed out waiting for Mihomo controller API");
             }
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(120).min(sleep_budget)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod wait_ready_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn wait_ready_enforces_overall_deadline_on_hanging_version_and_proxies() {
+        // Case 1: /version hangs silently after accepting TCP
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 512];
+                        let _ = sock.read(&mut buf).await;
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    });
+                }
+            }
+        });
+        let client = MihomoApiClient::new(port, None);
+        let started = tokio::time::Instant::now();
+        let err = client
+            .wait_ready(Duration::from_millis(400), || true)
+            .await
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        srv.abort();
+        assert!(err.to_string().contains("Timed out"));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "wait_ready overshot deadline: {elapsed:?}"
+        );
+
+        // Case 2: /version succeeds immediately, /proxies hangs
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let srv2 = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener2.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        if req.starts_with("GET /version") {
+                            let body = r#"{"version":"v1.19.0"}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else {
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                        }
+                    });
+                }
+            }
+        });
+        let client2 = MihomoApiClient::new(port2, None);
+        let started2 = tokio::time::Instant::now();
+        let err2 = client2
+            .wait_ready(Duration::from_millis(400), || true)
+            .await
+            .unwrap_err();
+        let elapsed2 = started2.elapsed();
+        srv2.abort();
+        assert!(err2.to_string().contains("Timed out"));
+        assert!(
+            elapsed2 < Duration::from_secs(2),
+            "wait_ready overshot deadline on /proxies: {elapsed2:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_ready_exits_when_is_alive_returns_false() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = MihomoApiClient::new(port, None);
+        let err = client
+            .wait_ready(Duration::from_secs(5), || false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exited during startup"));
     }
 }

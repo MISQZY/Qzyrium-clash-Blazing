@@ -30,10 +30,24 @@ pub(super) async fn write_settings_via_queue(
 }
 
 impl AppState {
-    pub(super) fn apply_persisted_settings(&mut self, seq: u64, value: Value) {
+    pub(super) fn apply_persisted_settings(&mut self, seq: u64, mut value: Value) {
         if seq > self.settings_applied_gen {
             self.settings_applied_gen = seq;
+            // Preserve optimistic `selectedGroupProxies` for any group currently switching.
+            if !self.proxy_select_inflight.is_empty() {
+                if let (Some(incoming), Some(current)) = (
+                    value["selectedGroupProxies"].as_object_mut(),
+                    self.settings["selectedGroupProxies"].as_object(),
+                ) {
+                    for group in self.proxy_select_inflight.keys() {
+                        if let Some(opt_val) = current.get(group) {
+                            incoming.insert(group.clone(), opt_val.clone());
+                        }
+                    }
+                }
+            }
             self.settings = value;
+            }
             self.refresh_effective_core();
             self.refresh_service_check_targets();
         }
@@ -86,6 +100,7 @@ impl AppState {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
         self.settings_applied_gen = seq;
+        self.settings_mutation_gen = self.settings_mutation_gen.wrapping_add(1);
         self.settings = settings.clone();
         self.mode = VpnMode::from_str_loose(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
         self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
@@ -101,6 +116,9 @@ impl AppState {
         self.lite_dashboard = settings["general"]["liteDashboard"]
             .as_bool()
             .unwrap_or(false);
+            .as_bool()
+            .unwrap_or(true);
+        }
         self.only_vpn_traffic = settings["general"]["onlyVpnTraffic"]
             .as_bool()
             .unwrap_or(true);
@@ -264,6 +282,7 @@ impl AppState {
         cx: &mut Context<Self>,
         done: impl FnOnce(bool, &mut Self, &mut Context<Self>) + 'static,
     ) {
+        self.settings_mutation_gen = self.settings_mutation_gen.wrapping_add(1);
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         // Enqueue synchronously on the UI thread so disk writes strictly preserve call order (FIFO).
         let enqueued = self.settings_write_tx.send((patch, reply_tx)).is_ok();
@@ -493,12 +512,16 @@ impl AppState {
                     let next_channel = crate::state::normalized_core_channel(&settings);
                     if next_channel != prev_channel {
                         s.invalidate_core_update_check();
+                        s.core_version_gen = s.core_version_gen.wrapping_add(1);
+                        let version_gen = s.core_version_gen;
                         s.spawn_tokio_default(
                             cx,
                             |services| async move { services.hooks.get_core_binary_version().await },
-                            |ver, s, cx| {
-                                s.core_version = ver;
-                                cx.notify();
+                            move |ver, s, cx| {
+                                if s.core_version_gen == version_gen {
+                                    s.core_version = ver;
+                                    cx.notify();
+                                }
                             },
                         );
                     }

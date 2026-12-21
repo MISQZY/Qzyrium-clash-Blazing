@@ -42,6 +42,20 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let write_tx = self.settings_write_tx.clone();
+        let start_mutation_gen = self.settings_mutation_gen;
+        let version_gen = self.core_version_gen;
+        // Fetch core binary version independently so slow `mihomo -v` (up to 8s) never blocks
+        // profiles appearing or widens the startup settings overwrite window.
+        self.spawn_tokio_default(
+            cx,
+            |services| async move { services.hooks.get_core_binary_version().await },
+            move |bin_ver, state, cx| {
+                if state.core_version_gen == version_gen {
+                    state.core_version = bin_ver;
+                    cx.notify();
+                }
+            },
+        );
         self.spawn_tokio_default(
             cx,
             move |services| async move {
@@ -77,23 +91,30 @@ impl AppState {
                     .await
                     .unwrap_or_default();
                 let run = services.hooks.is_core_running().await;
-                let ver = services.hooks.get_core_binary_version().await;
                 (
                     s,
                     reconciled_settings,
                     had_dangling_active,
                     (profs, active),
                     run,
-                    ver,
                     yaml,
                 )
             },
-            move |(settings, reconciled, had_dangling_active, profiles, running, bin_ver, active_yaml),
+            move |(settings, reconciled, had_dangling_active, profiles, running, active_yaml),
                   state,
                   cx| {
                 state.reload_custom_themes();
                 state.reload_custom_localizations();
-                state.apply_settings_snapshot(&settings, appearance, cx);
+                // Do not overwrite settings that were already applied by app_wiring or edited by the user
+                // while initialization was in flight.
+                let effective_settings =
+                    if state.settings_applied_gen == 0 && state.settings_mutation_gen == start_mutation_gen
+                    {
+                        state.apply_settings_snapshot(&settings, appearance, cx);
+                        settings
+                    } else {
+                        state.settings.clone()
+                    };
                 if let Some((seq, val)) = reconciled {
                     state.apply_persisted_settings(seq, val);
                 }
@@ -101,7 +122,6 @@ impl AppState {
                 state.profiles_ui.active_id = profiles.1;
                 state.initial_profiles_loaded = true;
                 state.set_active_profile_yaml(&active_yaml);
-                state.core_version = bin_ver;
                 state.core_status = if running {
                     CoreState::Running
                 } else {
@@ -122,12 +142,14 @@ impl AppState {
                 state.ensure_proxy_icons_and_emojis_cached(cx);
 
                 // Auto-start interactive tour on very first launch
-                let tour_done = settings["general"]["tourCompleted"].as_bool().unwrap_or(false);
+                let tour_done = effective_settings["general"]["tourCompleted"]
+                    .as_bool()
+                    .unwrap_or(false);
                 if !tour_done && state.profiles_ui.items.is_empty() {
                     state.tour_open = true;
                     state.tour_step = 0;
                 } else {
-                    let last_seen = settings["general"]["lastWhatsNewVersion"]
+                    let last_seen = effective_settings["general"]["lastWhatsNewVersion"]
                         .as_str()
                         .unwrap_or("")
                         .to_string();
@@ -167,13 +189,18 @@ impl AppState {
                 // so we never silently route traffic through an unintended fallback profile).
                 if !running
                     && !had_dangling_active
-                    && settings["general"]["autoConnect"].as_bool().unwrap_or(false)
+                    && effective_settings["general"]["autoConnect"]
+                        .as_bool()
+                        .unwrap_or(false)
                 {
                     state.toggle_kernel(cx);
                 }
 
                 // Auto-check updates if configured
-                if settings["general"]["autoCheckUpdates"].as_bool().unwrap_or(true) {
+                if effective_settings["general"]["autoCheckUpdates"]
+                    .as_bool()
+                    .unwrap_or(true)
+                {
                     state.check_for_app_updates(false, cx);
                 }
                 state.ensure_periodic_app_update_check(cx);
@@ -218,7 +245,15 @@ impl AppState {
     }
 
     fn clear_session(&mut self, cx: &mut Context<Self>) {
+        self.reset_session_state(true, cx);
+    }
+
+    pub(crate) fn reset_session_state(&mut self, load_offline: bool, cx: &mut Context<Self>) {
         self.session_gen = self.session_gen.wrapping_add(1);
+        self.connections_request = self.connections_request.wrapping_add(1);
+        self.proxies_request = self.proxies_request.wrapping_add(1);
+        self.connections_pending = false;
+        self.proxy_select_inflight.clear();
         self.globe_chains = HashMap::new();
         self.globe_hovered_route = None;
         self.globe_pinned_route = None;
@@ -229,6 +264,9 @@ impl AppState {
         self.proxies_ui.testing_group_progress.clear();
         self.proxies_ui.testing_all = false;
         self.proxies_ui.updating_providers.clear();
+        self.proxies_ui.providers_fetch_gen = self.proxies_ui.providers_fetch_gen.wrapping_add(1);
+        self.proxies_ui.providers_loading = false;
+        self.proxies_ui.providers_error = None;
         self.release_rules();
         self.rule_matcher_open = false;
         self.connections_ui.paused = false;
@@ -245,7 +283,9 @@ impl AppState {
         self.traffic = TrafficSample::default();
         self.traffic_accounting.reset();
         self.connections_ui.items = Arc::default();
-        self.load_offline_proxies_from_active_yaml(cx);
+        if load_offline {
+            self.load_offline_proxies_from_active_yaml(cx);
+        }
         self.recompute_globe_locations();
     }
 
@@ -373,6 +413,11 @@ impl AppState {
     }
 
     fn on_core_started(&mut self, cx: &mut Context<Self>) {
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.connections_request = self.connections_request.wrapping_add(1);
+        self.proxies_request = self.proxies_request.wrapping_add(1);
+        self.connections_pending = false;
+        self.connections_consecutive_errors = 0;
         self.core_status = CoreState::Running;
         self.session_started_at = Some(std::time::Instant::now());
         self.session_upload = 0;
@@ -535,6 +580,7 @@ impl AppState {
         }
         self.busy = true;
         self.core_status = CoreState::Starting;
+        self.reset_session_state(false, cx);
         cx.notify();
         self.spawn_tokio(
             cx,
@@ -543,11 +589,9 @@ impl AppState {
                 s.busy = false;
                 match res {
                     Ok(()) => {
-                        s.core_status = CoreState::Running;
-                        s.session_started_at = Some(std::time::Instant::now());
                         s.error = None;
                         s.schedule_restart_counter_reset(cx);
-                        s.refresh_running_core_state(cx);
+                        s.on_core_started(cx);
                     }
                     Err(e) => {
                         s.handle_core_error(e, cx);
@@ -830,6 +874,37 @@ impl AppState {
     pub(super) fn local_proxy_url(&self) -> Option<String> {
         (self.core_status == CoreState::Running && self.effective_core.mixed_port > 0)
             .then(|| format!("http://127.0.0.1:{}", self.effective_core.mixed_port))
+    }
+
+
+    pub fn is_low_memory_mode(&self) -> bool {
+        self.settings["general"]["lowMemoryMode"]
+            .as_bool()
+            .unwrap_or(false)
+    }
+
+        !self.lite_dashboard && !self.is_low_memory_mode()
+    }
+
+    }
+
+        if self.core_status != CoreState::Running {
+            return;
+        }
+        self.session_upload += sample.up;
+        self.session_download += sample.down;
+        self.traffic = sample.clone();
+            }
+        }
+        if !self.view_suspended && self.active_tab == super::NavTab::Dashboard {
+            cx.notify();
+        }
+    }
+
+        self.save_settings_patch(
+            cx,
+        );
+        cx.notify();
     }
 
     // ─── Logs ──────────────────────────────────────────────────────────────────

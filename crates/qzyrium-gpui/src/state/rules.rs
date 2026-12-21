@@ -40,11 +40,15 @@ impl AppState {
         }
         self.rules_request = self.rules_request.wrapping_add(1);
         let request = self.rules_request;
+        let session_gen = self.session_gen;
         self.spawn_tokio(
             cx,
             |services| async move { services.api_client.get_rules().await },
             move |res, s, cx| {
-                if request != s.rules_request || s.core_status != CoreState::Running {
+                if s.session_gen != session_gen
+                    || request != s.rules_request
+                    || s.core_status != CoreState::Running
+                {
                     return;
                 }
                 if let Ok(rules) = res {
