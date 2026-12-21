@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use sha2::{Digest, Sha256};
+use ring::digest::{digest, Context as DigestContext, SHA256};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,14 +7,14 @@ use tempfile::NamedTempFile;
 
 /// Compute lowercase hex-encoded SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    hex::encode(digest(&SHA256, bytes).as_ref())
 }
 
 /// Stream a file and compute its lowercase hex-encoded SHA-256 digest.
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)
         .with_context(|| format!("Failed to open {} for SHA-256 hashing", path.display()))?;
-    let mut hasher = Sha256::new();
+    let mut hasher = DigestContext::new(&SHA256);
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file
@@ -25,7 +25,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(hex::encode(hasher.finish().as_ref()))
 }
 
 /// Compute the first 16 lowercase hex characters of the SHA-256 digest of `bytes`.

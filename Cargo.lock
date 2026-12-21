@@ -5475,12 +5475,10 @@ name = "qzyrium-core"
 version = "0.3.1"
 dependencies = [
  "anyhow",
- "async-trait",
  "base64 0.22.1",
  "chrono",
  "flate2",
  "hex",
- "hmac",
  "image",
  "maxminddb",
  "regex",
@@ -5489,7 +5487,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",
@@ -7190,7 +7187,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

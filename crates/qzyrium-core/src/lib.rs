@@ -17,14 +17,16 @@ pub mod rule_editor;
 pub mod service_check;
 pub mod settings;
 pub mod themes;
-pub mod traits;
 pub mod updater;
 
 pub use api_client::MihomoApiClient;
+#[cfg(feature = "image-sanitize")]
 pub use background::{
     background_url_cache_path, download_and_sanitize_background, sanitize_background_image_bytes,
     validate_background_url,
 };
+#[cfg(not(feature = "image-sanitize"))]
+pub use background::{background_url_cache_path, validate_background_url};
 pub use config_builder::{parse_yaml_to_json, ActiveConfigBuilder};
 pub use converter::{
     compute_hwid_header, compute_subscription_health, convert_subscription, download_emoji_svg,
@@ -39,7 +41,6 @@ pub use settings::{
     DEFAULT_SUBSCRIPTION_USER_AGENT, DEFAULT_SYSPROXY_BYPASS,
 };
 pub use themes::{CustomLocalizationStore, CustomThemePack, ThemeStore};
-pub use traits::{SysProxyDriver, VpnTunnelDriver};
 pub use updater::AppReleaseTarget;
 
 pub fn core_version() -> &'static str {

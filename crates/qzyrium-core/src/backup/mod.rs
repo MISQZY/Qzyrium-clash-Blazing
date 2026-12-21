@@ -1,8 +1,10 @@
 mod crypto;
+#[cfg(feature = "backup-zip")]
 mod diagnostics;
 mod mobile;
 
 pub use crypto::{decrypt_backup_json, encrypt_backup_json, is_encrypted_backup_json};
+#[cfg(feature = "backup-zip")]
 pub use diagnostics::{export_diagnostics_zip, redact_diagnostic_text};
 pub use mobile::normalize_mobile_backup_json;
 

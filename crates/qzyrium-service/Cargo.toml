@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 qzyrium-core = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "fs", "process", "signal"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
@@ -28,11 +28,8 @@ windows = { version = "0.58", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
-    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
-    "Win32_System_Memory",
-    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Services",
     "Win32_System_Threading",

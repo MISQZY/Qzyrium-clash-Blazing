@@ -1,13 +1,20 @@
+#[cfg(feature = "image-sanitize")]
 use super::sanitize::sanitize_background_image_bytes;
-use super::{background_url_cache_path, MAX_BACKGROUND_BYTES};
+#[cfg(feature = "image-sanitize")]
+use super::background_url_cache_path;
+use super::MAX_BACKGROUND_BYTES;
+#[cfg(feature = "image-sanitize")]
 use crate::atomic::write_atomic;
+#[cfg(feature = "image-sanitize")]
+use crate::net::with_proxy_fallback;
 use crate::net::{
-    fetch_external_safe, read_response_capped, validate_external_url, with_proxy_fallback,
-    SafeFetchOpts, SecurityPolicyError, APP_USER_AGENT,
+    fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts,
+    SecurityPolicyError, APP_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use reqwest::Url;
+#[cfg(feature = "image-sanitize")]
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -84,6 +91,7 @@ fn is_allowed_content_type(ct: &str) -> bool {
 
 /// Fetch a remote `https://` background image with DNS pinning, SSRF/redirect validation,
 /// strict Content-Type & size checks, and full RGBA8 PNG re-encoding sanitization.
+#[cfg(feature = "image-sanitize")]
 pub async fn download_and_sanitize_background(
     url: &str,
     backgrounds_dir: &Path,

@@ -12,15 +12,21 @@
 //!   and re-encodes as a clean, metadata-free PNG written atomically to a deterministic hex filename,
 //!   eliminating polyglots, EXIF/ICC/chunk injections, and path traversal.
 
+#[cfg(feature = "image-sanitize")]
 mod blur;
 mod fetch;
+#[cfg(feature = "image-sanitize")]
 mod sanitize;
 
+#[cfg(feature = "image-sanitize")]
 pub use blur::{
     blurred_background_cache_path, clear_background_memory_cache, render_background_bgra,
     MAX_BACKGROUND_BLUR,
 };
-pub use fetch::{download_and_sanitize_background, validate_background_url};
+#[cfg(feature = "image-sanitize")]
+pub use fetch::download_and_sanitize_background;
+pub use fetch::validate_background_url;
+#[cfg(feature = "image-sanitize")]
 pub use sanitize::{
     import_local_background_file_cropped, prepare_local_background_crop,
     sanitize_background_image_bytes, sanitize_background_image_bytes_cropped,

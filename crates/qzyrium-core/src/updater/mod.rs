@@ -9,11 +9,12 @@ pub use app::{
     check_app_update_isolated_with_options, check_app_update_with_options,
     check_app_update_with_proxy, download_app_installer_with_progress,
 };
+#[cfg(feature = "backup-zip")]
+pub use core_binary::download_and_install_core_for_source_with_proxy;
 pub use core_binary::{
-    check_core_release_for_source_with_proxy, download_and_install_core_for_source_with_proxy,
-    is_valid_asset_prefix, is_valid_github_repo, is_valid_release_tag, normalize_core_channel,
-    resolve_core_source, resolve_core_source_from_settings, CoreSourceSpec, DEFAULT_MIHOMO_REPO,
-    PRIZRAK_CORE_REPO,
+    check_core_release_for_source_with_proxy, is_valid_asset_prefix, is_valid_github_repo,
+    is_valid_release_tag, normalize_core_channel, resolve_core_source,
+    resolve_core_source_from_settings, CoreSourceSpec, DEFAULT_MIHOMO_REPO, PRIZRAK_CORE_REPO,
 };
 pub use geo::{
     download_geo_file, download_geo_file_with_proxy, download_geo_file_with_proxy_detailed,

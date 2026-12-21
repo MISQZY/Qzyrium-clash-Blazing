@@ -2,15 +2,12 @@ use super::{decode_base64, decode_url, json_str, parse_proxy_uri};
 use crate::models::{QuotaHealth, SubscriptionHealth, SubscriptionUserinfo, BUILTIN_OUTBOUNDS};
 use crate::settings::DEFAULT_DELAY_TEST_URL;
 use anyhow::{bail, Result};
-use hmac::{Hmac, Mac};
 use reqwest::header::HeaderMap;
 use reqwest::Url;
+use ring::hmac;
 use serde_json::{json, Value};
-use sha2::Sha256;
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Deep-link URI schemes accepted for one-click subscription import.
 pub const DEEP_LINK_SCHEMES: &[&str] = &[
@@ -425,10 +422,8 @@ pub fn compute_hwid_header(url_str: &str, machine_salt: &str) -> String {
             None => format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")),
         })
         .unwrap_or_else(|_| url_str.to_string());
-    let mut mac = HmacSha256::new_from_slice(machine_salt.as_bytes())
-        .expect("HMAC accepts any key length");
-    mac.update(origin.as_bytes());
-    hex::encode(mac.finalize().into_bytes())
+    let key = hmac::Key::new(hmac::HMAC_SHA256, machine_salt.as_bytes());
+    hex::encode(hmac::sign(&key, origin.as_bytes()).as_ref())
 }
 
 /// Compute subscription quota/expiry health matching Electron's `subscription-health.ts`.

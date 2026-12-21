@@ -1,3 +1,4 @@
+#[cfg(feature = "backup-zip")]
 mod archive;
 mod sources;
 
@@ -15,6 +16,7 @@ use crate::net::{
     shared_client, validate_external_url, with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
 };
 use anyhow::{bail, Context, Result};
+#[cfg(feature = "backup-zip")]
 use archive::unpack_core_archive;
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
@@ -305,6 +307,7 @@ async fn fetch_official_core_sha256(
 
 /// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
 /// and extract the executable atomically to `dest_binary`, with optional fallback local proxy.
+#[cfg(feature = "backup-zip")]
 pub async fn download_and_install_core_for_source_with_proxy(
     download_url: &str,
     source: &CoreSourceSpec,

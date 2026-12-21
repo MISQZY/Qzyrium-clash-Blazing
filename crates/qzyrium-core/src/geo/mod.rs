@@ -1,10 +1,14 @@
 mod countries;
+#[cfg(feature = "geo-mmdb")]
 mod globe;
+#[cfg(feature = "geo-mmdb")]
 mod mmdb;
 mod profile_header;
 
 pub use countries::{guess_country_from_name, lookup_country_center};
+#[cfg(feature = "geo-mmdb")]
 pub use globe::{fetch_direct_origin, resolve_globe_chains, resolve_globe_locations_for_mode};
+#[cfg(feature = "geo-mmdb")]
 pub use mmdb::LocalGeoIp;
 pub use profile_header::{parse_profile_header_fast, CachedProfileHeader};
 
@@ -42,6 +46,7 @@ pub fn sync_geo_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
 
+    #[cfg(feature = "geo-mmdb")]
     if dst
         .file_name()
         .and_then(|n| n.to_str())
