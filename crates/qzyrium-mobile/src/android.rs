@@ -7,6 +7,7 @@
 pub use crate::bridge::*;
 
 #[cfg(target_os = "android")]
+#[allow(non_snake_case)]
 mod jni_exports {
     use crate::bridge::*;
     use jni::objects::{JClass, JString};
