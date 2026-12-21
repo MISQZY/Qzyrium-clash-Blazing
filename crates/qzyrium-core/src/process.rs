@@ -2,6 +2,7 @@
 //! Mihomo runtime command builder, and Mihomo `-t` config validation runner).
 
 use crate::atomic::write_atomic;
+use crate::models::{KernelFailure, KernelFailureKind};
 use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -91,6 +92,123 @@ pub fn format_mihomo_test_error(output: &std::process::Output) -> String {
     } else {
         "Mihomo config test failed".to_string()
     }
+}
+
+/// Classify a Mihomo core startup/validation failure from stderr or validator output.
+pub fn classify_kernel_failure(stderr_text: &str) -> KernelFailure {
+    let lower = stderr_text.to_ascii_lowercase();
+    if lower.contains("access is denied")
+        || lower.contains("отказано в доступе")
+        || lower.contains("operation not permitted")
+        || lower.contains("eacces")
+        || lower.contains("eperm")
+        || lower.contains("requires elevation")
+        || (lower.contains("tun") && (lower.contains("privilege") || lower.contains("permission")))
+    {
+        return KernelFailure {
+            kind: KernelFailureKind::TunElevationRequired,
+            message: "TUN mode requires Administrator privileges".into(),
+            details: Some(stderr_text.trim().to_string()),
+        };
+    }
+    if lower.contains("wintun") || (lower.contains("tun") && lower.contains("error")) {
+        return KernelFailure {
+            kind: KernelFailureKind::TunDriverError,
+            message: "Failed to initialize TUN network interface".into(),
+            details: Some(stderr_text.trim().to_string()),
+        };
+    }
+    if lower.contains("bind:")
+        || lower.contains("address already in use")
+        || lower.contains("eaddrinuse")
+        || lower.contains("10048")
+        || lower.contains("only one usage of each socket")
+        || lower.contains("разрешается только одно использование")
+    {
+        return KernelFailure {
+            kind: KernelFailureKind::PortInUse,
+            message: "Configured port is already in use by another application".into(),
+            details: Some(stderr_text.trim().to_string()),
+        };
+    }
+    if lower.contains("unmarshal") || lower.contains("configuration") || lower.contains("invalid") {
+        return KernelFailure {
+            kind: KernelFailureKind::InvalidConfig,
+            message: "Mihomo configuration validation failed".into(),
+            details: Some(stderr_text.trim().to_string()),
+        };
+    }
+    KernelFailure {
+        kind: KernelFailureKind::ProcessExited,
+        message: "Mihomo core failed to start".into(),
+        details: if stderr_text.trim().is_empty() {
+            None
+        } else {
+            Some(stderr_text.trim().to_string())
+        },
+    }
+}
+
+/// Quote a single command-line argument using Windows `CommandLineToArgvW` escaping rules.
+pub fn quote_windows_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Return `true` if `path` exists, is a regular file, and has any Unix execute bit set.
+#[cfg(unix)]
+pub fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+}
+
+/// Search `candidates` for an executable file, accepting both absolute paths
+/// (e.g. `"/usr/bin/pkexec"`) and bare command names resolved via `PATH`.
+#[cfg(unix)]
+pub fn find_unix_bin(candidates: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH");
+    for candidate in candidates {
+        let p = Path::new(candidate);
+        if p.is_absolute() {
+            if is_executable_file(p) {
+                return Some(p.to_path_buf());
+            }
+        } else if let Some(ref pv) = path_var {
+            for dir in std::env::split_paths(pv) {
+                let full = dir.join(p);
+                if is_executable_file(&full) {
+                    return Some(full);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Resolve an absolute executable path inside `%SystemRoot%\System32` (prevents PATH hijacking).
@@ -267,6 +385,63 @@ impl ConfigStager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_windows_arg_escapes_trailing_backslashes_and_quotes() {
+        assert_eq!(
+            quote_windows_arg(r"C:\Program Files\Qzyrium\"),
+            r#""C:\Program Files\Qzyrium\\""#
+        );
+        assert_eq!(quote_windows_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_windows_arg(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(
+            quote_windows_arg(r"C:\plain\path.exe"),
+            r#""C:\plain\path.exe""#
+        );
+    }
+
+    #[test]
+    fn classify_kernel_failure_maps_common_errors() {
+        assert_eq!(
+            classify_kernel_failure("Access is denied").kind,
+            KernelFailureKind::TunElevationRequired
+        );
+        assert_eq!(
+            classify_kernel_failure("wintun create adapter failed").kind,
+            KernelFailureKind::TunDriverError
+        );
+        assert_eq!(
+            classify_kernel_failure("bind: address already in use").kind,
+            KernelFailureKind::PortInUse
+        );
+        assert_eq!(
+            classify_kernel_failure("unmarshal errors: invalid yaml").kind,
+            KernelFailureKind::InvalidConfig
+        );
+        assert_eq!(
+            classify_kernel_failure("").kind,
+            KernelFailureKind::ProcessExited
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_unix_bin_checks_executable_bit_and_absolute_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let non_exec = dir.path().join("plain");
+        let exec = dir.path().join("tool");
+        std::fs::write(&non_exec, b"x").unwrap();
+        std::fs::write(&exec, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(!is_executable_file(&non_exec));
+        assert!(is_executable_file(&exec));
+        assert_eq!(
+            find_unix_bin(&[non_exec.to_str().unwrap(), exec.to_str().unwrap()]),
+            Some(exec)
+        );
+    }
 
     #[test]
     fn core_binary_and_sidecar_constants_match_platform() {

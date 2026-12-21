@@ -7,15 +7,21 @@ pub use sources::{
     resolve_core_source, resolve_core_source_from_settings,
 };
 
-use super::http::{apply_mirror, github_json, lookup_sha256_in_sums_bytes};
+use super::http::{apply_mirror, github_json};
+#[cfg(feature = "backup-zip")]
+use super::http::lookup_sha256_in_sums_bytes;
+#[cfg(feature = "backup-zip")]
 use super::types::extract_github_asset_sha256;
+#[cfg(feature = "backup-zip")]
 use crate::atomic::verify_sha256;
 use crate::models::CoreVersionInfo;
 use crate::net::{
     build_client, fetch_external_safe, is_security_policy_error, read_response_capped,
     shared_client, validate_external_url, with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
 };
-use anyhow::{bail, Context, Result};
+#[cfg(feature = "backup-zip")]
+use anyhow::bail;
+use anyhow::{Context, Result};
 #[cfg(feature = "backup-zip")]
 use archive::unpack_core_archive;
 use reqwest::header::HeaderMap;
@@ -25,13 +31,16 @@ use sources::{
     extract_installed_version_token, is_official_repo_download_url, pick_core_asset,
     release_api_endpoint,
 };
+#[cfg(feature = "backup-zip")]
 use std::path::Path;
 use std::time::Duration;
 
 pub const DEFAULT_MIHOMO_REPO: &str = "MetaCubeX/mihomo";
 pub const PRIZRAK_CORE_REPO: &str = "legiz-ru/Prizrak-Core";
+#[cfg(feature = "backup-zip")]
 const MAX_CORE_ARCHIVE_BYTES: usize = 100 * 1024 * 1024;
 const MAX_VERSION_TXT_BYTES: usize = 4 * 1024;
+#[cfg(feature = "backup-zip")]
 const MAX_CHECKSUMS_TXT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Decoupled descriptor for a Mihomo-compatible core release source on GitHub.
@@ -241,6 +250,7 @@ pub async fn check_core_release_for_source_with_proxy(
     })
 }
 
+#[cfg(feature = "backup-zip")]
 async fn fetch_official_core_sha256(
     source: &CoreSourceSpec,
     asset_name: &str,

@@ -2,6 +2,7 @@
 mod imp {
     use super::super::is_elevated;
     use anyhow::{bail, Result};
+    use qzyrium_core::process::quote_windows_arg;
     use qzyrium_service::security::spawn_elevated_process;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::Mutex;
@@ -30,34 +31,6 @@ mod imp {
         qzyrium_service::installer::cleanup_legacy_elevation_tasks();
     }
 
-    fn quote_win_arg(arg: &str) -> String {
-        let mut out = String::with_capacity(arg.len() + 2);
-        out.push('"');
-        let mut backslashes = 0usize;
-        for ch in arg.chars() {
-            if ch == '\\' {
-                backslashes += 1;
-            } else if ch == '"' {
-                for _ in 0..(backslashes * 2 + 1) {
-                    out.push('\\');
-                }
-                out.push('"');
-                backslashes = 0;
-            } else {
-                for _ in 0..backslashes {
-                    out.push('\\');
-                }
-                out.push(ch);
-                backslashes = 0;
-            }
-        }
-        for _ in 0..(backslashes * 2) {
-            out.push('\\');
-        }
-        out.push('"');
-        out
-    }
-
     pub fn launch() -> Result<()> {
         let exe = std::env::current_exe()?;
         let pid = std::process::id();
@@ -71,7 +44,7 @@ mod imp {
             if let Some(path_arg) = raw_args.get(pos + 1) {
                 let p = path_arg.to_string_lossy();
                 if !p.is_empty() {
-                    param_parts.push(format!("--portable-exe {}", quote_win_arg(&p)));
+                    param_parts.push(format!("--portable-exe {}", quote_windows_arg(&p)));
                 }
             }
         }
@@ -249,38 +222,12 @@ pub fn output_has_tun_caps(getcap_stdout: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn is_executable_file(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-}
-
-#[cfg(target_os = "linux")]
-fn find_linux_tool(candidates: &[&str]) -> Option<std::path::PathBuf> {
-    for candidate in candidates {
-        let p = std::path::Path::new(candidate);
-        if p.is_absolute() {
-            if is_executable_file(p) {
-                return Some(p.to_path_buf());
-            }
-        } else if let Some(path_var) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let full = dir.join(p);
-                if is_executable_file(&full) {
-                    return Some(full);
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
 pub fn has_linux_cap_tools() -> bool {
+    use qzyrium_core::process::find_unix_bin;
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        find_linux_tool(&["/usr/bin/pkexec", "pkexec"]).is_some()
-            && find_linux_tool(&[
+        find_unix_bin(&["/usr/bin/pkexec", "pkexec"]).is_some()
+            && find_unix_bin(&[
                 "/usr/sbin/setcap",
                 "/sbin/setcap",
                 "/usr/bin/setcap",
@@ -295,7 +242,7 @@ pub fn binary_has_tun_caps(binary: &std::path::Path) -> bool {
     if !binary.is_file() {
         return false;
     }
-    let Some(getcap) = find_linux_tool(&[
+    let Some(getcap) = qzyrium_core::process::find_unix_bin(&[
         "/usr/sbin/getcap",
         "/sbin/getcap",
         "/usr/bin/getcap",
@@ -316,6 +263,7 @@ pub fn binary_has_tun_caps(binary: &std::path::Path) -> bool {
 #[cfg(target_os = "linux")]
 pub fn grant_linux_tun_caps(binary: &std::path::Path) -> anyhow::Result<()> {
     use anyhow::{bail, Context};
+    use qzyrium_core::process::find_unix_bin;
 
     if !binary.is_file() {
         bail!("Core binary not found at {}", binary.display());
@@ -323,9 +271,9 @@ pub fn grant_linux_tun_caps(binary: &std::path::Path) -> anyhow::Result<()> {
     if binary_has_tun_caps(binary) {
         return Ok(());
     }
-    let pkexec = find_linux_tool(&["/usr/bin/pkexec", "pkexec"])
+    let pkexec = find_unix_bin(&["/usr/bin/pkexec", "pkexec"])
         .ok_or_else(|| anyhow::anyhow!("pkexec is required to grant TUN capabilities on Linux"))?;
-    let setcap = find_linux_tool(&[
+    let setcap = find_unix_bin(&[
         "/usr/sbin/setcap",
         "/sbin/setcap",
         "/usr/bin/setcap",

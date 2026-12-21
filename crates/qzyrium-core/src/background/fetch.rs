@@ -1,24 +1,27 @@
 #[cfg(feature = "image-sanitize")]
+use super::background_url_cache_path;
+#[cfg(feature = "image-sanitize")]
 use super::sanitize::sanitize_background_image_bytes;
 #[cfg(feature = "image-sanitize")]
-use super::background_url_cache_path;
 use super::MAX_BACKGROUND_BYTES;
 #[cfg(feature = "image-sanitize")]
 use crate::atomic::write_atomic;
 #[cfg(feature = "image-sanitize")]
-use crate::net::with_proxy_fallback;
 use crate::net::{
-    fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts,
-    SecurityPolicyError, APP_USER_AGENT,
+    fetch_external_safe, read_response_capped, with_proxy_fallback, SafeFetchOpts, APP_USER_AGENT,
 };
+use crate::net::{validate_external_url, SecurityPolicyError};
 use anyhow::{bail, Context, Result};
+#[cfg(feature = "image-sanitize")]
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use reqwest::Url;
 #[cfg(feature = "image-sanitize")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "image-sanitize")]
 use std::time::Duration;
 
 const MAX_BACKGROUND_URL_LEN: usize = 2048;
+#[cfg(feature = "image-sanitize")]
 const MAX_REDIRECT_HOPS: usize = 5;
 
 /// Strictly validate a remote background image URL (from subscription header or user input).
@@ -76,6 +79,7 @@ pub fn validate_background_url(raw: &str) -> Result<Url> {
     Ok(parsed)
 }
 
+#[cfg(feature = "image-sanitize")]
 fn is_allowed_content_type(ct: &str) -> bool {
     let mime = ct
         .split(';')
@@ -126,6 +130,7 @@ pub async fn download_and_sanitize_background(
     .context("Background image sanitization task panicked")?
 }
 
+#[cfg(feature = "image-sanitize")]
 async fn fetch_background_bytes(initial_url: &Url, proxy_url: Option<&str>) -> Result<Vec<u8>> {
     let resp = fetch_external_safe(
         initial_url,
@@ -159,6 +164,7 @@ async fn fetch_background_bytes(initial_url: &Url, proxy_url: Option<&str>) -> R
     read_response_capped(resp, MAX_BACKGROUND_BYTES).await
 }
 
+#[cfg(feature = "image-sanitize")]
 fn validate_background_content_type(ct: &str) -> Result<()> {
     if !is_allowed_content_type(ct) {
         return Err(
@@ -225,14 +231,17 @@ mod tests {
             );
         }
 
-        for ct in ["image/svg+xml", "text/html; charset=utf-8", "application/javascript"] {
-            let err = validate_background_content_type(ct).unwrap_err();
-            assert!(
-                is_security_policy_error(&err),
-                "expected SecurityPolicyError for Content-Type {ct}, got {err:#}"
-            );
+        #[cfg(feature = "image-sanitize")]
+        {
+            for ct in ["image/svg+xml", "text/html; charset=utf-8", "application/javascript"] {
+                let err = validate_background_content_type(ct).unwrap_err();
+                assert!(
+                    is_security_policy_error(&err),
+                    "expected SecurityPolicyError for Content-Type {ct}, got {err:#}"
+                );
+            }
+            assert!(validate_background_content_type("image/png").is_ok());
+            assert!(validate_background_content_type("image/webp; charset=binary").is_ok());
         }
-        assert!(validate_background_content_type("image/png").is_ok());
-        assert!(validate_background_content_type("image/webp; charset=binary").is_ok());
     }
 }

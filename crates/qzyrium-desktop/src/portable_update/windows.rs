@@ -26,42 +26,11 @@ pub fn parse_apply_portable_update_args<I>(args: I) -> Option<PortableUpdateArgs
 where
     I: IntoIterator<Item = OsString>,
 {
-    let list: Vec<OsString> = args.into_iter().collect();
-    let mut target_exe: Option<PathBuf> = None;
-    let mut parent_pid: Option<u32> = None;
-    let mut portable_exe: Option<PathBuf> = None;
-    let mut relaunch_silent = false;
-
-    let mut i = 0;
-    while i < list.len() {
-        let arg = list[i].to_string_lossy();
-        match arg.as_ref() {
-            "--apply-portable-update" => {
-                if let (Some(t), Some(p)) = (list.get(i + 1), list.get(i + 2)) {
-                    target_exe = Some(PathBuf::from(t));
-                    parent_pid = p.to_string_lossy().parse::<u32>().ok().filter(|&id| id > 0);
-                    i += 3;
-                    continue;
-                }
-            }
-            "--portable-exe" => {
-                if let Some(src) = list.get(i + 1) {
-                    portable_exe = Some(PathBuf::from(src));
-                    i += 2;
-                    continue;
-                }
-            }
-            "--silent" | "-s" => {
-                relaunch_silent = true;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
+    let (target_exe, parent_pid, portable_exe, relaunch_silent) =
+        super::parse_update_cli_args(args, "--apply-portable-update", true)?;
     Some(PortableUpdateArgs {
-        target_exe: target_exe?,
-        parent_pid: parent_pid?,
+        target_exe,
+        parent_pid,
         portable_exe,
         relaunch_silent,
     })

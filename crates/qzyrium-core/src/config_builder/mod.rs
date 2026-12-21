@@ -58,35 +58,6 @@ pub(crate) fn strip_untrusted_profile_keys(doc_map: &mut serde_json::Map<String,
     }
 }
 
-fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or(segment);
-    matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
 fn is_safe_relative_provider_path(raw: &str) -> bool {
     if raw.is_empty() || raw.len() > 256 || raw != raw.trim() {
         return false;
@@ -108,7 +79,7 @@ fn is_safe_relative_provider_path(raw: &str) -> bool {
         return false;
     }
     for seg in rest.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || is_windows_reserved_name(seg) {
+        if seg.is_empty() || seg == "." || seg == ".." || crate::atomic::is_windows_reserved_name(seg) {
             return false;
         }
     }

@@ -6,7 +6,8 @@ use qzyrium_core::process::{
     build_mihomo_command, format_mihomo_test_error, hidden_tokio_command, run_mihomo_config_test,
     SIDECAR_REL_PATH,
 };
-use qzyrium_core::{KernelFailure, KernelFailureKind, LogMessage, MihomoApiClient};
+pub use qzyrium_core::process::classify_kernel_failure;
+use qzyrium_core::{LogMessage, MihomoApiClient};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -66,60 +67,6 @@ pub fn install_geo_resources(run_dir: &Path) {
                 Err(e) => warn!("Failed to install {:?} -> {:?}: {}", src, dst, e),
             }
         }
-    }
-}
-
-pub fn classify_kernel_failure(stderr_text: &str) -> KernelFailure {
-    let lower = stderr_text.to_ascii_lowercase();
-    if lower.contains("access is denied")
-        || lower.contains("отказано в доступе")
-        || lower.contains("operation not permitted")
-        || lower.contains("eacces")
-        || lower.contains("eperm")
-        || lower.contains("requires elevation")
-        || (lower.contains("tun") && (lower.contains("privilege") || lower.contains("permission")))
-    {
-        return KernelFailure {
-            kind: KernelFailureKind::TunElevationRequired,
-            message: "TUN mode requires Administrator privileges".into(),
-            details: Some(stderr_text.trim().to_string()),
-        };
-    }
-    if lower.contains("wintun") || (lower.contains("tun") && lower.contains("error")) {
-        return KernelFailure {
-            kind: KernelFailureKind::TunDriverError,
-            message: "Failed to initialize TUN network interface".into(),
-            details: Some(stderr_text.trim().to_string()),
-        };
-    }
-    if lower.contains("bind:")
-        || lower.contains("address already in use")
-        || lower.contains("eaddrinuse")
-        || lower.contains("10048")
-        || lower.contains("only one usage of each socket")
-        || lower.contains("разрешается только одно использование")
-    {
-        return KernelFailure {
-            kind: KernelFailureKind::PortInUse,
-            message: "Configured port is already in use by another application".into(),
-            details: Some(stderr_text.trim().to_string()),
-        };
-    }
-    if lower.contains("unmarshal") || lower.contains("configuration") || lower.contains("invalid") {
-        return KernelFailure {
-            kind: KernelFailureKind::InvalidConfig,
-            message: "Mihomo configuration validation failed".into(),
-            details: Some(stderr_text.trim().to_string()),
-        };
-    }
-    KernelFailure {
-        kind: KernelFailureKind::ProcessExited,
-        message: "Mihomo core failed to start".into(),
-        details: if stderr_text.trim().is_empty() {
-            None
-        } else {
-            Some(stderr_text.trim().to_string())
-        },
     }
 }
 

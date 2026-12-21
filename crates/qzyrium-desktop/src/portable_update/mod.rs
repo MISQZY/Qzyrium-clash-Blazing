@@ -10,8 +10,50 @@ pub use windows::{parse_apply_portable_update_args, PortableUpdateArgs};
 
 use anyhow::{bail, Context, Result};
 use qzyrium_core::atomic::{is_transient_windows_lock, rename_with_retry};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+/// Parse `<flag> <target_path> <parent_pid>` anywhere in `args`, optionally capturing
+/// `--portable-exe <src>` and `--silent` / `-s`. Rejects `parent_pid == 0`.
+pub(super) fn parse_update_cli_args<I>(
+    args: I,
+    flag: &str,
+    allow_portable_exe: bool,
+) -> Option<(PathBuf, u32, Option<PathBuf>, bool)>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let list: Vec<OsString> = args.into_iter().collect();
+    let mut target: Option<PathBuf> = None;
+    let mut parent_pid: Option<u32> = None;
+    let mut portable_exe: Option<PathBuf> = None;
+    let mut relaunch_silent = false;
+
+    let mut i = 0;
+    while i < list.len() {
+        let arg = list[i].to_string_lossy();
+        if arg.as_ref() == flag {
+            if let (Some(t), Some(p)) = (list.get(i + 1), list.get(i + 2)) {
+                target = Some(PathBuf::from(t));
+                parent_pid = p.to_string_lossy().parse::<u32>().ok().filter(|&id| id > 0);
+                i += 3;
+                continue;
+            }
+        } else if allow_portable_exe && arg.as_ref() == "--portable-exe" {
+            if let Some(src) = list.get(i + 1) {
+                portable_exe = Some(PathBuf::from(src));
+                i += 2;
+                continue;
+            }
+        } else if matches!(arg.as_ref(), "--silent" | "-s") {
+            relaunch_silent = true;
+        }
+        i += 1;
+    }
+
+    Some((target?, parent_pid?, portable_exe, relaunch_silent))
+}
 
 fn remove_file_with_retry(path: &Path) {
     for attempt in 0..10 {

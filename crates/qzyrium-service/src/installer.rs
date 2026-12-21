@@ -13,7 +13,7 @@ mod imp {
         is_transient_windows_lock, is_valid_sha256_hex, sha256_file, write_atomic,
     };
     use qzyrium_core::geo::{sync_geo_file, GEO_FILES};
-    use qzyrium_core::process::{hidden_std_command, system32_binary};
+    use qzyrium_core::process::{hidden_std_command, quote_windows_arg, system32_binary};
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -416,36 +416,6 @@ mod imp {
         Ok(())
     }
 
-    pub(crate) fn quote_arg(arg: &str) -> String {
-        let mut out = String::with_capacity(arg.len() + 2);
-        out.push('"');
-        let mut backslashes = 0usize;
-        for ch in arg.chars() {
-            match ch {
-                '\\' => backslashes += 1,
-                '"' => {
-                    for _ in 0..(backslashes * 2 + 1) {
-                        out.push('\\');
-                    }
-                    out.push('"');
-                    backslashes = 0;
-                }
-                _ => {
-                    for _ in 0..backslashes {
-                        out.push('\\');
-                    }
-                    backslashes = 0;
-                    out.push(ch);
-                }
-            }
-        }
-        for _ in 0..(backslashes * 2) {
-            out.push('\\');
-        }
-        out.push('"');
-        out
-    }
-
     fn run_elevated_helper(service_exe: &Path, args: &str) -> Result<()> {
         if !service_exe.is_file() {
             bail!("qzyrium-service.exe not found at {}", service_exe.display());
@@ -476,12 +446,15 @@ mod imp {
         let expected_sha256 = sha256_file(mihomo_exe)?;
         let mut args = format!(
             "--install --source-mihomo {} --owner-sid {} --expected-sha256 {}",
-            quote_arg(&mihomo_exe.to_string_lossy()),
-            quote_arg(&sid),
-            quote_arg(&expected_sha256)
+            quote_windows_arg(&mihomo_exe.to_string_lossy()),
+            quote_windows_arg(&sid),
+            quote_windows_arg(&expected_sha256)
         );
         if let Some(gdir) = geo_dir {
-            args.push_str(&format!(" --geo-dir {}", quote_arg(&gdir.to_string_lossy())));
+            args.push_str(&format!(
+                " --geo-dir {}",
+                quote_windows_arg(&gdir.to_string_lossy())
+            ));
         }
         run_elevated_helper(service_exe, &args)
     }
@@ -490,8 +463,8 @@ mod imp {
         let expected_sha256 = sha256_file(mihomo_exe)?;
         let args = format!(
             "--update-mihomo {} --expected-sha256 {}",
-            quote_arg(&mihomo_exe.to_string_lossy()),
-            quote_arg(&expected_sha256)
+            quote_windows_arg(&mihomo_exe.to_string_lossy()),
+            quote_windows_arg(&expected_sha256)
         );
         run_elevated_helper(service_exe, &args)
     }
@@ -549,19 +522,8 @@ pub use stub::*;
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{install_binary_with_limit, quote_arg, resolve_owner_sid_for_update};
+    use super::{install_binary_with_limit, resolve_owner_sid_for_update};
     use crate::protocol::{ServiceManifest, PROTOCOL_VERSION};
-
-    #[test]
-    fn quote_arg_escapes_trailing_backslashes_and_quotes() {
-        assert_eq!(
-            quote_arg(r"C:\Program Files\Qzyrium\"),
-            r#""C:\Program Files\Qzyrium\\""#
-        );
-        assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
-        assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
-        assert_eq!(quote_arg(r"C:\plain\path.exe"), r#""C:\plain\path.exe""#);
-    }
 
     #[test]
     fn resolve_owner_sid_for_update_fails_closed_on_corrupt_manifest_and_preserves_valid_sid() {

@@ -240,7 +240,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn linux_tooltip_throttles_speed_only_updates_for_six_seconds() {
+    fn linux_tooltip_throttles_speed_only_updates_for_five_seconds() {
         let t0 = Instant::now();
         let prev = "Qzyrium - Clash (Blaze) — Main\n↓ 10 KB/s  ↑ 1 KB/s";
         let next = "Qzyrium - Clash (Blaze) — Main\n↓ 25 KB/s  ↑ 2 KB/s";
@@ -259,7 +259,7 @@ mod tests {
             next,
             false,
             Some(t0),
-            t0 + Duration::from_secs(5)
+            t0 + Duration::from_secs(4)
         ));
         assert!(should_push_linux_tooltip(
             prev,

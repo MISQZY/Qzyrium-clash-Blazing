@@ -22,34 +22,11 @@ pub fn parse_apply_appimage_update_args<I>(args: I) -> Option<AppImageUpdateArgs
 where
     I: IntoIterator<Item = OsString>,
 {
-    let list: Vec<OsString> = args.into_iter().collect();
-    let mut target_appimage: Option<PathBuf> = None;
-    let mut parent_pid: Option<u32> = None;
-    let mut relaunch_silent = false;
-
-    let mut i = 0;
-    while i < list.len() {
-        let arg = list[i].to_string_lossy();
-        match arg.as_ref() {
-            "--apply-appimage-update" => {
-                if let (Some(t), Some(p)) = (list.get(i + 1), list.get(i + 2)) {
-                    target_appimage = Some(PathBuf::from(t));
-                    parent_pid = p.to_string_lossy().parse::<u32>().ok().filter(|&id| id > 0);
-                    i += 3;
-                    continue;
-                }
-            }
-            "--silent" | "-s" => {
-                relaunch_silent = true;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
+    let (target_appimage, parent_pid, _, relaunch_silent) =
+        super::parse_update_cli_args(args, "--apply-appimage-update", false)?;
     Some(AppImageUpdateArgs {
-        target_appimage: target_appimage?,
-        parent_pid: parent_pid?,
+        target_appimage,
+        parent_pid,
         relaunch_silent,
     })
 }

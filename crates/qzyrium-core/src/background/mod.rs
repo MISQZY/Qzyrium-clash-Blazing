@@ -73,6 +73,7 @@ pub fn custom_background_cache_path(sanitized_png: &[u8], backgrounds_dir: &Path
     backgrounds_dir.join(format!("custom-{}.png", sha256_short_16(sanitized_png)))
 }
 
+#[cfg(feature = "image-sanitize")]
 pub(super) fn purge_prefixed_pngs(dir: &Path, prefix: &str, keep: Option<&Path>) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {

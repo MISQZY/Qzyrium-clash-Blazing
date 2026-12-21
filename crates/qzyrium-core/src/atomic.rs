@@ -56,20 +56,13 @@ pub fn verify_sha256(bytes: &[u8], expected: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate that an ID (profile ID, theme ID, localization ID) is safe for filesystem filenames.
-pub fn is_safe_identifier(id: &str) -> bool {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        || id.contains("..")
-    {
-        return false;
-    }
-    let upper = id.to_ascii_uppercase();
-    !matches!(
-        upper.as_str(),
+/// Return true if `segment`'s filename stem (before the first `.`) is a reserved
+/// Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`),
+/// matched case-insensitively.
+pub fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
         "CON"
             | "PRN"
             | "AUX"
@@ -93,6 +86,20 @@ pub fn is_safe_identifier(id: &str) -> bool {
             | "LPT8"
             | "LPT9"
     )
+}
+
+/// Validate that an ID (profile ID, theme ID, localization ID) is safe for filesystem filenames.
+pub fn is_safe_identifier(id: &str) -> bool {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || id.contains("..")
+    {
+        return false;
+    }
+    !is_windows_reserved_name(id)
 }
 
 /// Ensure identifier is safe or return error.
@@ -413,5 +420,18 @@ mod tests {
             let mode = fs::metadata(&bin).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o755);
         }
+    }
+
+    #[test]
+    fn windows_reserved_names_and_safe_identifiers() {
+        for name in ["CON", "con", "nul.txt", "COM1.yaml", "lpt9.json", "AUX"] {
+            assert!(is_windows_reserved_name(name), "expected reserved: {name}");
+        }
+        for name in ["config", "com10", "lpt0", "my-profile", ""] {
+            assert!(!is_windows_reserved_name(name), "expected allowed: {name}");
+        }
+        assert!(!is_safe_identifier("con"));
+        assert!(!is_safe_identifier("LPT1"));
+        assert!(is_safe_identifier("profile_1-ok"));
     }
 }

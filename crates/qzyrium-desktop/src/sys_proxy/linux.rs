@@ -62,26 +62,7 @@ fn is_kde_desktop() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-}
-
-#[cfg(target_os = "linux")]
-fn find_linux_bin(candidates: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for candidate in candidates {
-        for dir in std::env::split_paths(&path_var) {
-            let full = dir.join(candidate);
-            if is_executable_file(&full) {
-                return Some(full);
-            }
-        }
-    }
-    None
-}
-
+use qzyrium_core::process::find_unix_bin;
 #[cfg(target_os = "linux")]
 enum LinuxProxyBackend {
     Gnome(PathBuf),
@@ -91,12 +72,12 @@ enum LinuxProxyBackend {
 #[cfg(target_os = "linux")]
 fn detect_linux_proxy_backend() -> Result<LinuxProxyBackend> {
     let kde = || {
-        find_linux_bin(&["kwriteconfig6", "kwriteconfig5"]).map(|write| LinuxProxyBackend::Kde {
-            read: find_linux_bin(&["kreadconfig6", "kreadconfig5"]),
+        find_unix_bin(&["kwriteconfig6", "kwriteconfig5"]).map(|write| LinuxProxyBackend::Kde {
+            read: find_unix_bin(&["kreadconfig6", "kreadconfig5"]),
             write,
         })
     };
-    let gnome = || find_linux_bin(&["gsettings"]).map(LinuxProxyBackend::Gnome);
+    let gnome = || find_unix_bin(&["gsettings"]).map(LinuxProxyBackend::Gnome);
 
     if is_kde_desktop() {
         kde().or_else(gnome).ok_or_else(|| {
