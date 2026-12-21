@@ -91,6 +91,23 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn is_copied(&self, key: &str) -> bool {
+        self.copied_feedback_key.as_deref() == Some(key)
+    }
+
+    pub fn mark_copied(&mut self, key: impl Into<String>, cx: &mut Context<Self>) {
+        self.copied_feedback_gen = self.copied_feedback_gen.wrapping_add(1);
+        let gen = self.copied_feedback_gen;
+        self.copied_feedback_key = Some(key.into());
+        cx.notify();
+        self.spawn_after(cx, std::time::Duration::from_millis(1500), move |s, cx| {
+            if s.copied_feedback_gen == gen {
+                s.copied_feedback_key = None;
+                cx.notify();
+            }
+        });
+    }
+
     pub fn push_toast(&mut self, message: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
         self.push_rich_toast(None, message.into(), None, false, kind, cx);
     }
@@ -107,6 +124,11 @@ impl AppState {
         let message = crate::error_i18n::localize_error_message(&message, cx.i18n());
         let id = self.next_toast_id;
         self.next_toast_id += 1;
+        let duration_ms = if kind == ToastKind::Error || show_admin_restart {
+            10_000
+        } else {
+            4_000
+        };
         self.toasts.push(ToastMessage {
             id,
             title,
@@ -115,30 +137,108 @@ impl AppState {
             details_expanded: false,
             show_admin_restart,
             kind,
+            duration_ms,
+            remaining_ms: duration_ms,
+            started_at: std::time::Instant::now(),
+            anim_epoch: 0,
+            hovered: false,
         });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
+        self.schedule_toast_dismiss(id, 0, duration_ms, cx);
         cx.notify();
+    }
 
-        let duration_secs = if kind == ToastKind::Error || show_admin_restart {
-            10
-        } else {
-            4
-        };
-        self.spawn_after(cx, std::time::Duration::from_secs(duration_secs), move |s, cx| {
-            // Keep toast alive if user expanded details
-            if s.toasts.iter().any(|t| t.id == id && t.details_expanded) {
-                return;
+    fn schedule_toast_dismiss(
+        &self,
+        id: u64,
+        epoch: u64,
+        delay_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.spawn_after(cx, std::time::Duration::from_millis(delay_ms), move |s, cx| {
+            if s.toasts
+                .iter()
+                .any(|t| t.id == id && t.anim_epoch == epoch && !t.hovered && !t.details_expanded)
+            {
+                s.toasts.retain(|t| t.id != id);
+                cx.notify();
             }
-            s.toasts.retain(|t| t.id != id);
-            cx.notify();
         });
     }
 
-    pub fn toggle_toast_details(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub fn set_toast_hovered(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let mut reschedule: Option<(u64, u64)> = None;
+        let mut remove = false;
+        let mut changed = false;
         if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+            if t.hovered != hovered {
+                changed = true;
+                if hovered {
+                    if !t.details_expanded {
+                        let elapsed = now.duration_since(t.started_at).as_millis() as u64;
+                        t.remaining_ms = t.remaining_ms.saturating_sub(elapsed);
+                    }
+                    t.hovered = true;
+                    t.anim_epoch = t.anim_epoch.wrapping_add(1);
+                } else {
+                    t.hovered = false;
+                    if !t.details_expanded {
+                        if t.remaining_ms == 0 {
+                            remove = true;
+                        } else {
+                            t.started_at = now;
+                            t.anim_epoch = t.anim_epoch.wrapping_add(1);
+                            reschedule = Some((t.anim_epoch, t.remaining_ms));
+                        }
+                    }
+                }
+            }
+        }
+        if remove {
+            self.toasts.retain(|t| t.id != id);
+            cx.notify();
+        } else if changed {
+            if let Some((epoch, rem)) = reschedule {
+                self.schedule_toast_dismiss(id, epoch, rem, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_toast_details(&mut self, id: u64, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let mut reschedule: Option<(u64, u64)> = None;
+        let mut remove = false;
+        let mut changed = false;
+        if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+            changed = true;
             t.details_expanded = !t.details_expanded;
+            if t.details_expanded {
+                if !t.hovered {
+                    let elapsed = now.duration_since(t.started_at).as_millis() as u64;
+                    t.remaining_ms = t.remaining_ms.saturating_sub(elapsed);
+                }
+                t.anim_epoch = t.anim_epoch.wrapping_add(1);
+            } else if !t.hovered {
+                if t.remaining_ms == 0 {
+                    remove = true;
+                } else {
+                    t.started_at = now;
+                    t.anim_epoch = t.anim_epoch.wrapping_add(1);
+                    reschedule = Some((t.anim_epoch, t.remaining_ms));
+                }
+            }
+        }
+        if remove {
+            self.toasts.retain(|t| t.id != id);
+            cx.notify();
+        } else if changed {
+            if let Some((epoch, rem)) = reschedule {
+                self.schedule_toast_dismiss(id, epoch, rem, cx);
+            }
             cx.notify();
         }
     }

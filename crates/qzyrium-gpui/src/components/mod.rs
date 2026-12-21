@@ -653,6 +653,24 @@ pub fn copy_with_toast(
     });
 }
 
+/// Copy `text` to the system clipboard, mark `feedback_key` as freshly copied for 1.5s,
+/// and push an informational toast notification.
+pub fn copy_with_feedback(
+    state: &Entity<crate::state::AppState>,
+    feedback_key: impl Into<String>,
+    text: impl Into<String>,
+    toast_msg: impl Into<String>,
+    cx: &mut App,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    let key = feedback_key.into();
+    let msg = toast_msg.into();
+    state.update(cx, |s, cx| {
+        s.mark_copied(key, cx);
+        s.push_toast(msg, crate::state::ToastKind::Info, cx);
+    });
+}
+
 /// Centered empty-state placeholder with optional circular icon badge, subtitle, and action CTA.
 pub fn empty_state(
     p: &QzyriumPalette,

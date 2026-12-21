@@ -163,6 +163,11 @@ pub struct ToastMessage {
     pub details_expanded: bool,
     pub show_admin_restart: bool,
     pub kind: ToastKind,
+    pub duration_ms: u64,
+    pub remaining_ms: u64,
+    pub started_at: std::time::Instant,
+    pub anim_epoch: u64,
+    pub hovered: bool,
 }
 
 /// Platform hooks implemented by `qzyrium-desktop`.
@@ -346,6 +351,8 @@ pub struct ProxiesUiState {
     pub testing_groups: HashSet<String>,
     pub testing_nodes: HashSet<String>,
     pub testing_all: bool,
+    pub testing_all_progress: Option<(usize, usize)>,
+    pub testing_group_progress: HashMap<String, (usize, usize)>,
     pub search_query: String,
     pub sort_mode: ProxySortMode,
     pub only_available: bool,
@@ -373,6 +380,8 @@ impl Default for ProxiesUiState {
             testing_groups: HashSet::new(),
             testing_nodes: HashSet::new(),
             testing_all: false,
+            testing_all_progress: None,
+            testing_group_progress: HashMap::new(),
             search_query: String::new(),
             sort_mode: ProxySortMode::Default,
             only_available: false,
@@ -399,6 +408,7 @@ pub struct ProfilesUiState {
     pub activating_id: Option<String>,
     pub view_mode: String, // "list" | "cards"
     pub updating_ids: HashSet<String>,
+    pub recently_updated_ids: HashMap<String, u64>,
     pub updating_all: bool,
     pub add_dialog_open: bool,
     pub add_submitting: bool,

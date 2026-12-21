@@ -1,12 +1,81 @@
-use super::{copy_with_toast, lucide_icon, maybe_scroll_box};
+use super::{copy_with_feedback, lucide_icon, maybe_scroll_box};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnimationExt as _, App, BorderStyle, Bounds, ContentMask, Corners, Edges, Entity, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::FluentBuilder as _,
+    px, quad, size,
 };
 use gpui_component::StyledExt;
+
+fn render_toast_countdown_canvas(
+    frac: f32,
+    track_color: Hsla,
+    fill_color: Hsla,
+    card_bg: Hsla,
+) -> gpui::AnyElement {
+    let frac = frac.clamp(0.0, 1.0);
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            let radii = Corners {
+                top_left: px(7.0),
+                top_right: px(7.0),
+                bottom_left: px(0.0),
+                bottom_right: px(0.0),
+            };
+            // 1. Track hugging full width and rounded top corners
+            window.paint_quad(quad(
+                bounds,
+                radii,
+                track_color,
+                Edges::default(),
+                Hsla::transparent_black(),
+                BorderStyle::default(),
+            ));
+            // 2. Clipped progress fill following the exact same rounded top corners
+            if frac > 0.001 {
+                window.with_content_mask(
+                    Some(ContentMask {
+                        bounds: Bounds::new(
+                            bounds.origin,
+                            size(bounds.size.width * frac, bounds.size.height),
+                        ),
+                    }),
+                    |window| {
+                        window.paint_quad(quad(
+                            bounds,
+                            radii,
+                            fill_color,
+                            Edges::default(),
+                            Hsla::transparent_black(),
+                            BorderStyle::default(),
+                        ));
+                    },
+                );
+            }
+            // 3. Inner card mask carving out a crisp 2px rounded strip flush to both borders
+            window.paint_quad(quad(
+                Bounds::new(
+                    point(bounds.origin.x, bounds.origin.y + px(2.0)),
+                    size(
+                        bounds.size.width,
+                        (bounds.size.height - px(2.0)).max(px(0.0)),
+                    ),
+                ),
+                radii,
+                card_bg,
+                Edges::default(),
+                Hsla::transparent_black(),
+                BorderStyle::default(),
+            ));
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
 
 /// Rich bottom-right notification stack matching `ToastNotification.tsx`
 /// (supports title, expandable technical details box, and inline Restart as Administrator button).
@@ -40,7 +109,25 @@ pub fn render_toasts(
             let entity_close = state_entity.clone();
             let entity_details = state_entity.clone();
             let entity_copy = state_entity.clone();
+            let entity_hover = state_entity.clone();
             let tid = toast.id;
+            let toast_copy_key = format!("toast-copy:{tid}");
+            let is_toast_copied = state_entity.read(cx).is_copied(&toast_copy_key);
+            let start_frac = if toast.duration_ms > 0 {
+                (toast.remaining_ms as f32 / toast.duration_ms as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let show_countdown = !toast.details_expanded && toast.duration_ms > 0;
+            let toast_hovered = toast.hovered;
+            let track_color = p.background.opacity(0.45);
+            let fill_color = if toast_hovered {
+                crate::theme::mix_hsla(accent, 0.16, p.muted)
+            } else {
+                crate::theme::mix_hsla(accent, 0.28, p.muted)
+            };
+            let bar_epoch = toast.anim_epoch;
+            let bar_remaining_ms = toast.remaining_ms;
             let details_label = if toast.details_expanded {
                 cx.t("common", "hideDetails")
             } else {
@@ -96,6 +183,7 @@ pub fn render_toasts(
             let card = div()
                 .id(("toast", tid as usize))
                 .relative()
+                .overflow_hidden()
                 .occlude()
                 .flex()
                 .flex_col()
@@ -110,6 +198,47 @@ pub fn render_toasts(
                     accent.opacity(0.40)
                 })
                 .shadow_xl()
+                .on_hover(move |hovered, _, cx| {
+                    entity_hover.update(cx, |s, cx| s.set_toast_hovered(tid, *hovered, cx));
+                })
+                .when(show_countdown, |card| {
+                    let card_bg = p.card;
+                    let bar_wrap = div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .h(px(12.0));
+                    let bar_el = if toast_hovered || super::reduced_motion() {
+                        bar_wrap
+                            .child(render_toast_countdown_canvas(
+                                start_frac,
+                                track_color,
+                                fill_color,
+                                card_bg,
+                            ))
+                            .into_any_element()
+                    } else {
+                        bar_wrap
+                            .with_animation(
+                                SharedString::from(format!("toast-bar-{tid}-{bar_epoch}")),
+                                gpui::Animation::new(std::time::Duration::from_millis(
+                                    bar_remaining_ms.max(1),
+                                )),
+                                move |el, t| {
+                                    let frac = (start_frac * (1.0 - t)).clamp(0.0, 1.0);
+                                    el.child(render_toast_countdown_canvas(
+                                        frac,
+                                        track_color,
+                                        fill_color,
+                                        card_bg,
+                                    ))
+                                },
+                            )
+                            .into_any_element()
+                    };
+                    card.child(bar_el)
+                })
                 .child(
                     div()
                         .flex()
@@ -239,6 +368,7 @@ pub fn render_toasts(
                                 )
                             })
                             .when(show_copy, |row| {
+                                let copy_key_c = toast_copy_key.clone();
                                 row.child(
                                     div()
                                         .id(("toast-copy", tid as usize))
@@ -247,19 +377,32 @@ pub fn render_toasts(
                                         .gap(px(4.0))
                                         .text_size(px(11.0))
                                         .font_medium()
-                                        .text_color(p.muted_foreground)
+                                        .text_color(if is_toast_copied {
+                                            p.success
+                                        } else {
+                                            p.muted_foreground
+                                        })
                                         .cursor_pointer()
                                         .hover(move |s| s.text_color(p.foreground))
                                         .on_click(move |_, _, cx| {
                                             let copied_msg = cx.t("logs", "copied");
-                                            copy_with_toast(
+                                            copy_with_feedback(
                                                 &entity_copy,
+                                                copy_key_c.clone(),
                                                 copy_payload.clone(),
                                                 copied_msg,
                                                 cx,
                                             );
                                         })
-                                        .child(lucide_icon("copy", px(11.0), p.muted_foreground))
+                                        .child(lucide_icon(
+                                            if is_toast_copied { "check" } else { "copy" },
+                                            px(11.0),
+                                            if is_toast_copied {
+                                                p.success
+                                            } else {
+                                                p.muted_foreground
+                                            },
+                                        ))
                                         .child(copy_label),
                                 )
                             })
@@ -269,13 +412,12 @@ pub fn render_toasts(
             if super::reduced_motion() {
                 return card.into_any_element();
             }
-            use gpui::AnimationExt;
             card.with_animation(
                 ("toast-in", tid as usize),
                 gpui::Animation::new(std::time::Duration::from_millis(280)),
                 |el, t| {
                     let t = super::cubic_bezier(t, 0.16, 1.0, 0.3, 1.0);
-                    el.opacity(t).top(px(16.0 * (1.0 - t)))
+                    el.opacity(0.88 + 0.12 * t).top(px(12.0 * (1.0 - t)))
                 },
             )
             .into_any_element()
