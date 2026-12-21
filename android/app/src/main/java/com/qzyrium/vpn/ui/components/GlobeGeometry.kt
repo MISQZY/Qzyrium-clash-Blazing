@@ -105,6 +105,29 @@ internal fun lonLatToVec(lon: Float, lat: Float): FloatArray {
     return floatArrayOf(cl * cos(lonR), sin(latR), -cl * sin(lonR))
 }
 
+internal fun snapToLandPoint(target: FloatArray, samples: FloatArray): FloatArray {
+    if (samples.size < 3) return target
+    val tx = target[0]
+    val ty = target[1]
+    val tz = target[2]
+    var best = tx * samples[0] + ty * samples[1] + tz * samples[2]
+    var bestIdx = 0
+    var idx = 3
+    val total = samples.size
+    while (idx + 2 < total) {
+        val alignment = tx * samples[idx] + ty * samples[idx + 1] + tz * samples[idx + 2]
+        if (alignment > best) {
+            best = alignment
+            bestIdx = idx
+        }
+        idx += 3
+    }
+    return floatArrayOf(samples[bestIdx], samples[bestIdx + 1], samples[bestIdx + 2])
+}
+
+internal fun surfacePoint(lon: Float, lat: Float, landSamples: FloatArray): FloatArray =
+    snapToLandPoint(lonLatToVec(lon, lat), landSamples)
+
 internal fun validLonLat(lon: Float, lat: Float): Boolean = lon.isFinite() && lat.isFinite()
 
 internal fun easeOutCubic(t: Float): Float {
@@ -137,17 +160,51 @@ internal class CachedRouteGeom(
     val hopVecs: List<FloatArray>,
     val destVec: FloatArray,
     val destinationLabel: String,
-)
+) {
+    private var cachedTextSize: Float = -1f
+    private var cachedSingleWidth: Float = -1f
+    private var cachedCount: Int = 1
+    private var cachedCountText: String = destinationLabel
+    private var cachedCountWidth: Float = -1f
+
+    fun measureLabelWidth(count: Int, labelPaint: Paint, density: Float): Float {
+        val textSize = labelPaint.textSize
+        if (cachedTextSize != textSize) {
+            cachedTextSize = textSize
+            cachedSingleWidth = -1f
+            cachedCountWidth = -1f
+        }
+        if (count <= 1) {
+            if (cachedSingleWidth < 0f) {
+                cachedSingleWidth = labelPaint.measureText(destinationLabel) + 4f * density
+            }
+            return cachedSingleWidth
+        }
+        if (cachedCount != count || cachedCountWidth < 0f) {
+            cachedCount = count
+            cachedCountText = "$destinationLabel · $count"
+            cachedCountWidth = labelPaint.measureText(cachedCountText) + 4f * density
+        }
+        return cachedCountWidth
+    }
+
+    fun formattedLabel(count: Int): String =
+        if (count <= 1) destinationLabel else cachedCountText
+}
 
 internal class CachedGlobeGeometry(
     val originVec: FloatArray?,
     val routes: List<CachedRouteGeom>,
 )
 
-internal fun buildGlobeGeometry(loc: GlobeLocations, isRu: Boolean): CachedGlobeGeometry {
+internal fun buildGlobeGeometry(
+    loc: GlobeLocations,
+    isRu: Boolean,
+    landSamples: FloatArray = GlobeLandCache.peek() ?: FloatArray(0),
+): CachedGlobeGeometry {
     val originVec = loc.origin
         ?.takeIf { validLonLat(it.lon, it.lat) }
-        ?.let { lonLatToVec(it.lon, it.lat) }
+        ?.let { surfacePoint(it.lon, it.lat, landSamples) }
 
     val routes = ArrayList<CachedRouteGeom>(loc.routes.size)
     for (route in loc.routes) {
@@ -155,15 +212,15 @@ internal fun buildGlobeGeometry(loc: GlobeLocations, isRu: Boolean): CachedGlobe
             continue
         }
         val waypoints = ArrayList<FloatArray>(2 + route.hops.size)
-        waypoints.add(lonLatToVec(route.from.lon, route.from.lat))
+        waypoints.add(surfacePoint(route.from.lon, route.from.lat, landSamples))
         val hopVecs = ArrayList<FloatArray>(route.hops.size)
         for (hop in route.hops) {
             if (!validLonLat(hop.lon, hop.lat)) continue
-            val hv = lonLatToVec(hop.lon, hop.lat)
+            val hv = surfacePoint(hop.lon, hop.lat, landSamples)
             hopVecs.add(hv)
             waypoints.add(hv)
         }
-        val destVec = lonLatToVec(route.to.lon, route.to.lat)
+        val destVec = surfacePoint(route.to.lon, route.to.lat, landSamples)
         waypoints.add(destVec)
 
         val segments = ArrayList<FloatArray>((waypoints.size - 1).coerceAtLeast(0))
@@ -358,23 +415,23 @@ internal class CachedBgBitmapHolder {
 }
 
 internal class ProjectedEndpoint(
-    var x: Float,
-    var y: Float,
-    var depth: Float,
-    var colorArgb: Int,
-    var label: String,
-    var count: Int,
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var depth: Float = 0f,
+    var colorArgb: Int = 0,
+    var route: CachedRouteGeom? = null,
+    var count: Int = 1,
 )
 
 internal class PlacedLabelBox(
-    val x: Float,
-    val y: Float,
-    val w: Float,
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var w: Float = 0f,
 )
 
 /**
  * Places and draws country destination labels with leader lines and 2D bounding-box overlap avoidance
- * matching Desktop `globe.rs`. Uses preallocated buffers for zero steady-state allocations.
+ * matching Desktop `globe.rs`. Reuses preallocated mutable pools for zero steady-state allocations.
  */
 internal fun drawDestinationLabels(
     nc: AndroidCanvas,
@@ -383,15 +440,26 @@ internal fun drawDestinationLabels(
     density: Float,
     markersAlpha: Float,
     labelTextArgb: Int,
-    endpointsBuf: ArrayList<ProjectedEndpoint>,
-    placedLabelsBuf: ArrayList<PlacedLabelBox>,
+    endpointCount: Int,
+    endpointsPool: ArrayList<ProjectedEndpoint>,
+    placedLabelsPool: ArrayList<PlacedLabelBox>,
     dyOffsetsBuf: FloatArray,
     candidatesXBuf: FloatArray,
     leaderPaint: Paint,
     labelPaint: Paint,
 ) {
-    endpointsBuf.sortByDescending { it.depth }
-    placedLabelsBuf.clear()
+    // In-place insertion sort descending by depth on active prefix [0, endpointCount) (zero allocations)
+    for (i in 1 until endpointCount) {
+        val cur = endpointsPool[i]
+        val curDepth = cur.depth
+        var j = i - 1
+        while (j >= 0 && endpointsPool[j].depth < curDepth) {
+            endpointsPool[j + 1] = endpointsPool[j]
+            j--
+        }
+        endpointsPool[j + 1] = cur
+    }
+    var placedCount = 0
     val textAlpha = (markersAlpha * 255f).toInt().coerceIn(0, 255)
     labelPaint.color = (textAlpha shl 24) or (labelTextArgb and 0x00FFFFFF)
     val padX = 8f * density
@@ -404,10 +472,12 @@ internal fun drawDestinationLabels(
     dyOffsetsBuf[3] = -rowH * 2f
     dyOffsetsBuf[4] = rowH * 2f
 
-    for (ep in endpointsBuf) {
-        if (ep.label.isBlank()) continue
-        val text = if (ep.count > 1) "${ep.label} · ${ep.count}" else ep.label
-        val textW = labelPaint.measureText(text) + 4f * density
+    for (epIdx in 0 until endpointCount) {
+        val ep = endpointsPool[epIdx]
+        val route = ep.route ?: continue
+        if (route.destinationLabel.isBlank()) continue
+        val textW = route.measureLabelWidth(ep.count, labelPaint, density)
+        val text = route.formattedLabel(ep.count)
 
         var placed = false
         for (dyIdx in 0 until 5) {
@@ -420,7 +490,8 @@ internal fun drawDestinationLabels(
                 val lx = candidatesXBuf[lxIdx]
                 if (lx < padX || lx + textW > w - padX) continue
                 var overlaps = false
-                for (box in placedLabelsBuf) {
+                for (boxIdx in 0 until placedCount) {
+                    val box = placedLabelsPool[boxIdx]
                     if (abs(ly - box.y) < rowH && lx < box.x + box.w + 4f * density && lx + textW + 4f * density > box.x) {
                         overlaps = true
                         break
@@ -428,7 +499,16 @@ internal fun drawDestinationLabels(
                 }
                 if (overlaps) continue
 
-                placedLabelsBuf.add(PlacedLabelBox(lx, ly, textW))
+                val box = if (placedCount < placedLabelsPool.size) {
+                    placedLabelsPool[placedCount]
+                } else {
+                    PlacedLabelBox().also { placedLabelsPool.add(it) }
+                }
+                box.x = lx
+                box.y = ly
+                box.w = textW
+                placedCount++
+
                 val leaderAlpha = (0.72f * markersAlpha * 255f).toInt().coerceIn(0, 255)
                 leaderPaint.color = (leaderAlpha shl 24) or (ep.colorArgb and 0x00FFFFFF)
                 val anchorX = if (lx < ep.x) lx + textW else lx - 2f * density

@@ -278,9 +278,8 @@ internal fun AddProfileDialog(
             }
         },
     ) {
-        val modeTabs = remember { listOf("URL", "YAML / URI") }
         QzyriumSegmentedControl(
-            options = listOf(tr("URL подписки", "Subscription URL"), modeTabs[1]),
+            options = listOf(tr("URL подписки", "Subscription URL"), "YAML / URI"),
             selectedIndex = if (isLocalYamlMode) 1 else 0,
             onSelect = {
                 onModeChange(it == 1)
@@ -442,7 +441,10 @@ internal fun ProfilesQrImportDialog(
 }
 
 @Composable
-internal fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
+internal fun ProfileSubscriptionMetrics(
+    usage: SubscriptionUsage?,
+    updatedAt: Long = 0L,
+) {
     val c = LocalQzyriumColors.current
     val isRu = LocalIsRussian.current
     val hasTotal = usage != null && usage.total > 0L
@@ -450,7 +452,7 @@ internal fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
     val ratio = usage?.ratio ?: 0f
 
     val expireSec = usage?.expire?.takeIf { it > 0L }
-    val nowSec = System.currentTimeMillis() / 1000L
+    val nowSec = remember(updatedAt, expireSec) { System.currentTimeMillis() / 1000L }
     val (daysText, daysColor) = when {
         expireSec == null -> tr("Бессрочно", "No expiry") to c.foreground
         expireSec <= nowSec -> tr("Истёк", "Expired") to c.destructive

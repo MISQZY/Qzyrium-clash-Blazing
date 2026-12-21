@@ -330,25 +330,117 @@ internal fun classifyHostToRule(
     return "DOMAIN-SUFFIX" to domain
 }
 
-private fun canonicalVisualRuleLine(raw: String): String =
+private const val RULES_DISPLAY_LIMIT = 250
+
+internal fun canonicalVisualRuleLine(raw: String): String =
     raw.split(",")
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .mapIndexed { idx, part -> if (idx == 0) part.uppercase() else part }
         .joinToString(",")
 
+internal fun canonicalVisualRuleLine(
+    ruleType: String,
+    payload: String,
+    proxy: String,
+    additionalParams: List<String> = emptyList(),
+): String = buildList(3 + additionalParams.size) {
+    val type = ruleType.trim().uppercase()
+    if (type.isNotEmpty()) add(type)
+    val pl = payload.trim()
+    if (pl.isNotEmpty()) add(pl)
+    val pr = proxy.trim()
+    if (pr.isNotEmpty()) add(pr)
+    for (p in additionalParams) {
+        val t = p.trim()
+        if (t.isNotEmpty()) add(t)
+    }
+}.joinToString(",")
+
 private fun isBaseRuleOverridden(r: VisualRuleItem): Boolean {
     if (r.isMoved) return true
     val src = r.sourceRule?.takeIf { it.isNotBlank() } ?: return false
-    val parts = ArrayList<String>(3 + r.additionalParams.size)
-    parts.add(r.ruleType.trim().uppercase())
-    if (r.payload.isNotBlank()) parts.add(r.payload.trim())
-    parts.add(r.proxy.trim())
-    for (p in r.additionalParams) {
-        val t = p.trim()
-        if (t.isNotEmpty()) parts.add(t)
+    return canonicalVisualRuleLine(r.ruleType, r.payload, r.proxy, r.additionalParams) !=
+        canonicalVisualRuleLine(src)
+}
+
+@Composable
+private fun <T> SearchableRulesList(
+    items: List<T>,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    searchPlaceholder: String,
+    emptyTitle: String,
+    emptySubtitle: String?,
+    showSearchWhenEmpty: Boolean,
+    isTv: Boolean,
+    matchesQuery: (T, String) -> Boolean,
+    itemKey: (Int, T) -> Any,
+    contentType: String,
+    truncatedKey: String,
+    rowContent: @Composable (T) -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val (filtered, totalMatching) = remember(items, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            items.take(RULES_DISPLAY_LIMIT) to items.size
+        } else {
+            val matched = ArrayList<T>(minOf(items.size, RULES_DISPLAY_LIMIT))
+            var count = 0
+            for (item in items) {
+                if (matchesQuery(item, q)) {
+                    if (matched.size < RULES_DISPLAY_LIMIT) matched.add(item)
+                    count++
+                }
+            }
+            matched to count
+        }
     }
-    return canonicalVisualRuleLine(parts.joinToString(",")) != canonicalVisualRuleLine(src)
+
+    if (!isTv && (showSearchWhenEmpty || items.isNotEmpty())) {
+        QzyriumSearchBar(
+            value = searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = searchPlaceholder,
+        )
+    }
+    if (filtered.isEmpty()) {
+        QzyriumEmptyState(
+            icon = Icons.Rounded.Route,
+            title = if (items.isEmpty()) emptyTitle else tr("Совпадений не найдено", "No matches"),
+            subtitle = if (items.isEmpty()) emptySubtitle else null,
+        )
+    } else {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(LiveRulesListShape)
+                .background(c.card),
+            contentPadding = PaddingValues(vertical = 4.dp),
+        ) {
+            itemsIndexed(
+                items = filtered,
+                key = itemKey,
+                contentType = { _, _ -> contentType },
+            ) { _, item ->
+                rowContent(item)
+            }
+            if (totalMatching > filtered.size) {
+                item(key = truncatedKey, contentType = "live-rules-truncated") {
+                    Text(
+                        text = tr(
+                            "Показаны первые ${filtered.size} из $totalMatching правил",
+                            "Showing first ${filtered.size} of $totalMatching rules",
+                        ),
+                        fontSize = 13.sp,
+                        color = c.mutedForeground,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -365,231 +457,136 @@ internal fun LiveRulesInspectorTab(
     val baseEditableRules = remember(mergedRules) {
         mergedRules.filter { !it.isCustom && !it.sourceRule.isNullOrBlank() }
     }
-    val useBaseRules = baseEditableRules.isNotEmpty()
 
-    if (useBaseRules) {
-        val (filteredBase, totalMatching) = remember(baseEditableRules, liveSearch) {
-            val q = liveSearch.trim().lowercase()
-            if (q.isEmpty()) {
-                baseEditableRules.take(250) to baseEditableRules.size
-            } else {
-                val matched = ArrayList<VisualRuleItem>(minOf(baseEditableRules.size, 250))
-                var count = 0
-                for (r in baseEditableRules) {
-                    if (
-                        r.payload.lowercase().contains(q) ||
-                        r.proxy.lowercase().contains(q) ||
-                        r.ruleType.lowercase().contains(q)
-                    ) {
-                        if (matched.size < 250) matched.add(r)
-                        count++
-                    }
-                }
-                matched to count
-            }
-        }
-
-        if (!isTv) {
-            QzyriumSearchBar(
-                value = liveSearch,
-                onValueChange = onLiveSearchChange,
-                placeholder = tr("Поиск и переопределение правил профиля…", "Search & override profile rules…"),
-            )
-        }
-        if (filteredBase.isEmpty()) {
-            QzyriumEmptyState(
-                icon = Icons.Rounded.Route,
-                title = tr("Совпадений не найдено", "No matches"),
-                subtitle = null,
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(LiveRulesListShape)
-                    .background(c.card),
-                contentPadding = PaddingValues(vertical = 4.dp),
-            ) {
-                itemsIndexed(
-                    items = filteredBase,
-                    key = { idx, r -> "${r.sourceRule}:${r.sourceOccurrence ?: idx}" },
-                    contentType = { _, _ -> "base-rule-row" },
-                ) { _, r ->
-                    val active = !r.isDeleted && r.enabled
-                    val isOverridden = remember(r) { isBaseRuleOverridden(r) }
-                    val proxyColor = ruleTargetColor(r.proxy, c)
-                    Row(
-                        modifier = Modifier
-                            .tvFocusableListRow(
-                                onClick = { onEditBaseRule(r) },
-                                cornerRadius = 8.dp,
-                                focusedBorderWidth = 1.5.dp,
-                            )
-                            .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "${r.ruleType}${if (r.payload.isNotBlank()) ", ${r.payload}" else ""}",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 14.sp,
-                                color = if (active) c.foreground else c.mutedForeground,
-                                textDecoration = if (active) null else TextDecoration.LineThrough,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = r.proxy,
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (active) proxyColor else c.mutedForeground,
-                                    maxLines = 1,
-                                )
-                                if (!active || isOverridden) {
-                                    Text(
-                                        text = if (!active) {
-                                            "· ${tr("Отключено", "Disabled")}"
-                                        } else {
-                                            "· ${tr("Изменено", "Overridden")}"
-                                        },
-                                        fontSize = 11.sp,
-                                        color = if (!active) c.destructive else c.warning,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                        DesktopSwitch(
-                            checked = active,
-                            onCheckedChange = { onToggleBaseRule(r) },
-                            focusable = !isTv,
-                        )
-                    }
-                }
-                if (totalMatching > filteredBase.size) {
-                    item(key = "base-rules-truncated", contentType = "live-rules-truncated") {
-                        Text(
-                            text = tr(
-                                "Показаны первые ${filteredBase.size} из $totalMatching правил",
-                                "Showing first ${filteredBase.size} of $totalMatching rules",
-                            ),
-                            fontSize = 13.sp,
-                            color = c.mutedForeground,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-            }
-        }
-        return
-    }
-
-    val (filteredLiveRules, totalMatching) = remember(liveRules, liveSearch) {
-        val q = liveSearch.trim().lowercase()
-        if (q.isEmpty()) {
-            liveRules.take(250) to liveRules.size
-        } else {
-            val matched = ArrayList<RuleEntry>(minOf(liveRules.size, 250))
-            var count = 0
-            for (r in liveRules) {
-                if (
-                    r.payload.lowercase().contains(q) ||
+    if (baseEditableRules.isNotEmpty()) {
+        SearchableRulesList(
+            items = baseEditableRules,
+            searchQuery = liveSearch,
+            onSearchChange = onLiveSearchChange,
+            searchPlaceholder = tr("Поиск и переопределение правил профиля…", "Search & override profile rules…"),
+            emptyTitle = tr("Совпадений не найдено", "No matches"),
+            emptySubtitle = null,
+            showSearchWhenEmpty = true,
+            isTv = isTv,
+            matchesQuery = { r, q ->
+                r.payload.lowercase().contains(q) ||
                     r.proxy.lowercase().contains(q) ||
-                    r.type.lowercase().contains(q)
-                ) {
-                    if (matched.size < 250) matched.add(r)
-                    count++
-                }
-            }
-            matched to count
-        }
-    }
-
-    if (!isTv && liveRules.isNotEmpty()) {
-        QzyriumSearchBar(
-            value = liveSearch,
-            onValueChange = onLiveSearchChange,
-            placeholder = tr("Поиск в правилах профиля…", "Search active profile rules…"),
-        )
-    }
-    if (filteredLiveRules.isEmpty()) {
-        QzyriumEmptyState(
-            icon = Icons.Rounded.Route,
-            title = if (liveRules.isEmpty()) {
-                tr("Нет активных правил", "No active rules")
-            } else {
-                tr("Совпадений не найдено", "No matches")
+                    r.ruleType.lowercase().contains(q)
             },
-            subtitle = if (liveRules.isEmpty()) {
-                tr("Подключите VPN, чтобы посмотреть правила текущего профиля.", "Connect VPN to inspect live profile rules.")
-            } else {
-                null
-            },
-        )
-    } else {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(LiveRulesListShape)
-                .background(c.card),
-            contentPadding = PaddingValues(vertical = 4.dp),
-        ) {
-            itemsIndexed(
-                items = filteredLiveRules,
-                key = { idx, r -> "$idx:${r.type}:${r.payload}:${r.proxy}" },
-                contentType = { _, _ -> "live-rule-row" },
-            ) { _, r ->
-                Row(
-                    modifier = Modifier
-                        .tvFocusableListRow(
-                            focusableWhenReadOnly = isTv,
-                            cornerRadius = 8.dp,
-                            focusedBorderWidth = 1.5.dp,
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            itemKey = { idx, r -> "${r.sourceRule}:${r.sourceOccurrence ?: idx}" },
+            contentType = "base-rule-row",
+            truncatedKey = "base-rules-truncated",
+        ) { r ->
+            val active = !r.isDeleted && r.enabled
+            val isOverridden = remember(r) { isBaseRuleOverridden(r) }
+            val proxyColor = ruleTargetColor(r.proxy, c)
+            Row(
+                modifier = Modifier
+                    .tvFocusableListRow(
+                        onClick = { onEditBaseRule(r) },
+                        cornerRadius = 8.dp,
+                        focusedBorderWidth = 1.5.dp,
+                    )
+                    .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "${r.type}${if (r.payload.isNotBlank()) ", ${r.payload}" else ""}",
+                        text = "${r.ruleType}${if (r.payload.isNotBlank()) ", ${r.payload}" else ""}",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 14.sp,
-                        color = c.foreground,
+                        color = if (active) c.foreground else c.mutedForeground,
+                        textDecoration = if (active) null else TextDecoration.LineThrough,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 10.dp),
                     )
-                    Text(
-                        text = r.proxy,
-                        fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ruleTargetColor(r.proxy, c),
-                        maxLines = 1,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = r.proxy,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) proxyColor else c.mutedForeground,
+                            maxLines = 1,
+                        )
+                        if (!active || isOverridden) {
+                            Text(
+                                text = if (!active) {
+                                    "· ${tr("Отключено", "Disabled")}"
+                                } else {
+                                    "· ${tr("Изменено", "Overridden")}"
+                                },
+                                fontSize = 11.sp,
+                                color = if (!active) c.destructive else c.warning,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
+                DesktopSwitch(
+                    checked = active,
+                    onCheckedChange = { onToggleBaseRule(r) },
+                    focusable = !isTv,
+                )
             }
-            if (totalMatching > filteredLiveRules.size) {
-                item(key = "live-rules-truncated", contentType = "live-rules-truncated") {
-                    Text(
-                        text = tr(
-                            "Показаны первые ${filteredLiveRules.size} из $totalMatching правил",
-                            "Showing first ${filteredLiveRules.size} of $totalMatching rules",
-                        ),
-                        fontSize = 13.sp,
-                        color = c.mutedForeground,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        }
+    } else {
+        SearchableRulesList(
+            items = liveRules,
+            searchQuery = liveSearch,
+            onSearchChange = onLiveSearchChange,
+            searchPlaceholder = tr("Поиск в правилах профиля…", "Search active profile rules…"),
+            emptyTitle = tr("Нет активных правил", "No active rules"),
+            emptySubtitle = tr(
+                "Подключите VPN, чтобы посмотреть правила текущего профиля.",
+                "Connect VPN to inspect live profile rules.",
+            ),
+            showSearchWhenEmpty = false,
+            isTv = isTv,
+            matchesQuery = { r, q ->
+                r.payload.lowercase().contains(q) ||
+                    r.proxy.lowercase().contains(q) ||
+                    r.type.lowercase().contains(q)
+            },
+            itemKey = { idx, r -> "$idx:${r.type}:${r.payload}:${r.proxy}" },
+            contentType = "live-rule-row",
+            truncatedKey = "live-rules-truncated",
+        ) { r ->
+            Row(
+                modifier = Modifier
+                    .tvFocusableListRow(
+                        focusableWhenReadOnly = isTv,
+                        cornerRadius = 8.dp,
+                        focusedBorderWidth = 1.5.dp,
                     )
-                }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${r.type}${if (r.payload.isNotBlank()) ", ${r.payload}" else ""}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp,
+                    color = c.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                )
+                Text(
+                    text = r.proxy,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ruleTargetColor(r.proxy, c),
+                    maxLines = 1,
+                )
             }
         }
     }

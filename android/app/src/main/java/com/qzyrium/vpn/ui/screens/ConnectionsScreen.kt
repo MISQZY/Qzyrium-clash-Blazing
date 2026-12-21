@@ -46,6 +46,7 @@ import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatIsoTimestamp
+import com.qzyrium.vpn.data.primaryProxyTarget
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
@@ -133,10 +134,8 @@ private fun ConnectionsScreenContent(
     var quickRuleAction by remember { mutableStateOf(RuleActionChoice.DIRECT) }
     var showConfirmCloseAll by remember { mutableStateOf(false) }
 
-    val primaryProxyTarget = remember(slice.proxyGroups) {
-        slice.proxyGroups.firstOrNull { g ->
-            !g.hidden && g.name != "DIRECT" && g.name != "REJECT" && g.name != "GLOBAL"
-        }?.name ?: "PROXY"
+    val primaryProxyTarget = remember(slice.proxyGroups, slice.routingMode) {
+        slice.proxyGroups.primaryProxyTarget(slice.routingMode)
     }
 
     val protoFilter = when (protoIdx) {

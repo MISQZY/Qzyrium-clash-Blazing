@@ -14,7 +14,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -90,19 +92,27 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
     }
 }
 
+private const val DELAY_BATCH_COALESCE_MS = 150L
+
 private fun QzyriumViewModel.applyProxyDelayResults(
     results: Map<String, Int>,
-    finishedGroup: String? = null,
+    finishedGroups: Set<String> = emptySet(),
 ) {
+    if (results.isEmpty() && finishedGroups.isEmpty()) return
     _uiState.update { cur ->
-        val updatedNodes = cur.proxyNodes.toMutableMap()
-        for ((nodeName, delay) in results) {
-            val existing = updatedNodes[nodeName] ?: ProxyNodeInfo(name = nodeName)
-            updatedNodes[nodeName] = existing.copy(delay = delay)
+        val updatedNodes = if (results.isEmpty()) {
+            cur.proxyNodes
+        } else {
+            cur.proxyNodes.toMutableMap().apply {
+                for ((nodeName, delay) in results) {
+                    val existing = this[nodeName] ?: ProxyNodeInfo(name = nodeName)
+                    this[nodeName] = existing.copy(delay = delay)
+                }
+            }
         }
         cur.copy(
             proxyNodes = updatedNodes,
-            testingGroups = if (finishedGroup != null) cur.testingGroups - finishedGroup else cur.testingGroups,
+            testingGroups = if (finishedGroups.isNotEmpty()) cur.testingGroups - finishedGroups else cur.testingGroups,
         )
     }
 }
@@ -170,6 +180,28 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
         try {
             val st = _uiState.value.settings
             val gate = Semaphore(3)
+            val batchMutex = Mutex()
+            val pendingResults = LinkedHashMap<String, Int>()
+            val pendingFinished = LinkedHashSet<String>()
+            var flushScheduled = false
+            var flushJob: Job? = null
+
+            suspend fun flushPending(fromScheduledFlush: Boolean = false) {
+                val resultsSnapshot: Map<String, Int>
+                val finishedSnapshot: Set<String>
+                batchMutex.withLock {
+                    if (fromScheduledFlush) flushScheduled = false
+                    if (pendingResults.isEmpty() && pendingFinished.isEmpty()) return
+                    resultsSnapshot = HashMap(pendingResults)
+                    finishedSnapshot = HashSet(pendingFinished)
+                    pendingResults.clear()
+                    pendingFinished.clear()
+                }
+                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    applyProxyDelayResults(resultsSnapshot, finishedSnapshot)
+                }
+            }
+
             coroutineScope {
                 visibleGroups.map { group ->
                     async {
@@ -177,10 +209,22 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
                             if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
                             val results = apiClient.testGroupDelay(group.name, st.delayTestUrl, st.delayTestTimeoutMs)
                             if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
-                            applyProxyDelayResults(results, finishedGroup = group.name)
+                            batchMutex.withLock {
+                                pendingResults.putAll(results)
+                                pendingFinished.add(group.name)
+                                if (!flushScheduled) {
+                                    flushScheduled = true
+                                    flushJob = this@coroutineScope.launch {
+                                        delay(DELAY_BATCH_COALESCE_MS)
+                                        flushPending(fromScheduledFlush = true)
+                                    }
+                                }
+                            }
                         }
                     }
                 }.awaitAll()
+                flushJob?.cancel()
+                flushPending()
             }
         } finally {
             _uiState.update { cur ->

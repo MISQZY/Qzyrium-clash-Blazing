@@ -34,6 +34,7 @@ import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.visibleGroups
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
@@ -182,12 +183,7 @@ private fun ProxiesListContent(
     var didAutoExpandFirst by remember { mutableStateOf(false) }
 
     val visibleGroups = remember(slice.proxyGroups, slice.routingMode) {
-        slice.proxyGroups.filter { g ->
-            !g.hidden &&
-                g.name != "DIRECT" &&
-                g.name != "REJECT" &&
-                (slice.routingMode == RoutingMode.GLOBAL || g.name != "GLOBAL")
-        }
+        slice.proxyGroups.visibleGroups(slice.routingMode)
     }
     val groupIconsByName = remember(slice.proxyGroups) {
         buildMap {

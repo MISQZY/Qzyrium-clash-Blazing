@@ -34,6 +34,8 @@ import com.qzyrium.vpn.data.RuleEntry
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.primaryProxyTarget
+import com.qzyrium.vpn.data.visibleGroups
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumGroupedSurface
@@ -118,11 +120,11 @@ fun RulesScreen(
         )
     }
 
-    val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
+    val primaryProxyTarget = remember(state.proxyGroups, state.settings.mode) {
+        state.proxyGroups.primaryProxyTarget(state.settings.mode)
+    }
     val proxyGroupNames = remember(state.proxyGroups) {
-        state.proxyGroups
-            .filter { !it.hidden && it.name != "DIRECT" && it.name != "REJECT" && it.name != "GLOBAL" }
-            .map { it.name }
+        state.proxyGroups.visibleGroups(RoutingMode.RULE).map { it.name }
     }
 
     RulesScreenContent(
@@ -230,10 +232,8 @@ private fun RulesScreenContent(
             .toSet()
     }
 
-    val primaryProxyTarget = remember(slice.proxyGroups) {
-        slice.proxyGroups.firstOrNull { g ->
-            !g.hidden && g.name != "DIRECT" && g.name != "REJECT" && g.name != "GLOBAL"
-        }?.name ?: "PROXY"
+    val primaryProxyTarget = remember(slice.proxyGroups, slice.routingMode) {
+        slice.proxyGroups.primaryProxyTarget(slice.routingMode)
     }
 
     val splitMode = slice.splitTunnelMode

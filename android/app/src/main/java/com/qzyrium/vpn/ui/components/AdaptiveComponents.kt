@@ -377,7 +377,7 @@ fun QzyriumIconButton(
 
 /**
  * Lightweight tonal surface card with a subtle resting border for light-theme separation.
- * Allocates D-pad focus state and animated fill ONLY when interactive on Android TV.
+ * Supports keyboard and TV D-pad focus highlight whenever interactive (`onClick != null`).
  */
 @Composable
 fun QzyriumFocusableCard(
@@ -392,7 +392,7 @@ fun QzyriumFocusableCard(
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val shape = RoundedCornerShape(cornerRadius)
 
-    if (onClick != null && isTv) {
+    if (onClick != null) {
         var focused by remember { mutableStateOf(false) }
         val borderWidth = when {
             focused -> 2.dp
@@ -404,15 +404,20 @@ fun QzyriumFocusableCard(
             selected -> c.primary.copy(alpha = 0.55f)
             else -> c.border.copy(alpha = 0.55f)
         }
-        val bgColor by animateColorAsState(
-            targetValue = when {
-                focused -> mixColor(c.primary, 0.10f, c.card)
-                selected -> mixColor(c.primary, 0.07f, c.card)
-                else -> c.card
-            },
-            animationSpec = tween(120),
-            label = "cardBg",
-        )
+        val targetBg = when {
+            focused -> mixColor(c.primary, 0.10f, c.card)
+            selected -> mixColor(c.primary, 0.07f, c.card)
+            else -> c.card
+        }
+        val bgColor = if (isTv) {
+            animateColorAsState(
+                targetValue = targetBg,
+                animationSpec = tween(120),
+                label = "cardBg",
+            ).value
+        } else {
+            targetBg
+        }
         Column(
             modifier = modifier
                 .clip(shape)
@@ -426,20 +431,12 @@ fun QzyriumFocusableCard(
         val bgColor = if (selected) mixColor(c.primary, 0.07f, c.card) else c.card
         val borderWidth = if (selected) 1.2.dp else 1.dp
         val borderColor = if (selected) c.primary.copy(alpha = 0.55f) else c.border.copy(alpha = 0.55f)
-        val cardModifier = modifier
-            .clip(shape)
-            .background(bgColor)
-            .border(borderWidth, borderColor, shape)
-            .let { base ->
-                if (onClick != null) {
-                    base.clickable(onClick = onClick)
-                } else {
-                    base
-                }
-            }
-            .padding(contentPadding)
         Column(
-            modifier = cardModifier,
+            modifier = modifier
+                .clip(shape)
+                .background(bgColor)
+                .border(borderWidth, borderColor, shape)
+                .padding(contentPadding),
             content = content,
         )
     }
@@ -467,11 +464,14 @@ fun QzyriumFocusableChip(
     var focused by remember { mutableStateOf(false) }
 
     val activeBg = accentColor ?: c.primary
-    val activeFg = ensureReadableContrast(
-        if (accentColor == c.destructive) c.destructiveForeground else c.primaryForeground,
-        activeBg,
-        4.5f,
-    )
+    val activeFg = remember(activeBg, accentColor, c.primaryForeground, c.destructiveForeground, c.isDark) {
+        ensureReadableContrast(
+            fg = if (accentColor == c.destructive) c.destructiveForeground else c.primaryForeground,
+            bg = activeBg,
+            minRatio = 4.5f,
+            backdrop = if (c.isDark) Color(0xFF14171A) else Color(0xFFF6F7F9),
+        )
+    }
     val bgColor = when {
         active && ghost -> activeBg.copy(alpha = 0.16f)
         active && focused -> mixColor(c.foreground, 0.14f, activeBg)

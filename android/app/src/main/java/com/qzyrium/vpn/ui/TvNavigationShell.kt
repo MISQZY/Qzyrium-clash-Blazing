@@ -5,16 +5,23 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -33,10 +40,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +65,7 @@ import com.qzyrium.vpn.ui.components.VpnStatusDot
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
@@ -70,9 +84,16 @@ internal fun TvOverlayNavigationShell(
     contentBody: @Composable (Modifier) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val focusManager = LocalFocusManager.current
+    val layoutDir = LocalLayoutDirection.current
     val overscanH = if (state.settings.tvOverscanPadding) 28.dp else 0.dp
     val overscanV = if (state.settings.tvOverscanPadding) 16.dp else 0.dp
-    val railCollapsedWidth = 68.dp + overscanH
+    val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+    val startInset = maxOf(overscanH, safePadding.calculateStartPadding(layoutDir))
+    val endInset = maxOf(overscanH, safePadding.calculateEndPadding(layoutDir))
+    val topInset = maxOf(overscanV, safePadding.calculateTopPadding())
+    val bottomInset = maxOf(overscanV, safePadding.calculateBottomPadding())
+    val railCollapsedWidth = 68.dp + startInset
     val scrimAlpha by animateFloatAsState(
         targetValue = if (sidebarHasFocus) 0.42f else 0f,
         animationSpec = tween(180),
@@ -87,7 +108,7 @@ internal fun TvOverlayNavigationShell(
         contentBody(
             Modifier
                 .fillMaxSize()
-                .padding(start = railCollapsedWidth, end = overscanH, top = overscanV, bottom = overscanV),
+                .padding(start = railCollapsedWidth, end = endInset, top = topInset, bottom = bottomInset),
         )
 
         if (scrimAlpha > 0.01f) {
@@ -95,7 +116,10 @@ internal fun TvOverlayNavigationShell(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = railCollapsedWidth)
-                    .background(Color.Black.copy(alpha = scrimAlpha)),
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .pointerInput(Unit) {
+                        detectTapGestures { focusManager.clearFocus() }
+                    },
             )
         }
 
@@ -113,8 +137,9 @@ internal fun TvOverlayNavigationShell(
                 updateVersion = state.appUpdateVersion,
                 collapsibleTvRail = true,
                 sidebarHasFocus = sidebarHasFocus,
-                extraStartPadding = overscanH,
-                extraVerticalPadding = overscanV,
+                extraStartPadding = startInset,
+                extraTopPadding = topInset,
+                extraBottomPadding = bottomInset,
                 sidebarFocusRequester = sidebarFocusRequester,
                 onFocusStateChange = onFocusStateChange,
                 onSelect = onSelect,
@@ -135,11 +160,13 @@ internal fun DesktopSidebar(
     collapsibleTvRail: Boolean,
     sidebarHasFocus: Boolean,
     extraStartPadding: Dp,
-    extraVerticalPadding: Dp,
+    extraTopPadding: Dp,
+    extraBottomPadding: Dp,
     sidebarFocusRequester: FocusRequester,
     onFocusStateChange: (Boolean) -> Unit,
     onSelect: (NavDestination) -> Unit,
     onSelectMode: (RoutingMode) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
     val expanded = !collapsibleTvRail || sidebarHasFocus
@@ -147,6 +174,11 @@ internal fun DesktopSidebar(
         targetValue = (if (expanded) 224.dp else 68.dp) + extraStartPadding,
         animationSpec = tween(180),
         label = "tvRailWidth",
+    )
+    val expandedAlpha by animateFloatAsState(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = tween(180),
+        label = "tvRailAlpha",
     )
     val showLabels = sidebarWidth >= (150.dp + extraStartPadding)
     val statusText = vpnStatusPresentation(
@@ -156,7 +188,7 @@ internal fun DesktopSidebar(
     ).label
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(sidebarWidth)
             .fillMaxHeight()
             .onFocusChanged { onFocusStateChange(it.hasFocus) }
@@ -164,8 +196,8 @@ internal fun DesktopSidebar(
             .padding(
                 start = (if (expanded) 10.dp else 8.dp) + extraStartPadding,
                 end = if (expanded) 10.dp else 8.dp,
-                top = 10.dp + extraVerticalPadding,
-                bottom = 10.dp + extraVerticalPadding,
+                top = 10.dp + extraTopPadding,
+                bottom = 10.dp + extraBottomPadding,
             ),
         horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally,
     ) {
@@ -184,8 +216,9 @@ internal fun DesktopSidebar(
             )
             if (showLabels) {
                 Text(
-                    text = "Qzyrium Clash",
-                    fontSize = 16.sp,
+                    text = "Qzyrium",
+                    fontSize = 17.sp,
+                    fontFamily = ScienceGothicFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     color = c.sidebarForeground,
                     maxLines = 1,
@@ -272,10 +305,29 @@ internal fun DesktopSidebar(
         HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
         Spacer(Modifier.height(10.dp))
 
-        if (showLabels) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clipToBounds(),
+        ) {
+            if (expandedAlpha < 0.99f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = 1f - expandedAlpha },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VpnStatusDot(state = vpnState)
+                }
+            }
+            // Keep DesktopRoutingToggle stably mounted during rail width animation so D-pad focus never drops.
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .align(Alignment.CenterStart)
+                    .requiredWidth(204.dp)
+                    .graphicsLayer { alpha = expandedAlpha }
+                    .focusProperties { canFocus = expanded }
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -298,15 +350,6 @@ internal fun DesktopSidebar(
                     selected = mode,
                     onSelect = onSelectMode,
                 )
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                VpnStatusDot(state = vpnState)
             }
         }
     }

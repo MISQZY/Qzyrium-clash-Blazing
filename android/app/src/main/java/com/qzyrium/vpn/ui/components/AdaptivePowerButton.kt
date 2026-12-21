@@ -17,14 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -68,7 +68,6 @@ private class CachedPowerButtonBitmap {
         btnDiameterPx: Float,
         density: Float,
         state: VpnConnectionState,
-        focused: Boolean,
         isDark: Boolean,
         accent: Color,
         faceBg: Color,
@@ -78,12 +77,10 @@ private class CachedPowerButtonBitmap {
         outerGlowAlpha: Float,
     ): Bitmap? {
         if (w <= 4 || h <= 4 || btnDiameterPx <= 4f) return null
-        val running = state == VpnConnectionState.CONNECTED
         val switching = state == VpnConnectionState.CONNECTING
         var hash = w * 31 + h
         hash = hash * 31 + btnDiameterPx.toInt()
         hash = hash * 31 + state.ordinal
-        hash = hash * 31 + if (focused) 1 else 0
         hash = hash * 31 + if (isDark) 1 else 0
         hash = hash * 31 + accent.toArgb()
         hash = hash * 31 + faceBg.toArgb()
@@ -126,13 +123,6 @@ private class CachedPowerButtonBitmap {
             paint.shader = null
         }
 
-        if (focused) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2f * density
-            paint.color = (if (running) foreground.copy(alpha = 0.85f) else accent.copy(alpha = 0.90f)).toArgb()
-            canvas.drawCircle(cx, cy, btnRadius + 4f * density, paint)
-        }
-
         // 2. Matte circular face + subtle border
         paint.style = Paint.Style.FILL
         paint.color = faceBg.toArgb()
@@ -157,12 +147,12 @@ private class CachedPowerButtonBitmap {
             VpnConnectionState.CONNECTED -> {
                 arcColor = accent
                 coreAlpha = 1.0f
-                bloomAlpha = if (focused) 1.0f else 0.92f
+                bloomAlpha = 0.92f
             }
             VpnConnectionState.ERROR -> {
                 arcColor = accent
-                coreAlpha = if (focused) 1.0f else 0.95f
-                bloomAlpha = if (focused) 0.95f else 0.85f
+                coreAlpha = 0.95f
+                bloomAlpha = 0.85f
             }
             VpnConnectionState.CONNECTING -> {
                 arcColor = accent
@@ -170,15 +160,9 @@ private class CachedPowerButtonBitmap {
                 bloomAlpha = 0.70f
             }
             VpnConnectionState.DISCONNECTED -> {
-                if (focused) {
-                    arcColor = accent
-                    coreAlpha = 0.82f
-                    bloomAlpha = 0.65f
-                } else {
-                    arcColor = foreground
-                    coreAlpha = if (isDark) 0.14f else 0.12f
-                    bloomAlpha = 0.0f
-                }
+                arcColor = foreground
+                coreAlpha = if (isDark) 0.14f else 0.12f
+                bloomAlpha = 0.0f
             }
         }
 
@@ -238,21 +222,16 @@ private class CachedPowerButtonBitmap {
             val iconGlow: Float
             when (state) {
                 VpnConnectionState.CONNECTED -> {
-                    iconColor = if (focused) mixColor(Color.White, 0.12f, accent) else accent
-                    iconGlow = if (focused) 0.24f else 0.18f
+                    iconColor = accent
+                    iconGlow = 0.18f
                 }
                 VpnConnectionState.ERROR -> {
                     iconColor = accent
-                    iconGlow = if (focused) 0.22f else 0.16f
+                    iconGlow = 0.16f
                 }
                 else -> {
-                    if (focused) {
-                        iconColor = accent
-                        iconGlow = 0.16f
-                    } else {
-                        iconColor = mixColor(foreground, 0.30f, mutedForeground)
-                        iconGlow = 0.0f
-                    }
+                    iconColor = mixColor(foreground, 0.30f, mutedForeground)
+                    iconGlow = 0.0f
                 }
             }
 
@@ -300,29 +279,21 @@ fun DesktopPowerButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 128.dp,
+    focusRequester: FocusRequester? = null,
 ) {
     val c = LocalQzyriumColors.current
-    var focused by remember { mutableStateOf(false) }
+    val focusedState = remember { mutableStateOf(false) }
+    val running = state == VpnConnectionState.CONNECTED
     val switching = state == VpnConnectionState.CONNECTING
     val isError = state == VpnConnectionState.ERROR
 
     val accent = if (isError) c.destructive else c.primary
-    val baseFace = if (isError) {
+    val faceBg = if (isError) {
         mixColor(accent, 0.06f, mixColor(c.muted, 0.35f, c.card))
     } else {
         mixColor(c.muted, if (c.isDark) 0.42f else 0.32f, c.card)
     }
-
-    val faceBg = if (focused && !switching) {
-        mixColor(accent, if (c.isDark) 0.09f else 0.07f, baseFace)
-    } else {
-        baseFace
-    }
-    val rimBorder = if (focused && !switching) {
-        mixColor(accent, 0.25f, c.border)
-    } else {
-        c.border.copy(alpha = if (c.isDark) 0.70f else 0.85f)
-    }
+    val rimBorder = c.border.copy(alpha = if (c.isDark) 0.70f else 0.85f)
 
     val spinAngleState = if (switching) {
         val spinTransition = rememberInfiniteTransition(label = "powerSpin")
@@ -340,10 +311,10 @@ fun DesktopPowerButton(
     }
 
     val outerGlowAlpha = when (state) {
-        VpnConnectionState.CONNECTED -> if (focused) 0.34f else 0.24f
-        VpnConnectionState.ERROR -> if (focused) 0.32f else 0.22f
+        VpnConnectionState.CONNECTED -> 0.24f
+        VpnConnectionState.ERROR -> 0.22f
         VpnConnectionState.CONNECTING -> 0.18f
-        VpnConnectionState.DISCONNECTED -> if (focused) (if (c.isDark) 0.22f else 0.16f) else 0f
+        VpnConnectionState.DISCONNECTED -> 0f
     }
     val toggleDesc = tr("Переключить VPN", "Toggle VPN")
     val buttonSize = size
@@ -363,7 +334,6 @@ fun DesktopPowerButton(
                     btnDiameterPx = buttonSize.toPx(),
                     density = this.density,
                     state = state,
-                    focused = focused,
                     isDark = c.isDark,
                     accent = accent,
                     faceBg = faceBg,
@@ -373,20 +343,41 @@ fun DesktopPowerButton(
                     outerGlowAlpha = outerGlowAlpha,
                 )
                 val d = buttonSize.toPx()
+                val btnRadius = d * 0.5f
                 val cx = this.size.width * 0.5f
                 val cy = this.size.height * 0.5f
+                val center = Offset(cx, cy)
                 val iconR = d * 0.21f
                 val iconSw = (d * 0.056f).coerceAtLeast(2.4f)
                 val spinTopLeft = Offset(cx - iconR, cy - iconR)
                 val spinSize = Size(iconR * 2f, iconR * 2f)
                 val outerStroke = Stroke(width = iconSw * 1.8f, cap = StrokeCap.Round)
                 val innerStroke = Stroke(width = iconSw, cap = StrokeCap.Round)
+                val focusRingStroke = Stroke(width = 2.dp.toPx())
+                val focusRingRadius = btnRadius + 4.dp.toPx()
+                val focusRingColor = if (running) c.foreground.copy(alpha = 0.85f) else accent.copy(alpha = 0.90f)
+                val focusFaceTint = accent.copy(alpha = if (c.isDark) 0.10f else 0.08f)
 
                 onDrawBehind {
                     if (cached != null && !cached.isRecycled) {
                         drawIntoCanvas { canvas ->
                             canvas.nativeCanvas.drawBitmap(cached, 0f, 0f, null)
                         }
+                    }
+                    if (focusedState.value) {
+                        if (!switching) {
+                            drawCircle(
+                                color = focusFaceTint,
+                                radius = btnRadius,
+                                center = center,
+                            )
+                        }
+                        drawCircle(
+                            color = focusRingColor,
+                            radius = focusRingRadius,
+                            center = center,
+                            style = focusRingStroke,
+                        )
                     }
                     if (spinAngleState != null) {
                         val angle = spinAngleState.value
@@ -417,6 +408,7 @@ fun DesktopPowerButton(
             modifier = Modifier
                 .size(buttonSize + 10.dp)
                 .clip(CircleShape)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .semantics {
                     contentDescription = toggleDesc
                     role = Role.Button
@@ -424,7 +416,7 @@ fun DesktopPowerButton(
                 .dpadClickable(
                     // Stay enabled during CONNECTING so tapping cancels a stalled connection and TV focus never ejects.
                     enabled = true,
-                    onFocusChange = { focused = it },
+                    onFocusChange = { focusedState.value = it },
                     onClick = onClick,
                 ),
         )

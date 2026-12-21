@@ -2,6 +2,7 @@ package com.qzyrium.vpn.ui.components
 
 import android.os.Build
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -120,6 +121,8 @@ fun PageBackgroundLayer(
 
     val currentBitmap = bitmap ?: return
     val imageAlpha = if (c.isDark) 0.24f else 0.20f
+    val blurFraction = (clampedBlur.toFloat() / MAX_BACKGROUND_BLUR.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val scrimAlpha = (if (c.isDark) 0.35f else 0.45f) * (1f - 0.55f * blurFraction)
     val blurModifier = if (useGpuBlur && clampedBlur > 0) {
         // Scale 0..40px proportionally to crisp Compose dp blur radius while clipping to container bounds.
         Modifier
@@ -138,6 +141,11 @@ fun PageBackgroundLayer(
             modifier = Modifier
                 .fillMaxSize()
                 .then(blurModifier),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.background.copy(alpha = scrimAlpha)),
         )
     }
 }

@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -182,6 +184,21 @@ internal fun AdaptiveQzyriumShell(
         } else {
             null
         }
+        val destinationContent: @Composable () -> Unit = {
+            QzyriumDestinationContent(
+                destination = state.activeDestination,
+                state = state,
+                viewModel = viewModel,
+                onToggleVpn = onToggleVpn,
+                onSetTun = onSetTun,
+                onExportBackup = onExportBackup,
+                onImportBackup = onImportBackup,
+                onImportThemeFile = onImportThemeFile,
+                onExportThemeTemplate = onExportThemeTemplate,
+                onPickBackgroundImage = onPickBackgroundImage,
+                onDownloadAppUpdate = onDownloadAppUpdate,
+            )
+        }
         val contentBody: @Composable (Modifier) -> Unit = { contentMod ->
             Box(modifier = contentMod) {
                 IsolatedLivePageBackgroundLayer(
@@ -243,35 +260,11 @@ internal fun AdaptiveQzyriumShell(
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            QzyriumDestinationContent(
-                                destination = state.activeDestination,
-                                state = state,
-                                viewModel = viewModel,
-                                onToggleVpn = onToggleVpn,
-                                onSetTun = onSetTun,
-                                onExportBackup = onExportBackup,
-                                onImportBackup = onImportBackup,
-                                onImportThemeFile = onImportThemeFile,
-                                onExportThemeTemplate = onExportThemeTemplate,
-                                onPickBackgroundImage = onPickBackgroundImage,
-                                onDownloadAppUpdate = onDownloadAppUpdate,
-                            )
+                            destinationContent()
                         }
                     }
                 } else {
-                    QzyriumDestinationContent(
-                        destination = state.activeDestination,
-                        state = state,
-                        viewModel = viewModel,
-                        onToggleVpn = onToggleVpn,
-                        onSetTun = onSetTun,
-                        onExportBackup = onExportBackup,
-                        onImportBackup = onImportBackup,
-                        onImportThemeFile = onImportThemeFile,
-                        onExportThemeTemplate = onExportThemeTemplate,
-                        onPickBackgroundImage = onPickBackgroundImage,
-                        onDownloadAppUpdate = onDownloadAppUpdate,
-                    )
+                    destinationContent()
                 }
             }
         }
@@ -289,11 +282,15 @@ internal fun AdaptiveQzyriumShell(
                 )
             }
             UiDeviceClass.TABLET -> {
+                val sidebarInsets = WindowInsets.systemBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+                val contentInsets = WindowInsets.safeDrawing
+                    .only(WindowInsetsSides.Vertical + WindowInsetsSides.End)
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(c.background)
-                        .safeDrawingPadding(),
+                        .background(c.background),
                 ) {
                     DesktopSidebar(
                         active = state.activeDestination,
@@ -304,14 +301,23 @@ internal fun AdaptiveQzyriumShell(
                         collapsibleTvRail = false,
                         sidebarHasFocus = false,
                         extraStartPadding = 0.dp,
-                        extraVerticalPadding = 0.dp,
+                        extraTopPadding = 0.dp,
+                        extraBottomPadding = 0.dp,
                         sidebarFocusRequester = sidebarFocus,
                         onFocusStateChange = { sidebarHasFocus = it },
                         onSelect = viewModel::selectDestination,
                         onSelectMode = viewModel::setRoutingMode,
+                        modifier = Modifier
+                            .background(c.sidebar)
+                            .windowInsetsPadding(sidebarInsets),
                     )
                     VerticalDivider(thickness = 1.dp, color = c.sidebarBorder)
-                    contentBody(Modifier.weight(1f).fillMaxHeight())
+                    contentBody(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .windowInsetsPadding(contentInsets),
+                    )
                 }
             }
             UiDeviceClass.PHONE -> {

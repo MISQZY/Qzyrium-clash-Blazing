@@ -5,6 +5,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -23,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -45,11 +47,22 @@ enum class UiDeviceClass {
     TV,
 }
 
+private fun scienceGothicFont(weight: FontWeight): Font =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Font(
+            resId = R.font.science_gothic,
+            weight = weight,
+            variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
+        )
+    } else {
+        Font(R.font.science_gothic, weight)
+    }
+
 val ScienceGothicFontFamily = FontFamily(
-    Font(R.font.science_gothic, FontWeight.Normal),
-    Font(R.font.science_gothic, FontWeight.Medium),
-    Font(R.font.science_gothic, FontWeight.SemiBold),
-    Font(R.font.science_gothic, FontWeight.Bold),
+    scienceGothicFont(FontWeight.Normal),
+    scienceGothicFont(FontWeight.Medium),
+    scienceGothicFont(FontWeight.SemiBold),
+    scienceGothicFont(FontWeight.Bold),
 )
 
 private val BaseTypography = Typography()
@@ -126,9 +139,16 @@ private fun relativeLuminance(c: Color): Float {
     return 0.2126f * lin(c.red) + 0.7152f * lin(c.green) + 0.0722f * lin(c.blue)
 }
 
-private fun contrastRatio(fg: Color, bg: Color): Float {
+private val DEFAULT_DARK_BACKDROP = Color(0xFF14171A)
+private val DEFAULT_LIGHT_BACKDROP = Color(0xFFF6F7F9)
+
+private fun contrastRatio(
+    fg: Color,
+    bg: Color,
+    backdrop: Color = DEFAULT_DARK_BACKDROP,
+): Float {
     val opaqueBg = if (bg.alpha < 0.999f) {
-        bg.compositeOver(Color(0.08f, 0.09f, 0.10f, 1f))
+        bg.compositeOver(backdrop)
     } else {
         bg
     }
@@ -140,20 +160,25 @@ private fun contrastRatio(fg: Color, bg: Color): Float {
     return (hi + 0.05f) / (lo + 0.05f)
 }
 
-fun ensureReadableContrast(fg: Color, bg: Color, minRatio: Float): Color {
-    if (contrastRatio(fg, bg) >= minRatio) return fg
+fun ensureReadableContrast(
+    fg: Color,
+    bg: Color,
+    minRatio: Float,
+    backdrop: Color = DEFAULT_DARK_BACKDROP,
+): Color {
+    if (contrastRatio(fg, bg, backdrop) >= minRatio) return fg
     val lightTarget = Color(0.97f, 0.98f, 0.98f, 1f)
     val darkTarget = Color(0.07f, 0.09f, 0.08f, 1f)
     // Pick whichever extreme actually gives higher WCAG contrast against `bg`
     // (true luminance crossover is ~0.179, not 0.5).
-    val target = if (contrastRatio(lightTarget, bg) >= contrastRatio(darkTarget, bg)) {
+    val target = if (contrastRatio(lightTarget, bg, backdrop) >= contrastRatio(darkTarget, bg, backdrop)) {
         lightTarget
     } else {
         darkTarget
     }
     for (step in 1..20) {
         val candidate = mixColor(target, step * 0.05f, fg)
-        if (contrastRatio(candidate, bg) >= minRatio) return candidate
+        if (contrastRatio(candidate, bg, backdrop) >= minRatio) return candidate
     }
     return target
 }
@@ -161,16 +186,22 @@ fun ensureReadableContrast(fg: Color, bg: Color, minRatio: Float): Color {
 /**
  * Adjust `fg` just enough so it satisfies `minRatio` WCAG contrast on BOTH `bg1` and `bg2`.
  */
-fun ensureReadableOnSurfaces(fg: Color, bg1: Color, bg2: Color, minRatio: Float): Color {
-    if (contrastRatio(fg, bg1) >= minRatio && contrastRatio(fg, bg2) >= minRatio) return fg
+fun ensureReadableOnSurfaces(
+    fg: Color,
+    bg1: Color,
+    bg2: Color,
+    minRatio: Float,
+    backdrop: Color = DEFAULT_DARK_BACKDROP,
+): Color {
+    if (contrastRatio(fg, bg1, backdrop) >= minRatio && contrastRatio(fg, bg2, backdrop) >= minRatio) return fg
     val lightTarget = Color(0.97f, 0.98f, 0.98f, 1f)
     val darkTarget = Color(0.07f, 0.09f, 0.08f, 1f)
-    val lightMin = min(contrastRatio(lightTarget, bg1), contrastRatio(lightTarget, bg2))
-    val darkMin = min(contrastRatio(darkTarget, bg1), contrastRatio(darkTarget, bg2))
+    val lightMin = min(contrastRatio(lightTarget, bg1, backdrop), contrastRatio(lightTarget, bg2, backdrop))
+    val darkMin = min(contrastRatio(darkTarget, bg1, backdrop), contrastRatio(darkTarget, bg2, backdrop))
     val target = if (lightMin >= darkMin) lightTarget else darkTarget
     for (step in 1..20) {
         val candidate = mixColor(target, step * 0.05f, fg)
-        if (contrastRatio(candidate, bg1) >= minRatio && contrastRatio(candidate, bg2) >= minRatio) {
+        if (contrastRatio(candidate, bg1, backdrop) >= minRatio && contrastRatio(candidate, bg2, backdrop) >= minRatio) {
             return candidate
         }
     }
@@ -452,6 +483,7 @@ val QzyriumLightColors: QzyriumColors = run {
 fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
     val base = if (pack.mode.equals("light", ignoreCase = true)) QzyriumLightColors else QzyriumDarkColors
     val isDark = base.isDark
+    val backdrop = if (isDark) DEFAULT_DARK_BACKDROP else DEFAULT_LIGHT_BACKDROP
     fun get(key: String, def: Color): Color =
         pack.colors[key]?.let { parseCssColor(it, def) } ?: def
 
@@ -473,38 +505,40 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
 
     val rawFg = get("--foreground", base.foreground)
     val fg = ensureReadableContrast(
-        ensureReadableOnSurfaces(rawFg, bg, card, 4.5f),
+        ensureReadableOnSurfaces(rawFg, bg, card, 4.5f, backdrop),
         popover,
         4.5f,
+        backdrop,
     )
 
     val rawPrimary = get("--primary", base.primary)
-    val primary = ensureReadableOnSurfaces(rawPrimary, card, bg, 3.0f)
-    val primaryFg = ensureReadableContrast(get("--primary-foreground", base.primaryForeground), primary, 4.5f)
+    val primary = ensureReadableOnSurfaces(rawPrimary, card, bg, 3.0f, backdrop)
+    val primaryFg = ensureReadableContrast(get("--primary-foreground", base.primaryForeground), primary, 4.5f, backdrop)
 
     // Derive harmonious secondary / muted / accent / sidebarAccent from the custom palette
     // when omitted, instead of leaking the built-in emerald green tint into unrelated themes.
     val defaultSecondary = mixColor(fg, if (isDark) 0.09f else 0.05f, card)
     val secondary = get("--secondary", defaultSecondary)
-    val secondaryFg = ensureReadableContrast(get("--secondary-foreground", fg), secondary, 4.5f)
+    val secondaryFg = ensureReadableContrast(get("--secondary-foreground", fg), secondary, 4.5f, backdrop)
 
     val defaultMuted = mixColor(fg, if (isDark) 0.07f else 0.04f, card)
     val muted = get("--muted", defaultMuted)
-    val mutedFg = ensureReadableOnSurfaces(get("--muted-foreground", base.mutedForeground), bg, card, 3.5f)
+    val mutedFg = ensureReadableOnSurfaces(get("--muted-foreground", base.mutedForeground), bg, card, 3.5f, backdrop)
 
     val defaultAccent = mixColor(primary, if (isDark) 0.20f else 0.12f, card)
     val accent = get("--accent", defaultAccent)
-    val accentFg = ensureReadableContrast(get("--accent-foreground", primary), accent, 4.5f)
+    val accentFg = ensureReadableContrast(get("--accent-foreground", primary), accent, 4.5f, backdrop)
 
-    val destructive = ensureReadableOnSurfaces(get("--destructive", base.destructive), card, bg, 3.0f)
+    val destructive = ensureReadableOnSurfaces(get("--destructive", base.destructive), card, bg, 3.0f, backdrop)
     val destructiveFg = ensureReadableContrast(
         get("--destructive-foreground", base.destructiveForeground),
         destructive,
         4.5f,
+        backdrop,
     )
-    val success = ensureReadableOnSurfaces(get("--success", base.success), card, bg, 3.0f)
-    val warning = ensureReadableOnSurfaces(get("--warning", base.warning), card, bg, 3.0f)
-    val info = ensureReadableOnSurfaces(get("--info", base.info), card, bg, 3.0f)
+    val success = ensureReadableOnSurfaces(get("--success", base.success), card, bg, 3.0f, backdrop)
+    val warning = ensureReadableOnSurfaces(get("--warning", base.warning), card, bg, 3.0f, backdrop)
+    val info = ensureReadableOnSurfaces(get("--info", base.info), card, bg, 3.0f, backdrop)
 
     val defaultBorder = if (hasCustomBg) {
         mixColor(fg, if (isDark) 0.14f else 0.12f, card)
@@ -514,14 +548,15 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
     val border = get("--border", defaultBorder)
     val input = get("--input", border)
 
-    val sidebarFg = ensureReadableContrast(get("--sidebar-foreground", fg), sidebar, 4.5f)
-    val sidebarPrimary = ensureReadableContrast(get("--sidebar-primary", primary), sidebar, 3.0f)
+    val sidebarFg = ensureReadableContrast(get("--sidebar-foreground", fg), sidebar, 4.5f, backdrop)
+    val sidebarPrimary = ensureReadableContrast(get("--sidebar-primary", primary), sidebar, 3.0f, backdrop)
     val defaultSidebarAccent = mixColor(sidebarFg, if (isDark) 0.09f else 0.06f, sidebar)
     val sidebarAccent = get("--sidebar-accent", defaultSidebarAccent)
     val sidebarAccentFg = ensureReadableContrast(
         get("--sidebar-accent-foreground", sidebarFg),
         sidebarAccent,
         4.5f,
+        backdrop,
     )
     val sidebarBorder = get("--sidebar-border", border)
 
@@ -559,10 +594,10 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
         logInfo = info,
         logWarning = warning,
         logError = destructive,
-        logDestination = ensureReadableContrast(base.logDestination, card, 3.0f),
-        logRule = ensureReadableContrast(base.logRule, card, 3.0f),
+        logDestination = ensureReadableContrast(base.logDestination, card, 3.0f, backdrop),
+        logRule = ensureReadableContrast(base.logRule, card, 3.0f, backdrop),
         logProxy = primary,
-        logNode = ensureReadableContrast(base.logNode, card, 3.0f),
+        logNode = ensureReadableContrast(base.logNode, card, 3.0f, backdrop),
     )
 }
 
@@ -594,7 +629,11 @@ val LocalQzyriumColors = staticCompositionLocalOf { QzyriumDarkColors }
 val LocalDeviceClass = staticCompositionLocalOf { UiDeviceClass.PHONE }
 val LocalIsRussian = staticCompositionLocalOf { true }
 
-fun detectDeviceClass(context: Context, smallestScreenWidthDp: Int): UiDeviceClass {
+fun detectDeviceClass(
+    context: Context,
+    smallestScreenWidthDp: Int,
+    screenWidthDp: Int = smallestScreenWidthDp,
+): UiDeviceClass {
     val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
     val isTvMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     val hasLeanback = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
@@ -602,7 +641,7 @@ fun detectDeviceClass(context: Context, smallestScreenWidthDp: Int): UiDeviceCla
     if (isTvMode || (hasLeanback && !hasTouch)) {
         return UiDeviceClass.TV
     }
-    return if (smallestScreenWidthDp >= 600) UiDeviceClass.TABLET else UiDeviceClass.PHONE
+    return if (smallestScreenWidthDp >= 600 || screenWidthDp >= 600) UiDeviceClass.TABLET else UiDeviceClass.PHONE
 }
 
 @Composable
@@ -656,8 +695,8 @@ fun QzyriumTheme(
     val context = LocalContext.current
     val view = LocalView.current
     val config = LocalConfiguration.current
-    val deviceClass = remember(context, config.smallestScreenWidthDp) {
-        detectDeviceClass(context, config.smallestScreenWidthDp)
+    val deviceClass = remember(context, config.smallestScreenWidthDp, config.screenWidthDp) {
+        detectDeviceClass(context, config.smallestScreenWidthDp, config.screenWidthDp)
     }
     val isRu = language.startsWith("ru", ignoreCase = true)
 

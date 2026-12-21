@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,7 @@ fun QrScannerDialog(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val c = LocalQzyriumColors.current
+    val currentOnScanned by rememberUpdatedState(onScanned)
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -79,6 +81,7 @@ fun QrScannerDialog(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasCameraPermission = granted
+        if (granted) cameraError = null
     }
 
     LaunchedEffect(Unit) {
@@ -91,8 +94,10 @@ fun QrScannerDialog(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasCameraPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                     PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = granted
+                if (granted) cameraError = null
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -107,7 +112,6 @@ fun QrScannerDialog(
     DisposableEffect(Unit) {
         onDispose {
             disposed.set(true)
-            runCatching { boundProvider.getAndSet(null)?.unbindAll() }
             analyzerExecutor.shutdown()
         }
     }
@@ -156,7 +160,20 @@ fun QrScannerDialog(
                     fontSize = 15.sp,
                     color = c.destructive,
                 )
+                QzyriumFocusableChip(
+                    label = tr("Повторить", "Retry"),
+                    active = true,
+                    onClick = {
+                        delivered.set(false)
+                        cameraError = null
+                    },
+                )
             } else {
+                DisposableEffect(lifecycleOwner) {
+                    onDispose {
+                        runCatching { boundProvider.getAndSet(null)?.unbindAll() }
+                    }
+                }
                 val unavailableMsg = tr(
                     "Не удалось открыть камеру на этом устройстве.",
                     "Could not open a camera on this device.",
@@ -257,7 +274,7 @@ fun QrScannerDialog(
                                                 if (!text.isNullOrBlank() && delivered.compareAndSet(false, true)) {
                                                     ContextCompat.getMainExecutor(ctx).execute {
                                                         if (!disposed.get()) {
-                                                            onScanned(text)
+                                                            currentOnScanned(text)
                                                         }
                                                     }
                                                 }

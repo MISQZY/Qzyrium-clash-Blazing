@@ -173,6 +173,21 @@ data class ProxyGroup(
     val hidden: Boolean = false,
 )
 
+fun List<ProxyGroup>.visibleGroups(mode: RoutingMode = RoutingMode.RULE): List<ProxyGroup> =
+    filter { g ->
+        !g.hidden &&
+            g.name != "DIRECT" &&
+            g.name != "REJECT" &&
+            (mode == RoutingMode.GLOBAL || g.name != "GLOBAL")
+    }
+
+fun List<ProxyGroup>.primaryProxyTarget(mode: RoutingMode = RoutingMode.RULE): String {
+    val visible = visibleGroups(mode)
+    return visible.firstOrNull { g -> g.name != "GLOBAL" }?.name
+        ?: visible.firstOrNull()?.name
+        ?: "PROXY"
+}
+
 @Serializable
 data class ProxyNodeInfo(
     val name: String,

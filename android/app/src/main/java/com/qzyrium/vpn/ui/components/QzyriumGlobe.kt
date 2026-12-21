@@ -73,8 +73,8 @@ fun QzyriumGlobe(
         }
     }
 
-    val geom = remember(globeLocations, isRu) {
-        buildGlobeGeometry(globeLocations, isRu)
+    val geom = remember(globeLocations, isRu, points) {
+        buildGlobeGeometry(globeLocations, isRu, points)
     }
 
     // Keep the last non-empty geometry during disconnect reverse-reveal animation
@@ -173,8 +173,8 @@ fun QzyriumGlobe(
     }
     val arcLinesBuf = remember { FloatArray((ARC_SEGS + 2) * 4) }
     val dashLinesBuf = remember { FloatArray((ARC_SEGS + 2) * 4) }
-    val endpointsBuf = remember { ArrayList<ProjectedEndpoint>(12) }
-    val placedLabelsBuf = remember { ArrayList<PlacedLabelBox>(12) }
+    val endpointsPool = remember { ArrayList<ProjectedEndpoint>(12) }
+    val placedLabelsPool = remember { ArrayList<PlacedLabelBox>(12) }
     val dyOffsetsBuf = remember { FloatArray(5) }
     val candidatesXBuf = remember { FloatArray(2) }
 
@@ -480,7 +480,7 @@ fun QzyriumGlobe(
                             val dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
                             val dashShift = (dashPhase * 0.25f)
 
-                            endpointsBuf.clear()
+                            var endpointCount = 0
 
                             for (route in activeGeom.routes) {
                                 val routeArgb = routeColorsArgb[Math.floorMod(route.colorIndex, routeColorsArgb.size)]
@@ -588,7 +588,8 @@ fun QzyriumGlobe(
 
                                     // Group endpoints sharing the same coordinates
                                     var merged = false
-                                    for (ep in endpointsBuf) {
+                                    for (epIdx in 0 until endpointCount) {
+                                        val ep = endpointsPool[epIdx]
                                         if (abs(ep.x - ex) < 2f && abs(ep.y - ey) < 2f) {
                                             ep.count++
                                             merged = true
@@ -596,22 +597,24 @@ fun QzyriumGlobe(
                                         }
                                     }
                                     if (!merged) {
-                                        endpointsBuf.add(
-                                            ProjectedEndpoint(
-                                                x = ex,
-                                                y = ey,
-                                                depth = depth,
-                                                colorArgb = routeArgb,
-                                                label = route.destinationLabel,
-                                                count = 1,
-                                            ),
-                                        )
+                                        val ep = if (endpointCount < endpointsPool.size) {
+                                            endpointsPool[endpointCount]
+                                        } else {
+                                            ProjectedEndpoint().also { endpointsPool.add(it) }
+                                        }
+                                        ep.x = ex
+                                        ep.y = ey
+                                        ep.depth = depth
+                                        ep.colorArgb = routeArgb
+                                        ep.route = route
+                                        ep.count = 1
+                                        endpointCount++
                                     }
                                 }
                             }
 
                             // Country destination labels with leader lines & overlap avoidance (matches `globe.rs`)
-                            if (endpointsBuf.isNotEmpty() && markersAlpha > 0.15f) {
+                            if (endpointCount > 0 && markersAlpha > 0.15f) {
                                 drawDestinationLabels(
                                     nc = nc,
                                     w = w,
@@ -619,8 +622,9 @@ fun QzyriumGlobe(
                                     density = this.density,
                                     markersAlpha = markersAlpha,
                                     labelTextArgb = labelTextColor.toArgb(),
-                                    endpointsBuf = endpointsBuf,
-                                    placedLabelsBuf = placedLabelsBuf,
+                                    endpointCount = endpointCount,
+                                    endpointsPool = endpointsPool,
+                                    placedLabelsPool = placedLabelsPool,
                                     dyOffsetsBuf = dyOffsetsBuf,
                                     candidatesXBuf = candidatesXBuf,
                                     leaderPaint = leaderPaint,

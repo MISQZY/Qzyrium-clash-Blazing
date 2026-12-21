@@ -32,10 +32,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -280,21 +282,41 @@ fun QrCodeCanvas(
             .background(Color.White)
             .padding(10.dp),
     ) {
-        Canvas(modifier = Modifier.size(size - 20.dp)) {
-            val n = matrix.size
-            val cell = this.size.width / n.toFloat()
-            for (r in 0 until n) {
-                for (col in 0 until n) {
-                    if (matrix[r][col]) {
-                        drawRect(
-                            color = Color.Black,
-                            topLeft = Offset(col * cell, r * cell),
-                            size = Size(cell + 0.5f, cell + 0.5f),
-                        )
+        Spacer(
+            modifier = Modifier
+                .size(size - 20.dp)
+                .drawWithCache {
+                    val n = matrix.size
+                    val cell = this.size.width / n.toFloat()
+                    val path = Path().apply {
+                        for (r in 0 until n) {
+                            val row = matrix[r]
+                            val top = r * cell
+                            val bottom = top + cell + 0.5f
+                            var col = 0
+                            while (col < n) {
+                                if (row[col]) {
+                                    val startCol = col
+                                    while (col < n && row[col]) col++
+                                    addRect(
+                                        Rect(
+                                            left = startCol * cell,
+                                            top = top,
+                                            right = col * cell + 0.5f,
+                                            bottom = bottom,
+                                        ),
+                                    )
+                                } else {
+                                    col++
+                                }
+                            }
+                        }
                     }
-                }
-            }
-        }
+                    onDrawBehind {
+                        drawPath(path = path, color = Color.Black)
+                    }
+                },
+        )
     }
 }
 
