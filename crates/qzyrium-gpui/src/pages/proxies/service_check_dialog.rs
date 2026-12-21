@@ -226,106 +226,112 @@ pub(super) fn render_service_check_dialog(
                                     .child(checking_lbl),
                             )
                     })
-                    .children(results.into_iter().enumerate().map(|(idx, res)| {
-                        let badge_tone = match res.status.as_str() {
-                            "available" => BadgeTone::Success,
-                            "restricted" | "challenged" => BadgeTone::Warning,
-                            _ => BadgeTone::Destructive,
-                        };
-                        let status_key = format!("serviceStatus_{}", res.status);
-                        let status_lbl = cx.t("proxies", &status_key);
-                        let detail_subtitle = [
-                            region_label(res.region.as_deref()),
-                            res.details.clone().unwrap_or_default(),
-                        ]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                        let delay_str = res
-                            .delay
-                            .map(|d| cx.t_args("proxies", "latency", &[("delay", &d.to_string())]));
+                    .when(!running, |col| {
+                        col.children(results.into_iter().enumerate().map(|(idx, res)| {
+                            let badge_tone = match res.status.as_str() {
+                                "available" => BadgeTone::Success,
+                                "restricted" | "challenged" => BadgeTone::Warning,
+                                _ => BadgeTone::Destructive,
+                            };
+                            let status_key = format!("serviceStatus_{}", res.status);
+                            let status_lbl = cx.t("proxies", &status_key);
+                            let detail_subtitle = [
+                                region_label(res.region.as_deref()),
+                                res.details.clone().unwrap_or_default(),
+                            ]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                            let delay_str = res.delay.map(|d| {
+                                cx.t_args("proxies", "latency", &[("delay", &d.to_string())])
+                            });
 
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .px(px(12.0))
-                            .py(px(9.0))
-                            .rounded(px(8.0))
-                            .bg(p.background)
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.0))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .text_color(p.foreground)
-                                            .child(render_emoji_text(
-                                                &res.name,
-                                                &emoji_paths,
-                                                13.0,
-                                            )),
-                                    )
-                                    .when(!detail_subtitle.is_empty(), |col| {
-                                        col.child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .px(px(12.0))
+                                .py(px(9.0))
+                                .rounded(px(8.0))
+                                .bg(p.background)
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
                                             div()
-                                                .id(SharedString::from(format!("svc-detail-{idx}")))
                                                 .w_full()
                                                 .min_w(px(0.0))
                                                 .truncate()
-                                                .text_size(px(10.5))
-                                                .font_family(crate::theme::mono_font(cx))
-                                                .text_color(p.muted_foreground)
-                                                .tooltip(app_tooltip(detail_subtitle.clone()))
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(p.foreground)
                                                 .child(render_emoji_text(
-                                                    &detail_subtitle,
+                                                    &res.name,
                                                     &emoji_paths,
-                                                    12.0,
+                                                    13.0,
                                                 )),
                                         )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .when_some(delay_str, |r, d| {
-                                        r.child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .font_family(crate::theme::mono_font(cx))
-                                                .text_color(p.muted_foreground)
-                                                .whitespace_nowrap()
-                                                .child(d),
-                                        )
-                                    })
-                                    .child(
-                                        badge_pill(&p, status_lbl, badge_tone, false)
-                                            .px(px(8.0))
-                                            .py(px(2.0))
-                                            .rounded(px(5.0))
-                                            .text_size(px(11.0))
-                                            .font_medium(),
-                                    ),
-                            )
-                    })),
+                                        .when(!detail_subtitle.is_empty(), |col| {
+                                            col.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "svc-detail-{idx}"
+                                                    )))
+                                                    .w_full()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .text_size(px(10.5))
+                                                    .font_family(crate::theme::mono_font(cx))
+                                                    .text_color(p.muted_foreground)
+                                                    .tooltip(app_tooltip(
+                                                        detail_subtitle.clone(),
+                                                    ))
+                                                    .child(render_emoji_text(
+                                                        &detail_subtitle,
+                                                        &emoji_paths,
+                                                        12.0,
+                                                    )),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .when_some(delay_str, |r, d| {
+                                            r.child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_family(crate::theme::mono_font(cx))
+                                                    .text_color(p.muted_foreground)
+                                                    .whitespace_nowrap()
+                                                    .child(d),
+                                            )
+                                        })
+                                        .child(
+                                            badge_pill(&p, status_lbl, badge_tone, false)
+                                                .px(px(8.0))
+                                                .py(px(2.0))
+                                                .rounded(px(5.0))
+                                                .text_size(px(11.0))
+                                                .font_medium(),
+                                        ),
+                                )
+                        }))
+                    }),
             )
             .child({
                 let st_recheck = state_entity.clone();

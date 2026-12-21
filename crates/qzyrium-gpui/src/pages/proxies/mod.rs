@@ -58,6 +58,7 @@ pub struct ProxiesPageView {
     expansion: HashMap<String, (bool, Instant)>,
     testing: HashSet<String>,
     results: HashMap<String, Instant>,
+    hovered_node: Option<String>,
     filter_cache: Option<CachedProxiesFilter>,
     _subs: Vec<Subscription>,
 }
@@ -85,6 +86,7 @@ impl ProxiesPageView {
             expansion: HashMap::new(),
             testing: HashSet::new(),
             results: HashMap::new(),
+            hovered_node: None,
             filter_cache: None,
             _subs: vec![sub1, sub2],
         }
@@ -93,6 +95,25 @@ impl ProxiesPageView {
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = gpui::Focusable::focus_handle(self.search_input.read(cx), cx);
         window.focus(&handle, cx);
+    }
+
+    pub(super) fn set_node_hover(&mut self, key: String, hovered: bool, cx: &mut Context<Self>) {
+        let changed = if hovered {
+            if self.hovered_node.as_deref() == Some(key.as_str()) {
+                false
+            } else {
+                self.hovered_node = Some(key);
+                true
+            }
+        } else if self.hovered_node.as_deref() == Some(key.as_str()) {
+            self.hovered_node = None;
+            true
+        } else {
+            false
+        };
+        if changed {
+            cx.notify();
+        }
     }
 
     fn build_proxy_list_rows(
@@ -715,6 +736,8 @@ impl Render for ProxiesPageView {
                     .when(has_groups && !no_matches, |el| {
                         let render_ctx = ProxyListRenderCtx {
                             state: state_for_list,
+                            view: cx.entity().clone(),
+                            hovered_node: self.hovered_node.clone(),
                             palette: p_list,
                             columns,
                             running,

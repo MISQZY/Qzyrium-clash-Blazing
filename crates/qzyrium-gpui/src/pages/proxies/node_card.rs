@@ -1,20 +1,69 @@
 //! Proxy node card, delay badge, and region label helpers.
 
+use super::ProxiesPageView;
 use crate::components::{app_tooltip, lucide_icon, render_emoji_text, render_latency_spinner};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder as _, px,
+    AnimationExt as _, App, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, StyledImage,
+    div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use std::collections::HashMap;
+
+fn wrap_svc_check_spring(
+    node_key: &str,
+    is_hovered: bool,
+    inner: gpui::Stateful<gpui::Div>,
+) -> gpui::AnyElement {
+    const BTN_W: f32 = 26.0;
+    const BTN_ML: f32 = 4.0;
+    let base = div()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_start();
+    if crate::components::reduced_motion() {
+        return if is_hovered {
+            base.w(px(BTN_W))
+                .ml(px(BTN_ML))
+                .child(inner.w(px(BTN_W)).flex_shrink_0())
+                .into_any_element()
+        } else {
+            base.w(px(0.0)).into_any_element()
+        };
+    }
+    let target = if is_hovered { 1.0_f32 } else { 0.0_f32 };
+    let spring = SpringAnimation::new(SpringConfig::new(500.0, 45.0, 1.0))
+        .to(target)
+        .with_epsilon(0.004);
+    base.with_spring(
+        SharedString::from(format!("proxy-svc-spring-{node_key}")),
+        spring,
+        move |el, value| {
+            let t = value.clamp(0.0, 1.0);
+            if t <= 0.002 {
+                el.w(px(0.0)).ml(px(0.0)).opacity(0.0)
+            } else {
+                el.w(px(BTN_W * t))
+                    .ml(px(BTN_ML * t))
+                    .opacity(t)
+                    .child(inner.w(px(BTN_W)).flex_shrink_0())
+            }
+        },
+    )
+    .into_any_element()
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_proxy_node_card(
     p: &QzyriumPalette,
     state_entity: Entity<AppState>,
+    view: &Entity<ProxiesPageView>,
+    hovered_node: Option<&str>,
     st_read: &AppState,
     group_name: &str,
     active_node: &str,
@@ -75,12 +124,15 @@ pub(super) fn render_proxy_node_card(
     let p_c = p.clone();
     let p_h = p.clone();
 
-    let id = SharedString::from(format!("proxy-node-{}:{}", group_name, node_name));
+    let node_key = format!("{}:{}", group_name, node_name);
+    let is_hovered = hovered_node == Some(node_key.as_str());
+    let id = SharedString::from(format!("proxy-node-{}", node_key));
     let mono = crate::theme::mono_font(cx);
     let show_services = running && node_meta.is_some() && !is_builtin && !is_nested_group;
+    let view_h = view.clone();
+    let key_h = node_key.clone();
     div()
         .id(id)
-        .group("proxy-node")
         .w_full()
         .min_w(px(0.0))
         .h(px(56.0))
@@ -110,6 +162,13 @@ pub(super) fn render_proxy_node_card(
             card.hover(move |st| {
                 st.bg(crate::theme::mix_hsla(p_h.muted, 0.72, p_h.card))
                     .border_color(p_h.border)
+            })
+        })
+        .when(show_services, |card| {
+            card.on_hover(move |hovered, _, cx| {
+                view_h.update(cx, |this, cx| {
+                    this.set_node_hover(key_h.clone(), *hovered, cx);
+                });
             })
         })
         .on_click(move |_, _, cx| {
@@ -184,41 +243,37 @@ pub(super) fn render_proxy_node_card(
                 ))
                 .when(show_services, |row| {
                     let p_sv = p_c.clone();
-                    row.child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "svc-check-{}:{}",
-                                group_name, nname_svc
-                            )))
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .ml(px(4.0))
-                            .flex_shrink_0()
-                            .opacity(0.0)
-                            .group_hover("proxy-node", |st| st.opacity(1.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .tooltip(app_tooltip(cx.t_args(
-                                "proxies",
-                                "checkNodeServices",
-                                &[("name", node_name)],
-                            )))
-                            .hover(move |st| st.bg(p_sv.muted))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                st_svc.update(cx, |s, cx| {
-                                    s.run_service_check(
-                                        nname_svc.clone(),
-                                        ServiceCheckTab::GeoCheck,
-                                        cx,
-                                    );
-                                });
-                            })
-                            .child(lucide_icon("globe", px(14.0), p_c.muted_foreground)),
-                    )
+                    let svc_btn = div()
+                        .id(SharedString::from(format!(
+                            "svc-check-{}:{}",
+                            group_name, nname_svc
+                        )))
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.0))
+                        .cursor_pointer()
+                        .tooltip(app_tooltip(cx.t_args(
+                            "proxies",
+                            "checkNodeServices",
+                            &[("name", node_name)],
+                        )))
+                        .hover(move |st| st.bg(p_sv.muted))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            st_svc.update(cx, |s, cx| {
+                                s.run_service_check(
+                                    nname_svc.clone(),
+                                    ServiceCheckTab::GeoCheck,
+                                    cx,
+                                );
+                            });
+                        })
+                        .child(lucide_icon("globe", px(14.0), p_c.muted_foreground));
+                    row.child(wrap_svc_check_spring(&node_key, is_hovered, svc_btn))
                 }),
         )
 }

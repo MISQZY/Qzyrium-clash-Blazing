@@ -1,5 +1,6 @@
 //! Accordion group header and multi-column proxy node grid row rendering for ProxiesPage.
 
+use super::ProxiesPageView;
 use super::node_card::render_proxy_node_card;
 use crate::components::{lucide_icon, render_emoji_text, stable_label};
 use crate::i18n::ActiveI18n;
@@ -36,6 +37,8 @@ pub(super) enum ProxyListRow {
 
 pub(super) struct ProxyListRenderCtx {
     pub state: Entity<AppState>,
+    pub view: Entity<ProxiesPageView>,
+    pub hovered_node: Option<String>,
     pub palette: QzyriumPalette,
     pub columns: usize,
     pub running: bool,
@@ -329,6 +332,8 @@ pub(super) fn render_proxy_list_row(
                     render_proxy_node_card(
                         &ctx.palette,
                         ctx.state.clone(),
+                        &ctx.view,
+                        ctx.hovered_node.as_deref(),
                         st_read,
                         group_name,
                         active_node,
