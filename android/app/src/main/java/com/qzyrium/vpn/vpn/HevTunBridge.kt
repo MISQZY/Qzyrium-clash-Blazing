@@ -34,6 +34,8 @@ object HevTunBridge {
             appendLine("misc:")
             // 24 KiB coroutine stack cuts per-socket native RAM by ~70% vs default 80 KiB
             appendLine("  task-stack-size: 24576")
+            // 32 KiB TCP buffer halves per-socket lwIP RAM vs default 64 KiB over loopback.
+            appendLine("  tcp-buffer-size: 32768")
             appendLine("  connect-timeout: 5000")
             // Separate TCP vs UDP idle timeouts:
             // - TCP 5 min keeps persistent push/messaging sockets (FCM, Telegram) alive without reconnect storms.

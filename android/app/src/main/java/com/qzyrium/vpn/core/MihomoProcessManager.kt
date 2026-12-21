@@ -242,7 +242,7 @@ class MihomoProcessManager(private val context: Context) {
             // while still bounding heap & OS threads so Android LMK doesn't kill the :vpn process.
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val lowRam = am?.isLowRamDevice == true
-            env["GOGC"] = if (lowRam) "50" else "80"
+            env["GOGC"] = if (lowRam) "75" else "100"
             env["GOMEMLIMIT"] = if (lowRam) "48MiB" else "96MiB"
             env["GOMAXPROCS"] = Runtime.getRuntime().availableProcessors().coerceIn(1, 2).toString()
             env["MALLOC_ARENA_MAX"] = "2"

@@ -70,6 +70,9 @@ class NativeCore {
             "geodata-loader",
             "geo-auto-update",
             "tcp-concurrent",
+            "disable-keep-alive",
+            "geosite-matcher",
+            "profile",
             "keep-alive-idle",
             "keep-alive-interval",
         )
@@ -1144,8 +1147,13 @@ class NativeCore {
                 appendLine("geodata-loader: memconservative")
                 appendLine("geo-auto-update: false")
                 appendLine("tcp-concurrent: false")
+                appendLine("disable-keep-alive: true")
+                appendLine("geosite-matcher: succinct")
                 appendLine("keep-alive-idle: 600")
                 appendLine("keep-alive-interval: 60")
+                appendLine("profile:")
+                appendLine("  store-selected: false")
+                appendLine("  store-fake-ip: false")
                 appendLine("tun:")
                 appendLine("  enable: false")
                 appendLine()

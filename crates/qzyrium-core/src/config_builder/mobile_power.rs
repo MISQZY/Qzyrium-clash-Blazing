@@ -29,14 +29,19 @@ pub(super) fn apply_mobile_power_save(settings: &Json, doc: &mut Json) {
         // Force-disable Happy-Eyeballs parallel TCP dialing on mobile so every outbound dial
         // does not multiply cellular radio wakeups, TLS handshakes, and sockets.
         doc["tcp-concurrent"] = json!(false);
-        // HevTunBridge mapdns already handles Fake-IP in RAM on Android; avoid flash disk
-        // writes on every DNS lookup by disabling Mihomo's cache.db fake-ip persistence.
+        // Prevent remote profiles from re-enabling TCP keep-alive probes on mobile radios.
+        doc["disable-keep-alive"] = json!(true);
+        // Use Mihomo's succinct domain trie matcher to shrink Go heap & GC cycles for GEOSITE rules.
+        doc["geosite-matcher"] = json!("succinct");
+        // HevTunBridge mapdns / Direct TUN fake-ip handles mappings in RAM on Android, and Qzyrium
+        // already persists selectedGroupProxies in settings.json; disable cache.db bbolt flash writes.
         if let Some(prof) = doc.as_object_mut().and_then(|m| {
             m.entry("profile".to_string())
                 .or_insert_with(|| json!({}))
                 .as_object_mut()
         }) {
             prof.insert("store-fake-ip".to_string(), json!(false));
+            prof.insert("store-selected".to_string(), json!(false));
         }
         // Enforce lazy health-checks and >= configured interval (default 600s) on auto-testing
         // groups/providers so Mihomo never wakes the cellular radio every 60-300s while idle in Doze.
@@ -221,8 +226,11 @@ rules:
         assert_eq!(parsed["keep-alive-idle"], 600);
         assert_eq!(parsed["keep-alive-interval"], 60);
         assert_eq!(parsed["tcp-concurrent"], false);
+        assert_eq!(parsed["disable-keep-alive"], true);
+        assert_eq!(parsed["geosite-matcher"], "succinct");
         assert_eq!(parsed["geo-auto-update"], false);
         assert_eq!(parsed["profile"]["store-fake-ip"], false);
+        assert_eq!(parsed["profile"]["store-selected"], false);
         assert_eq!(parsed["proxy-groups"][0]["lazy"], true);
         assert_eq!(parsed["proxy-groups"][0]["interval"], 600);
         assert_eq!(parsed["proxy-providers"]["sub"]["interval"], 21600);

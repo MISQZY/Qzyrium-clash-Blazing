@@ -15,6 +15,21 @@ fn default_sniffer_config() -> Json {
     })
 }
 
+fn default_mobile_sniffer_config() -> Json {
+    // Both HEV mapdns and Direct TUN fake-ip already supply domains; omit QUIC sniffing
+    // on mobile to avoid AEAD-decrypting HTTP/3 Initial frames in Go on every UDP:443 flow.
+    json!({
+        "enable": true,
+        "parse-pure-ip": true,
+        "override-destination": true,
+        "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.apple.com"],
+        "sniff": {
+            "HTTP": { "ports": [80, "8080-8880"], "override-destination": true },
+            "TLS": { "ports": [443, 8443] }
+        }
+    })
+}
+
 fn is_unsafe_dns_listen(raw: &str, strip_port_53: bool) -> bool {
     let lower = raw.trim().to_ascii_lowercase();
     let mut t = lower.as_str();
@@ -272,7 +287,11 @@ pub(super) fn apply_tun_and_fakeip(
 
         // Ensure sniffer is active in TUN mode if user hasn't explicitly disabled it
         if doc.get("sniffer").is_none() {
-            doc["sniffer"] = default_sniffer_config();
+            doc["sniffer"] = if mobile_power_save {
+                default_mobile_sniffer_config()
+            } else {
+                default_sniffer_config()
+            };
         }
     } else {
         if let Some(tun_map) = doc.get_mut("tun").and_then(|v| v.as_object_mut()) {
@@ -297,7 +316,7 @@ pub(super) fn apply_tun_and_fakeip(
                 }
             }
             if doc.get("sniffer").is_none() {
-                doc["sniffer"] = default_sniffer_config();
+                doc["sniffer"] = default_mobile_sniffer_config();
             }
         }
     }
@@ -306,6 +325,15 @@ pub(super) fn apply_tun_and_fakeip(
     // mobilePowerSave, or settings.kernel.dns overrides.
     if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
         strip_unsafe_dns_listen(dns_map, mobile_power_save);
+        if mobile_power_save {
+            // Higher hit ratio DNS cache and fewer wasted host-file/H3 probes on mobile.
+            dns_map
+                .entry("cache-algorithm".to_string())
+                .or_insert_with(|| json!("arc"));
+            dns_map.insert("use-hosts".to_string(), json!(false));
+            dns_map.insert("use-system-hosts".to_string(), json!(false));
+            dns_map.insert("prefer-h3".to_string(), json!(false));
+        }
     }
 }
 
@@ -518,5 +546,45 @@ rules:
             .unwrap();
         let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
         assert_eq!(doc["dns"]["ipv6"], false);
+    }
+
+    #[test]
+    fn mobile_sniffer_omits_quic_and_mobile_dns_applies_power_tuning() {
+        let mobile_settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "mobilePowerSave": true,
+                "tun": { "enable": false }
+            }
+        });
+        let profile = "proxies: []\ndns:\n  enable: true\n  use-hosts: true\n  use-system-hosts: true\n  prefer-h3: true\nrules:\n  - MATCH,DIRECT\n";
+        let rendered_mobile = ActiveConfigBuilder::from_settings(mobile_settings)
+            .render(profile)
+            .unwrap();
+        let mobile_doc: serde_json::Value = serde_yaml::from_str(&rendered_mobile).unwrap();
+        assert_eq!(mobile_doc["sniffer"]["enable"], true);
+        assert!(mobile_doc["sniffer"]["sniff"].get("HTTP").is_some());
+        assert!(mobile_doc["sniffer"]["sniff"].get("TLS").is_some());
+        assert!(mobile_doc["sniffer"]["sniff"].get("QUIC").is_none());
+        assert_eq!(mobile_doc["dns"]["cache-algorithm"], "arc");
+        assert_eq!(mobile_doc["dns"]["use-hosts"], false);
+        assert_eq!(mobile_doc["dns"]["use-system-hosts"], false);
+        assert_eq!(mobile_doc["dns"]["prefer-h3"], false);
+
+        // Desktop keeps QUIC sniffing intact.
+        let desktop_settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "mobilePowerSave": false,
+                "tun": { "enable": true }
+            }
+        });
+        let rendered_desktop = ActiveConfigBuilder::from_settings(desktop_settings)
+            .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+            .unwrap();
+        let desktop_doc: serde_json::Value = serde_yaml::from_str(&rendered_desktop).unwrap();
+        assert!(desktop_doc["sniffer"]["sniff"].get("QUIC").is_some());
     }
 }
