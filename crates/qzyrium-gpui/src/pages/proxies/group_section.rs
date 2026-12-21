@@ -106,8 +106,6 @@ pub(super) enum ProxyListRow {
         expanded: bool,
         empty: bool,
         rotation: f32,
-        is_testing: bool,
-        test_progress: Option<(usize, usize)>,
     },
     NodeRow {
         group_name: String,
@@ -153,9 +151,9 @@ pub(super) fn render_proxy_list_row(
             expanded,
             empty,
             rotation,
-            is_testing,
-            test_progress,
         } => {
+            let is_testing = st_read.proxies_ui.testing_groups.contains(name);
+            let test_progress = st_read.proxies_ui.testing_group_progress.get(name).copied();
             let gname_toggle = name.clone();
             let gname_test = name.clone();
             let st_toggle = ctx.state.clone();
@@ -309,7 +307,7 @@ pub(super) fn render_proxy_list_row(
                         )
                         .child({
                             let p_h = p_c.clone();
-                            let grp_busy = *is_testing || testing_all;
+                            let grp_busy = is_testing || testing_all;
                             let disabled = grp_busy || *empty;
                             div()
                                 .flex()
@@ -381,7 +379,7 @@ pub(super) fn render_proxy_list_row(
                                         )),
                                 )
                         })
-                        .when_some(*test_progress, |hdr, (done, total)| {
+                        .when_some(test_progress, |hdr, (done, total)| {
                             let frac = if total > 0 {
                                 (done as f32 / total as f32).clamp(0.05, 1.0)
                             } else {

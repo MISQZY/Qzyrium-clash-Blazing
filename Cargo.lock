@@ -5536,6 +5536,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "futures-util",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

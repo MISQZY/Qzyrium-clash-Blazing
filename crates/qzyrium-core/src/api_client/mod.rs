@@ -10,7 +10,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 use wire::{ConnectionRows, ProxyRows, RuleRows};
 
 #[derive(Clone)]
@@ -311,28 +310,24 @@ impl MihomoApiClient {
         timeout: Option<u64>,
         concurrency: usize,
     ) -> Vec<(String, u32)> {
-        let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 32)));
-        let mut handles = Vec::with_capacity(names.len());
-        for name in names {
-            let permit_sem = sem.clone();
-            let api = self.clone();
-            let u = url.clone();
-            handles.push(tokio::spawn(async move {
-                let _permit = permit_sem.acquire().await;
-                let delay = api
-                    .test_delay(&name, u.as_deref(), timeout)
-                    .await
-                    .unwrap_or(0);
-                (name, delay)
-            }));
-        }
-        let mut results = Vec::with_capacity(handles.len());
-        for h in handles {
-            if let Ok(res) = h.await {
-                results.push(res);
-            }
-        }
-        results
+        use futures_util::stream::{self, StreamExt};
+
+        let limit = concurrency.clamp(1, 32);
+        stream::iter(names)
+            .map(|name| {
+                let api = self.clone();
+                let u = url.clone();
+                async move {
+                    let delay = api
+                        .test_delay(&name, u.as_deref(), timeout)
+                        .await
+                        .unwrap_or(0);
+                    (name, delay)
+                }
+            })
+            .buffer_unordered(limit)
+            .collect()
+            .await
     }
 
     pub async fn get_rules(&self) -> Result<Vec<RuleItem>> {

@@ -118,6 +118,8 @@ pub struct AppState {
     pub effective_core: EffectiveCoreSummary,
     pub proxies_ui: ProxiesUiState,
     pub proxies_version: u64,
+    pub delays_version: u64,
+    ping_limiter: Option<(usize, Arc<tokio::sync::Semaphore>)>,
     proxies_request: u64,
     pub(crate) proxy_select_inflight: HashMap<String, ProxySelectFlight>,
     pub profiles_ui: ProfilesUiState,
@@ -292,6 +294,8 @@ impl AppState {
             effective_core: EffectiveCoreSummary::default(),
             proxies_ui: ProxiesUiState::default(),
             proxies_version: 0,
+            delays_version: 0,
+            ping_limiter: None,
             proxies_request: 0,
             proxy_select_inflight: HashMap::new(),
             profiles_ui: ProfilesUiState {

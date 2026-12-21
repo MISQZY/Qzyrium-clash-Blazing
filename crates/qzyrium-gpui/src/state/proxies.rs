@@ -543,12 +543,26 @@ impl AppState {
         (test_url, timeout, concurrency)
     }
 
+    fn shared_ping_semaphore(&mut self, concurrency: usize) -> Arc<tokio::sync::Semaphore> {
+        let limit = concurrency.clamp(1, 32);
+        if let Some((cur_limit, ref sem)) = self.ping_limiter {
+            if cur_limit == limit {
+                return sem.clone();
+            }
+        }
+        let sem = Arc::new(tokio::sync::Semaphore::new(limit));
+        self.ping_limiter = Some((limit, sem.clone()));
+        sem
+    }
+
     fn run_batch_delay_test(
         &mut self,
         nodes: Vec<String>,
         group_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        use futures_util::stream::{self, StreamExt};
+
         let total = nodes.len();
         if total == 0 {
             return;
@@ -569,61 +583,124 @@ impl AppState {
         for n in &nodes {
             self.proxies_ui.testing_nodes.insert(n.clone());
         }
+        self.delays_version = self.delays_version.wrapping_add(1);
         cx.notify();
 
         let (test_url, timeout, concurrency) = self.delay_test_config();
+        let limit = concurrency.clamp(1, 32);
+        let shared_sem = self.shared_ping_semaphore(limit);
         let api_client = self.services.api_client.clone();
         let tokio = self.services.tokio.clone();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, u32)>();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, u32)>(256);
 
         tokio.spawn(async move {
-            let sem = Arc::new(tokio::sync::Semaphore::new(concurrency.clamp(1, 32)));
-            for name in nodes {
-                let permit_sem = sem.clone();
-                let api = api_client.clone();
-                let u = test_url.clone();
-                let tx_i = tx.clone();
-                tokio::spawn(async move {
-                    let _permit = permit_sem.acquire().await;
-                    let delay = api
-                        .test_delay(&name, Some(u.as_str()), Some(timeout))
-                        .await
-                        .unwrap_or(0);
-                    let _ = tx_i.send((name, delay));
-                });
-            }
+            stream::iter(nodes)
+                .for_each_concurrent(limit, |name| {
+                    let permit_sem = shared_sem.clone();
+                    let api = api_client.clone();
+                    let u = test_url.clone();
+                    let tx_i = tx.clone();
+                    async move {
+                        if tx_i.is_closed() {
+                            return;
+                        }
+                        let delay_opt = tokio::select! {
+                            biased;
+                            _ = tx_i.closed() => return,
+                            res = async {
+                                let _permit = permit_sem.acquire().await.ok()?;
+                                if tx_i.is_closed() {
+                                    return None;
+                                }
+                                Some(
+                                    api.test_delay(&name, Some(u.as_str()), Some(timeout))
+                                        .await
+                                        .unwrap_or(0),
+                                )
+                            } => res,
+                        };
+                        if let Some(delay) = delay_opt {
+                            let _ = tx_i.send((name, delay)).await;
+                        }
+                    }
+                })
+                .await;
         });
 
-        cx.spawn(async move |this, cx| {
-            while let Some(first) = rx.recv().await {
-                let mut batch = vec![first];
-                while let Ok(item) = rx.try_recv() {
-                    batch.push(item);
+        let flush_batch = move |batch: Vec<(String, u32)>,
+                           group_ref: &Option<String>,
+                           s: &mut AppState,
+                           cx: &mut Context<AppState>| {
+            if s.session_gen != session_gen {
+                return false;
+            }
+            let done_inc = batch.len();
+            for (name, delay) in batch {
+                s.proxies_ui.testing_nodes.remove(&name);
+                s.proxies_ui
+                    .delays
+                    .insert(name, if delay > 0 { delay as i64 } else { -1 });
+            }
+            if let Some(group) = group_ref {
+                if let Some((done, tot)) = s.proxies_ui.testing_group_progress.get_mut(group) {
+                    *done = (*done + done_inc).min(*tot);
                 }
+            }
+            s.delays_version = s.delays_version.wrapping_add(1);
+            cx.notify();
+            true
+        };
+
+        cx.spawn(async move |this, cx| {
+            let mut batch: Vec<(String, u32)> = Vec::new();
+            let mut last_flush = std::time::Instant::now();
+            const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+
+            while let Some(first) = rx.recv().await {
+                batch.push(first);
+                while batch.len() < 256 {
+                    match rx.try_recv() {
+                        Ok(item) => batch.push(item),
+                        Err(_) => break,
+                    }
+                }
+                if last_flush.elapsed() >= FLUSH_INTERVAL || batch.len() >= 32 {
+                    let to_flush = std::mem::take(&mut batch);
+                    let group_ref = group_name.clone();
+                    let keep_going = this
+                        .update(cx, |s, cx| flush_batch(to_flush, &group_ref, s, cx))
+                        .unwrap_or(false);
+                    if !keep_going {
+                        return;
+                    }
+                    last_flush = std::time::Instant::now();
+                } else {
+                    cx.background_executor()
+                        .timer(FLUSH_INTERVAL.saturating_sub(last_flush.elapsed()))
+                        .await;
+                    while batch.len() < 256 {
+                        match rx.try_recv() {
+                            Ok(item) => batch.push(item),
+                            Err(_) => break,
+                        }
+                    }
+                    let to_flush = std::mem::take(&mut batch);
+                    let group_ref = group_name.clone();
+                    let keep_going = this
+                        .update(cx, |s, cx| flush_batch(to_flush, &group_ref, s, cx))
+                        .unwrap_or(false);
+                    if !keep_going {
+                        return;
+                    }
+                    last_flush = std::time::Instant::now();
+                }
+            }
+
+            if !batch.is_empty() {
+                let to_flush = std::mem::take(&mut batch);
                 let group_ref = group_name.clone();
                 let keep_going = this
-                    .update(cx, |s, cx| {
-                        if s.session_gen != session_gen {
-                            return false;
-                        }
-                        let done_inc = batch.len();
-                        for (name, delay) in batch {
-                            s.proxies_ui.testing_nodes.remove(&name);
-                            s.proxies_ui
-                                .delays
-                                .insert(name, if delay > 0 { delay as i64 } else { -1 });
-                        }
-                        if let Some(ref group) = group_ref {
-                            if let Some((done, tot)) =
-                                s.proxies_ui.testing_group_progress.get_mut(group)
-                            {
-                                *done = (*done + done_inc).min(*tot);
-                            }
-                        }
-                        s.proxies_version = s.proxies_version.wrapping_add(1);
-                        cx.notify();
-                        true
-                    })
+                    .update(cx, |s, cx| flush_batch(to_flush, &group_ref, s, cx))
                     .unwrap_or(false);
                 if !keep_going {
                     return;
@@ -646,7 +723,7 @@ impl AppState {
                 for n in &requested_nodes {
                     s.proxies_ui.testing_nodes.remove(n);
                 }
-                s.proxies_version = s.proxies_version.wrapping_add(1);
+                s.delays_version = s.delays_version.wrapping_add(1);
                 s.recompute_globe_locations();
                 cx.notify();
             });
@@ -655,6 +732,9 @@ impl AppState {
     }
 
     pub fn test_node_delay(&mut self, node: String, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running || self.proxies_ui.testing_nodes.contains(&node) {
+            return;
+        }
         let session_gen = self.session_gen;
         self.proxies_ui.testing_nodes.insert(node.clone());
         cx.notify();
@@ -679,7 +759,7 @@ impl AppState {
                     _ => -1,
                 };
                 s.proxies_ui.delays.insert(node, val);
-                s.proxies_version = s.proxies_version.wrapping_add(1);
+                s.delays_version = s.delays_version.wrapping_add(1);
                 s.recompute_globe_locations();
                 cx.notify();
             },
@@ -687,7 +767,13 @@ impl AppState {
     }
 
     pub fn test_group_delay(&mut self, group_name: String, cx: &mut Context<Self>) {
-        let Some(nodes) = self
+        if self.core_status != CoreState::Running
+            || self.proxies_ui.testing_all
+            || self.proxies_ui.testing_groups.contains(&group_name)
+        {
+            return;
+        }
+        let Some(raw_nodes) = self
             .proxies_ui
             .groups
             .iter()
@@ -696,6 +782,21 @@ impl AppState {
         else {
             return;
         };
+        let mut unique = HashSet::new();
+        let nodes: Vec<String> = raw_nodes
+            .into_iter()
+            .filter(|n| {
+                let up = n.to_ascii_uppercase();
+                !matches!(
+                    up.as_str(),
+                    "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+                ) && !self.proxies_ui.testing_nodes.contains(n)
+                    && unique.insert(n.clone())
+            })
+            .collect();
+        if nodes.is_empty() {
+            return;
+        }
         self.run_batch_delay_test(nodes, Some(group_name), cx);
     }
 

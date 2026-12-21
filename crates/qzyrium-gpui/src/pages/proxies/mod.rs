@@ -37,6 +37,7 @@ use std::time::Instant;
 #[derive(Clone, PartialEq, Eq)]
 struct ProxiesFilterCacheKey {
     proxies_version: u64,
+    effective_delays_version: u64,
     mode: VpnMode,
     active_display_mode: String,
     search_query: String,
@@ -56,8 +57,6 @@ struct CachedProxyRows {
     expansion_gen: u64,
     columns: usize,
     expanded_snapshot: HashSet<String>,
-    testing_groups_snapshot: HashSet<String>,
-    testing_progress_snapshot: HashMap<String, (usize, usize)>,
     animating: bool,
     rows: Rc<Vec<ProxyListRow>>,
     has_groups: bool,
@@ -156,8 +155,14 @@ impl ProxiesPageView {
         let only_pinned = s.proxies_ui.only_pinned;
         let pinned = &s.proxies_ui.pinned_nodes;
 
+        let effective_delays_version = if sort_mode == ProxySortMode::Latency || only_available {
+            s.delays_version
+        } else {
+            0
+        };
         let cache_key = ProxiesFilterCacheKey {
             proxies_version: s.proxies_version,
+            effective_delays_version,
             mode,
             active_display_mode,
             search_query: search_query.clone(),
@@ -172,8 +177,6 @@ impl ProxiesPageView {
                 && cached.filter_key == cache_key
                 && cached.expansion_gen == self.expansion_gen
                 && cached.columns == columns
-                && cached.testing_groups_snapshot == s.proxies_ui.testing_groups
-                && cached.testing_progress_snapshot == s.proxies_ui.testing_group_progress
             {
                 return (cached.rows.clone(), cached.has_groups, cached.all_expanded);
             }
@@ -234,16 +237,16 @@ impl ProxiesPageView {
 
                 match sort_mode {
                     ProxySortMode::Name => {
-                        filtered_nodes.sort_by_key(|name| name.to_lowercase());
+                        filtered_nodes.sort_by_cached_key(|name| name.to_ascii_lowercase());
                     }
                     ProxySortMode::Latency => {
-                        filtered_nodes.sort_by_key(|name| {
+                        filtered_nodes.sort_by_cached_key(|name| {
                             let d = match s.proxies_ui.delays.get(name).copied() {
                                 Some(d) if d > 0 => d,
                                 None => 999_998,
                                 Some(_) => 999_999,
                             };
-                            (d, name.to_lowercase())
+                            (d, name.to_ascii_lowercase())
                         });
                     }
                     ProxySortMode::Default => {}
@@ -292,7 +295,6 @@ impl ProxiesPageView {
 
             let is_expanded =
                 !search_query.is_empty() || s.proxies_ui.expanded_groups.contains(&group.name);
-            let is_testing = s.proxies_ui.testing_groups.contains(&group.name);
 
             // Track transitions by group so virtualized rows do not replay when scrolling.
             let elapsed = match self.expansion.get_mut(&group.name) {
@@ -331,8 +333,6 @@ impl ProxiesPageView {
                 expanded: is_expanded,
                 empty: filtered_nodes.is_empty(),
                 rotation,
-                is_testing,
-                test_progress: s.proxies_ui.testing_group_progress.get(&group.name).copied(),
             });
 
             let header_index = rows.len() - 1;
@@ -374,8 +374,6 @@ impl ProxiesPageView {
             expansion_gen: self.expansion_gen,
             columns,
             expanded_snapshot: s.proxies_ui.expanded_groups.clone(),
-            testing_groups_snapshot: s.proxies_ui.testing_groups.clone(),
-            testing_progress_snapshot: s.proxies_ui.testing_group_progress.clone(),
             animating,
             rows: rows.clone(),
             has_groups,
