@@ -26,6 +26,7 @@ import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,7 +40,9 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_WIDGET_TOGGLE = "com.qzyrium.vpn.action.WIDGET_TOGGLE"
         const val ACTION_WIDGET_CONNECT = "com.qzyrium.vpn.action.WIDGET_CONNECT"
+        private const val TAG = "QzyriumAppWidget"
         private const val WIDGET_FALLBACK_NOTIFICATION_ID = 1043
+        internal val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         internal fun isVpnProcess(): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -54,29 +57,37 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
 
         fun requestWidgetSync(context: Context) {
             val appCtx = context.applicationContext
-            runCatching {
-                val mgr = AppWidgetManager.getInstance(appCtx) ?: return
-                val ids = mgr.getAppWidgetIds(
-                    ComponentName(appCtx, QzyriumAppWidgetProvider::class.java),
-                )
-                if (ids.isEmpty()) return
-                val views = buildRemoteViews(appCtx)
-                for (id in ids) {
-                    mgr.updateAppWidget(id, views)
+            widgetScope.launch {
+                runCatching {
+                    val mgr = AppWidgetManager.getInstance(appCtx) ?: return@launch
+                    val ids = mgr.getAppWidgetIds(
+                        ComponentName(appCtx, QzyriumAppWidgetProvider::class.java),
+                    )
+                    if (ids.isEmpty()) return@launch
+                    val views = buildRemoteViews(appCtx)
+                    for (id in ids) {
+                        mgr.updateAppWidget(id, views)
+                    }
                 }
             }
         }
 
-        internal fun showConnectFallbackNotification(context: Context, hasProfile: Boolean) {
+        internal fun showConnectFallbackNotification(
+            context: Context,
+            hasProfile: Boolean,
+            language: String? = null,
+        ) {
             val appCtx = context.applicationContext
+            val resolvedLang = language ?: runCatching { AppRepository(appCtx).loadSettings().language }.getOrDefault("")
+            val locCtx = localizedContext(appCtx, resolvedLang)
             val nm = appCtx.getSystemService(NotificationManager::class.java) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     AppConstants.VPN_NOTIFICATION_CHANNEL_ID,
-                    appCtx.getString(R.string.vpn_channel_name),
+                    locCtx.getString(R.string.vpn_channel_name),
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = appCtx.getString(R.string.vpn_channel_desc)
+                    description = locCtx.getString(R.string.vpn_channel_desc)
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
@@ -99,8 +110,8 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
             )
             val notification = NotificationCompat.Builder(appCtx, AppConstants.VPN_NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_vpn_tile)
-                .setContentTitle(appCtx.getString(R.string.widget_open_to_connect_title))
-                .setContentText(appCtx.getString(R.string.widget_open_to_connect_body))
+                .setContentTitle(locCtx.getString(R.string.widget_open_to_connect_title))
+                .setContentText(locCtx.getString(R.string.widget_open_to_connect_body))
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()
@@ -117,6 +128,7 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
             }
             val repo = AppRepository(context)
             val settings = runCatching { repo.loadSettings() }.getOrElse { AppSettings() }
+            val locCtx = localizedContext(context, settings.language)
             val (activeId, profiles) = runCatching { repo.loadProfiles() }.getOrDefault(null to emptyList())
             val activeProfile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
             val hasProfile = activeProfile != null &&
@@ -130,34 +142,34 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
                 snap.activeProfileName
             } else {
                 activeProfile?.name?.takeIf { it.isNotBlank() }
-                    ?: snap.activeProfileName.ifBlank { context.getString(R.string.app_name) }
+                    ?: snap.activeProfileName.ifBlank { locCtx.getString(R.string.app_name) }
             }
             val visual = when (snap.state) {
                 VpnConnectionState.CONNECTED -> WidgetVisual(
-                    statusText = context.getString(R.string.vpn_status_connected),
+                    statusText = locCtx.getString(R.string.vpn_status_connected),
                     statusColor = ContextCompat.getColor(context, R.color.widget_status_connected),
-                    buttonText = context.getString(R.string.action_disconnect),
+                    buttonText = locCtx.getString(R.string.action_disconnect),
                     buttonBg = R.drawable.bg_widget_button_active,
                     buttonTextColor = ContextCompat.getColor(context, R.color.widget_btn_active_text),
                 )
                 VpnConnectionState.CONNECTING -> WidgetVisual(
-                    statusText = context.getString(R.string.vpn_status_connecting),
+                    statusText = locCtx.getString(R.string.vpn_status_connecting),
                     statusColor = ContextCompat.getColor(context, R.color.widget_status_connecting),
-                    buttonText = context.getString(R.string.action_disconnect),
+                    buttonText = locCtx.getString(R.string.action_disconnect),
                     buttonBg = R.drawable.bg_widget_button_idle,
                     buttonTextColor = ContextCompat.getColor(context, R.color.widget_text_primary),
                 )
                 VpnConnectionState.ERROR -> WidgetVisual(
-                    statusText = context.getString(R.string.vpn_status_error),
+                    statusText = locCtx.getString(R.string.vpn_status_error),
                     statusColor = ContextCompat.getColor(context, R.color.widget_status_error),
-                    buttonText = context.getString(R.string.action_connect),
+                    buttonText = locCtx.getString(R.string.action_connect),
                     buttonBg = R.drawable.bg_widget_button_idle,
                     buttonTextColor = ContextCompat.getColor(context, R.color.widget_text_primary),
                 )
                 VpnConnectionState.DISCONNECTED -> WidgetVisual(
-                    statusText = context.getString(R.string.vpn_status_disconnected),
+                    statusText = locCtx.getString(R.string.vpn_status_disconnected),
                     statusColor = ContextCompat.getColor(context, R.color.widget_status_disconnected),
-                    buttonText = context.getString(R.string.action_connect),
+                    buttonText = locCtx.getString(R.string.action_connect),
                     buttonBg = R.drawable.bg_widget_button_idle,
                     buttonTextColor = ContextCompat.getColor(context, R.color.widget_text_primary),
                 )
@@ -225,9 +237,20 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
-        val views = buildRemoteViews(context.applicationContext)
-        for (id in appWidgetIds) {
-            appWidgetManager.updateAppWidget(id, views)
+        if (appWidgetIds.isEmpty()) return
+        val appCtx = context.applicationContext
+        val pending = goAsync()
+        widgetScope.launch {
+            try {
+                val views = buildRemoteViews(appCtx)
+                for (id in appWidgetIds) {
+                    appWidgetManager.updateAppWidget(id, views)
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Widget update failed", t)
+            } finally {
+                pending.finish()
+            }
         }
     }
 }
@@ -256,18 +279,26 @@ class QzyriumWidgetActionReceiver : BroadcastReceiver() {
         }
 
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        QzyriumAppWidgetProvider.widgetScope.launch {
             try {
                 val repo = AppRepository(appCtx)
                 val settings = repo.loadSettings()
                 val hasProfile = repo.getActiveProfileWithYaml() != null
                 val needsVpnPerm = settings.enableTun && VpnService.prepare(appCtx) != null
                 if (!hasProfile || needsVpnPerm) {
-                    QzyriumAppWidgetProvider.showConnectFallbackNotification(appCtx, hasProfile = hasProfile)
+                    QzyriumAppWidgetProvider.showConnectFallbackNotification(
+                        appCtx,
+                        hasProfile = hasProfile,
+                        language = settings.language,
+                    )
                 } else {
                     val started = QzyriumVpnService.startVpn(appCtx)
                     if (!started) {
-                        QzyriumAppWidgetProvider.showConnectFallbackNotification(appCtx, hasProfile = true)
+                        QzyriumAppWidgetProvider.showConnectFallbackNotification(
+                            appCtx,
+                            hasProfile = true,
+                            language = settings.language,
+                        )
                     }
                 }
                 QzyriumAppWidgetProvider.requestWidgetSync(appCtx)

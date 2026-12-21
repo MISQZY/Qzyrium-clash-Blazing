@@ -88,6 +88,10 @@ class AppRepositorySanitizeTest {
             "arctic-ocean_2",
             "A",
             "a".repeat(64),
+            "a".repeat(128),
+            "COM0",
+            "COM10",
+            "console",
         )
         for (id in valid) {
             assertTrue("Expected valid ID: $id", AppRepository.isSafeId(id))
@@ -102,8 +106,17 @@ class AppRepositorySanitizeTest {
             "has space",
             "id\nnewline",
             "id\u0000null",
-            "a".repeat(65),
+            "a".repeat(129),
             "profile.yaml",
+            "CON",
+            "con",
+            "PRN",
+            "AUX",
+            "Nul",
+            "COM1",
+            "com9",
+            "LPT1",
+            "lpt9",
         )
         for (id in invalid) {
             assertFalse("Expected invalid ID: $id", AppRepository.isSafeId(id))
@@ -333,7 +346,7 @@ class AppRepositorySanitizeTest {
             download = 200L,
             total = 10_000L,
             expire = 1_900_000_000L,
-            updateInterval = 12,
+            updateInterval = 720,
             announce = "Welcome",
             supportUrl = "https://support.example.com/help",
             deviceStatus = "2 / 3 devices active",
@@ -399,7 +412,7 @@ class AppRepositorySanitizeTest {
                 "display-mode" to "cards",
             ),
         )
-        assertEquals(6, fallbackMeta.updateInterval)
+        assertEquals(360, fallbackMeta.updateInterval)
         assertEquals("https://t.me/qzyrium_support", fallbackMeta.supportUrl)
         assertEquals("Device limit reached", fallbackMeta.deviceStatus)
         assertEquals(true, fallbackMeta.protocolsHidden)
@@ -413,5 +426,70 @@ class AppRepositorySanitizeTest {
         assertNull(legacyProfile.deviceStatus)
         assertFalse(legacyProfile.protocolsHidden)
         assertNull(legacyProfile.displayMode)
+    }
+
+    @Test
+    fun updateIntervalMinutesToHoursMatchesRustAndFallback() {
+        // Fallback converts header hours -> minutes to match Rust parseSubscriptionMetadata
+        val fallbackMeta = AppRepository.fallbackSubscriptionMetadata(
+            mapOf("profile-update-interval" to "12"),
+        )
+        assertEquals(720, fallbackMeta.updateInterval)
+
+        val fromFallback = AppRepository.buildProfileFromMetadata(
+            id = "p-fallback",
+            resolvedName = "Fallback",
+            cleanUrl = "https://sub.example.com/sub",
+            sendHwid = false,
+            meta = fallbackMeta,
+            headerLogo = null,
+            headerBackground = null,
+            existing = null,
+        )
+        assertEquals(12, fromFallback.updateIntervalHours)
+
+        // Rust returns minutes directly (720 min -> 12 hours; sub-hour rounds up to 1 hour)
+        val fromRust = AppRepository.buildProfileFromMetadata(
+            id = "p-rust",
+            resolvedName = "Rust",
+            cleanUrl = "https://sub.example.com/sub",
+            sendHwid = false,
+            meta = SubscriptionMetadataDto(updateInterval = 720),
+            headerLogo = null,
+            headerBackground = null,
+            existing = null,
+        )
+        assertEquals(12, fromRust.updateIntervalHours)
+
+        val subHour = AppRepository.buildProfileFromMetadata(
+            id = "p-subhour",
+            resolvedName = "SubHour",
+            cleanUrl = "https://sub.example.com/sub",
+            sendHwid = false,
+            meta = SubscriptionMetadataDto(updateInterval = 1),
+            headerLogo = null,
+            headerBackground = null,
+            existing = null,
+        )
+        assertEquals(1, subHour.updateIntervalHours)
+
+        val invalidZero = AppRepository.buildProfileFromMetadata(
+            id = "p-zero",
+            resolvedName = "Zero",
+            cleanUrl = "https://sub.example.com/sub",
+            sendHwid = false,
+            meta = SubscriptionMetadataDto(updateInterval = 0),
+            headerLogo = null,
+            headerBackground = null,
+            existing = null,
+        )
+        assertNull(invalidZero.updateIntervalHours)
+
+        val invalidOutOfRange = AppRepository.fallbackSubscriptionMetadata(
+            mapOf("profile-update-interval" to "99999"),
+        )
+        assertNull(invalidOutOfRange.updateInterval)
+
+        assertEquals(100L * 1024L * 1024L, AppRepository.MAX_BACKUP_IMPORT_BYTES)
     }
 }

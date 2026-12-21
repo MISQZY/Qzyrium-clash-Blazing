@@ -29,6 +29,7 @@ internal fun QzyriumViewModel.performDeleteProfile(profileId: String) {
     viewModelScope.launch(Dispatchers.IO) {
         val wasActive = _uiState.value.activeProfile?.id == profileId
         val (activeId, profiles) = repository.deleteProfile(profileId)
+        invalidateProfileYamlCache(clearGlobeSignature = true)
         _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
         QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
         reloadVpnOrRefreshOffline(
@@ -294,6 +295,7 @@ internal fun QzyriumViewModel.performStartTvWebImport() {
             if (tvServer != null && _uiState.value.tvImportUrl != null) return@withLock
             tvServer?.stop()
             tvServer = null
+            var serverRef: TvWebImportServer? = null
             val server = TvWebImportServer(
                 onImportUrl = { url, name ->
                     val trimmed = url.trim()
@@ -309,7 +311,14 @@ internal fun QzyriumViewModel.performStartTvWebImport() {
                     importLocalYaml(name, yaml)
                 },
                 isRu = ::isRu,
+                onSessionEnded = {
+                    if (tvServer === serverRef) {
+                        tvServer = null
+                    }
+                    _uiState.update { it.copy(tvImportUrl = null) }
+                },
             )
+            serverRef = server
             val url = server.start()
             if (url != null) {
                 tvServer = server

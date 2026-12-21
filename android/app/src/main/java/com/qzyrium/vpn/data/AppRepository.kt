@@ -61,7 +61,13 @@ class AppRepository(private val context: Context) {
     companion object {
         internal const val ANDROID_BACKUP_FORMAT = BackupBundleCodec.ANDROID_BACKUP_FORMAT
         internal const val DESKTOP_BACKUP_FORMAT = BackupBundleCodec.DESKTOP_BACKUP_FORMAT
-        private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
+        internal const val MAX_BACKUP_IMPORT_BYTES = 100L * 1024L * 1024L
+        private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,128}$")
+        private val WINDOWS_RESERVED_IDS = setOf(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        )
         private const val MAX_SUBSCRIPTION_BYTES = 15L * 1024L * 1024L
         private const val MAX_SUBSCRIPTION_REDIRECTS = 5
         private const val MAX_SELECTED_GROUP_PROXIES = 100
@@ -69,7 +75,23 @@ class AppRepository(private val context: Context) {
         private val storageLock = Any()
         private var storageLockDepth = 0
 
-        internal fun isSafeId(id: String): Boolean = SAFE_ID_REGEX.matches(id)
+        private val subscriptionBaseClient: OkHttpClient by lazy {
+            NetworkClients.sharedHttpClient.newBuilder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
+
+        private val subscriptionDirectClient: OkHttpClient by lazy {
+            subscriptionBaseClient.newBuilder()
+                .dns(SafeImageLoader.safeDns)
+                .build()
+        }
+
+        internal fun isSafeId(id: String): Boolean =
+            SAFE_ID_REGEX.matches(id) && id.uppercase(Locale.US) !in WINDOWS_RESERVED_IDS
 
         internal fun sanitizeAsciiHeaderValue(raw: String?, fallback: String, maxLen: Int): String {
             val cleaned = raw.orEmpty()
@@ -221,7 +243,10 @@ class AppRepository(private val context: Context) {
                 download = download,
                 total = total,
                 expire = expire,
-                updateInterval = plainHeader("profile-update-interval", "x-profile-update-interval")?.toIntOrNull(),
+                updateInterval = plainHeader("profile-update-interval", "x-profile-update-interval")
+                    ?.toIntOrNull()
+                    ?.takeIf { it in 1..8760 }
+                    ?.let { it * 60 },
                 profileLogo = plainHeader("profile-logo", "x-profile-logo")?.takeIf { it.isValidLogoUrl() },
                 profileBackground = plainHeader("profile-background", "x-profile-background")?.takeIf { it.isValidLogoUrl() },
                 announce = plainHeader("announce", "profile-announce", "x-announce"),
@@ -245,7 +270,10 @@ class AppRepository(private val context: Context) {
         ): ProfileItem {
             val usage = meta.toSubscriptionUsage()
             val announcement = meta.announce?.trim()?.takeIf { it.isNotEmpty() }
-            val updateIntervalHours = sanitizeUpdateIntervalHours(meta.updateInterval)
+            val updateIntervalHours = meta.updateInterval
+                ?.takeIf { it > 0 }
+                ?.let { (it + 59) / 60 }
+                ?.let { sanitizeUpdateIntervalHours(it) }
                 ?: existing?.updateIntervalHours
             val supportUrl = meta.supportUrl?.trim()?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) }
             val deviceStatus = meta.deviceStatus?.trim()?.takeIf { it.isNotEmpty() }
@@ -299,17 +327,6 @@ class AppRepository(private val context: Context) {
     }
 
     private val json get() = JsonFormats.Pretty
-
-    private val subscriptionBaseClient = NetworkClients.sharedHttpClient.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-
-    private val subscriptionDirectClient = subscriptionBaseClient.newBuilder()
-        .dns(SafeImageLoader.safeDns)
-        .build()
 
     private val baseDir: File by lazy { File(context.filesDir, "qzyrium").apply { mkdirs() } }
     private val profilesDir: File by lazy { File(baseDir, "profiles").apply { mkdirs() } }
@@ -550,8 +567,8 @@ class AppRepository(private val context: Context) {
     }
 
     fun importBackupJson(rawJson: String, password: String? = null): Result<Int> = runCatching {
-        require(rawJson.toByteArray(Charsets.UTF_8).size <= AppConstants.MAX_BACKUP_IMPORT_BYTES) {
-            "Backup file exceeds 20 MiB limit"
+        require(rawJson.toByteArray(Charsets.UTF_8).size.toLong() <= MAX_BACKUP_IMPORT_BYTES) {
+            "Backup file exceeds 100 MiB limit"
         }
         val plainJson = if (NativeCore.isEncryptedBackupJson(rawJson)) {
             val pw = password?.takeIf { it.isNotEmpty() }

@@ -4,10 +4,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.qzyrium.vpn.MainActivity
@@ -15,6 +18,15 @@ import com.qzyrium.vpn.R
 import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.data.RoutingMode
 import java.util.Locale
+
+internal fun localizedContext(context: Context, language: String): Context {
+    val lang = language.trim().lowercase(Locale.US)
+    if (lang != "ru" && lang != "en") return context
+    val config = Configuration(context.resources.configuration).apply {
+        setLocale(Locale.forLanguageTag(lang))
+    }
+    return runCatching { context.createConfigurationContext(config) }.getOrDefault(context)
+}
 
 /**
  * Manages the foreground service notification channel, PendingIntents, and debounced status updates
@@ -48,15 +60,35 @@ internal class VpnNotificationHelper(
     @Volatile
     private var lastNotificationDetail: String = ""
 
+    @Volatile
+    private var currentLanguage: String = ""
+
+    fun setLanguage(language: String) {
+        val normalized = language.trim().lowercase(Locale.US)
+        if (normalized != currentLanguage) {
+            currentLanguage = normalized
+            lastNotificationTitle = ""
+            lastNotificationDetail = ""
+        }
+    }
+
+    private fun localized(): Context = localizedContext(service, currentLanguage)
+
+    fun getString(@StringRes resId: Int): String = localized().getString(resId)
+
+    fun getString(@StringRes resId: Int, vararg formatArgs: Any): String =
+        localized().getString(resId, *formatArgs)
+
     fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = service.getSystemService(NotificationManager::class.java) ?: return
+            val ctx = localized()
             val channel = NotificationChannel(
                 AppConstants.VPN_NOTIFICATION_CHANNEL_ID,
-                service.getString(R.string.vpn_channel_name),
+                ctx.getString(R.string.vpn_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = service.getString(R.string.vpn_channel_desc)
+                description = ctx.getString(R.string.vpn_channel_desc)
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -64,14 +96,15 @@ internal class VpnNotificationHelper(
     }
 
     fun build(title: String, detail: String): Notification {
+        val ctx = localized()
         return NotificationCompat.Builder(service, AppConstants.VPN_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_vpn_tile)
             .setContentTitle(title)
-            .setContentText(detail.ifBlank { service.getString(R.string.app_name) })
+            .setContentText(detail.ifBlank { ctx.getString(R.string.app_name) })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppPendingIntent)
-            .addAction(0, service.getString(R.string.action_disconnect), stopVpnPendingIntent)
+            .addAction(0, ctx.getString(R.string.action_disconnect), stopVpnPendingIntent)
             .build()
     }
 
@@ -104,13 +137,14 @@ internal class VpnNotificationHelper(
         enableTun: Boolean,
         mixedPort: Int,
     ) {
+        val ctx = localized()
         val modeDetail = if (enableTun) {
             "TUN · ${mode.wireValue.uppercase(Locale.US)}"
         } else {
-            service.getString(R.string.vpn_notif_proxy_port, mixedPort)
+            ctx.getString(R.string.vpn_notif_proxy_port, mixedPort)
         }
         update(
-            title = "${service.getString(R.string.vpn_status_connected)} · $profileName",
+            title = "${ctx.getString(R.string.vpn_status_connected)} · $profileName",
             detail = modeDetail,
             force = true,
         )

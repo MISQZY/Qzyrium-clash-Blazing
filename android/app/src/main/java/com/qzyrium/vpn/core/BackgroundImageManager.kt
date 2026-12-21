@@ -2,6 +2,7 @@ package com.qzyrium.vpn.core
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -119,13 +120,17 @@ object BackgroundImageManager {
     ): Result<PreparedBackgroundCrop> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val appCtx = context.applicationContext
-            val bitmap = decodeUriBoundedSafe(appCtx, uri, PREVIEW_MAX_EDGE_PX)
-                ?: error("Unsupported or corrupt image format")
+            var srcW = 0
+            var srcH = 0
+            val bitmap = decodeUriBoundedSafe(appCtx, uri, PREVIEW_MAX_EDGE_PX) { w, h ->
+                srcW = w
+                srcH = h
+            } ?: error("Unsupported or corrupt image format")
             PreparedBackgroundCrop(
                 sourceUri = uri.toString(),
                 previewBitmap = bitmap.asImageBitmap(),
-                sourceWidth = bitmap.width,
-                sourceHeight = bitmap.height,
+                sourceWidth = if (srcW > 0) srcW else bitmap.width,
+                sourceHeight = if (srcH > 0) srcH else bitmap.height,
             )
         }
     }
@@ -420,6 +425,7 @@ object BackgroundImageManager {
         appContext: Context,
         uri: Uri,
         maxEdge: Int,
+        onSourceSize: ((width: Int, height: Int) -> Unit)? = null,
     ): Bitmap? {
         // Fast header-only magic check + file size check without buffering 15 MiB into RAM on API 28+.
         val declaredLen = runCatching {
@@ -439,6 +445,7 @@ object BackgroundImageManager {
             val decoded = decodeWithImageDecoder(
                 source = ImageDecoder.createSource(appContext.contentResolver, uri),
                 maxEdge = maxEdge,
+                onSourceSize = onSourceSize,
             )
             if (decoded != null) return decoded
         }
@@ -448,8 +455,16 @@ object BackgroundImageManager {
             val decoded = decodeWithImageDecoder(
                 source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes)),
                 maxEdge = maxEdge,
+                onSourceSize = onSourceSize,
             )
             if (decoded != null) return decoded
+        }
+        if (onSourceSize != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                onSourceSize(bounds.outWidth, bounds.outHeight)
+            }
         }
         return decodeBitmapBytesBounded(rawBytes, maxEdge)
     }
@@ -458,6 +473,7 @@ object BackgroundImageManager {
     private fun decodeWithImageDecoder(
         source: ImageDecoder.Source,
         maxEdge: Int,
+        onSourceSize: ((width: Int, height: Int) -> Unit)? = null,
     ): Bitmap? {
         var dimensionsExceeded = false
         val decoded = runCatching {
@@ -468,6 +484,9 @@ object BackgroundImageManager {
                 if (w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX) {
                     dimensionsExceeded = true
                     error("Image dimensions exceed limit")
+                }
+                if (w > 0 && h > 0) {
+                    onSourceSize?.invoke(w, h)
                 }
                 val longest = max(w, h)
                 if (longest > maxEdge) {

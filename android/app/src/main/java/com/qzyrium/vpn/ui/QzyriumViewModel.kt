@@ -43,6 +43,8 @@ import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
+import com.qzyrium.vpn.data.primaryProxyTarget
+import com.qzyrium.vpn.data.visibleGroups
 import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.tv.TvWebImportServer
@@ -121,12 +123,7 @@ data class QzyriumUiState(
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
 
     fun visibleProxyGroups(respectGlobalMode: Boolean = true): List<ProxyGroup> =
-        proxyGroups.filter { g ->
-            !g.hidden &&
-                g.name != "DIRECT" &&
-                g.name != "REJECT" &&
-                ((respectGlobalMode && settings.mode == RoutingMode.GLOBAL) || g.name != "GLOBAL")
-        }
+        proxyGroups.visibleGroups(if (respectGlobalMode) settings.mode else RoutingMode.RULE)
 
     fun primaryProxyGroup(): ProxyGroup? {
         val visible = visibleProxyGroups(respectGlobalMode = false)
@@ -136,7 +133,7 @@ data class QzyriumUiState(
     }
 
     val primaryProxyTarget: String
-        get() = visibleProxyGroups(respectGlobalMode = false).firstOrNull()?.name ?: "PROXY"
+        get() = proxyGroups.primaryProxyTarget(RoutingMode.RULE)
 }
 
 class QzyriumViewModel(application: Application) : AndroidViewModel(application) {
@@ -467,9 +464,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     connections = emptyList(),
                     liveRules = emptyList(),
                     loadingInstalledApps = false,
+                    serviceCheckOpen = false,
                     serviceCheckIp = null,
                     serviceCheckRunning = false,
                     serviceCheckResults = emptyList(),
+                    providersModalOpen = false,
                     providersLoading = false,
                     proxyProviders = emptyList(),
                     ruleProviders = emptyList(),
@@ -492,6 +491,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     installedApps = emptyList(),
+                    pendingBackgroundCrop = null,
                     connections = if (it.activeDestination != NavDestination.CONNECTIONS) emptyList() else it.connections,
                     liveRules = if (it.activeDestination != NavDestination.RULES) emptyList() else it.liveRules,
                 )

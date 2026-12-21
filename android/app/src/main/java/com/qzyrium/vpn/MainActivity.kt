@@ -1,9 +1,11 @@
 package com.qzyrium.vpn
 
 import android.Manifest
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -21,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.FileIoUtils
+import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.isActive
@@ -43,6 +46,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_INTERNAL_AUTO_CONNECT_TOKEN = "com.qzyrium.vpn.INTERNAL_AUTO_CONNECT_TOKEN"
         private const val STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION = "pending_backup_require_encryption"
+        private const val STATE_PENDING_ENABLE_TUN_SWITCH = "pending_enable_tun_switch"
+        private const val STATE_PENDING_INSTALL_APK_PATH = "pending_install_apk_path"
         private val pendingAutoConnectToken = AtomicReference<String?>(null)
 
         internal fun createInternalAutoConnectIntent(context: Context): Intent {
@@ -138,7 +143,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun registerJsonImportLauncher(
-        maxBytes: Int,
+        maxBytes: Long,
         limitLabel: String,
         readErrRu: String,
         readErrEn: String,
@@ -158,7 +163,7 @@ class MainActivity : ComponentActivity() {
                 val raw = FileIoUtils.readUriUtf8Bounded(
                     contentResolver = contentResolver,
                     uri = uri,
-                    maxBytes = maxBytes.toLong(),
+                    maxBytes = maxBytes,
                     limitErrorMessage = {
                         localizedMsg(
                             "Файл превышает лимит $limitLabel",
@@ -196,8 +201,8 @@ class MainActivity : ComponentActivity() {
     )
 
     private val importBackupLauncher = registerJsonImportLauncher(
-        maxBytes = AppConstants.MAX_BACKUP_IMPORT_BYTES,
-        limitLabel = "20 MiB",
+        maxBytes = AppRepository.MAX_BACKUP_IMPORT_BYTES,
+        limitLabel = "100 MiB",
         readErrRu = "Не удалось прочитать выбранный файл",
         readErrEn = "Could not read selected file",
         failErrRu = "Ошибка импорта",
@@ -211,7 +216,7 @@ class MainActivity : ComponentActivity() {
     )
 
     private val importThemeFileLauncher = registerJsonImportLauncher(
-        maxBytes = AppConstants.MAX_THEME_IMPORT_BYTES,
+        maxBytes = AppConstants.MAX_THEME_IMPORT_BYTES.toLong(),
         limitLabel = "256 KiB",
         readErrRu = "Не удалось прочитать файл темы",
         readErrEn = "Could not read theme file",
@@ -310,6 +315,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         restoredPendingBackupRequireEncryption =
             savedInstanceState?.getBoolean(STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION, false) ?: false
+        pendingEnableTunSwitch =
+            savedInstanceState?.getBoolean(STATE_PENDING_ENABLE_TUN_SWITCH, false) ?: false
+        pendingInstallApk = savedInstanceState
+            ?.getString(STATE_PENDING_INSTALL_APK_PATH)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.isFile }
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         if (savedInstanceState == null) {
@@ -374,6 +386,10 @@ class MainActivity : ComponentActivity() {
             STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION,
             viewModel.pendingBackupRequireEncryption || restoredPendingBackupRequireEncryption,
         )
+        outState.putBoolean(STATE_PENDING_ENABLE_TUN_SWITCH, pendingEnableTunSwitch)
+        pendingInstallApk?.absolutePath?.let { path ->
+            outState.putString(STATE_PENDING_INSTALL_APK_PATH, path)
+        }
     }
 
     override fun onStart() {
@@ -408,15 +424,7 @@ class MainActivity : ComponentActivity() {
             pendingAutoConnectJob?.cancel()
             pendingAutoConnectJob = lifecycleScope.launch {
                 viewModel.uiState.first { it.initialDataLoaded }
-                val state = viewModel.uiState.value
-                if (state.activeProfile == null) {
-                    viewModel.selectDestination(NavDestination.PROFILES)
-                    viewModel.showToast(
-                        localizedMsg("Сначала добавьте профиль подписки", "Add a subscription profile first"),
-                    )
-                } else if (state.settings.enableTun) {
-                    prepareVpnPermissionIfNeeded(forTunSwitch = false)
-                }
+                startVpnWithPermissionCheck()
             }
         }
         val incomingToken = intent.getStringExtra(EXTRA_INTERNAL_AUTO_CONNECT_TOKEN)
@@ -493,7 +501,16 @@ class MainActivity : ComponentActivity() {
         viewModel.setEnableTun(enabled)
     }
 
+    private fun isTelevision(): Boolean {
+        val uiModeManager = getSystemService(UiModeManager::class.java)
+        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
+        if (isTelevision()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 this,
