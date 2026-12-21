@@ -19,7 +19,14 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const MAX_BACKUP_BYTES: usize = 100 * 1024 * 1024;
+pub(crate) const MAX_BACKUP_BYTES: usize = 100 * 1024 * 1024;
+
+pub(crate) fn ensure_backup_size_within(len: usize, limit: usize) -> Result<()> {
+    if len > limit {
+        bail!("Backup JSON size ({len} bytes) exceeds maximum allowed limit ({limit} bytes)");
+    }
+    Ok(())
+}
 
 /// Export backup JSON, optionally encrypting it with `password` when provided and non-empty.
 pub async fn export_backup_json_with_password(
@@ -39,6 +46,33 @@ pub async fn export_backup_json_with_password(
         .context("Backup encryption task panicked")?
 }
 
+/// Import a plain OR password-encrypted backup JSON archive by taking ownership of `raw_json`
+/// to avoid duplicating multi-megabyte payloads in memory.
+pub async fn import_backup_json_with_password_owned(
+    raw_json: String,
+    password: Option<&str>,
+    settings_svc: &SettingService,
+    profile_mgr: &ProfileManager,
+    data_dir: &Path,
+) -> Result<BackupArchive> {
+    ensure_backup_size_within(raw_json.len(), MAX_BACKUP_BYTES)?;
+    let pw_owned = password.filter(|p| !p.is_empty()).map(str::to_string);
+    let parsed = tokio::task::spawn_blocking(move || -> Result<ParsedBackup> {
+        let plain = if is_encrypted_backup_json(&raw_json) {
+            let Some(pw) = pw_owned.as_deref() else {
+                bail!("Encrypted backup requires a password");
+            };
+            decrypt_backup_json(&raw_json, pw)?
+        } else {
+            raw_json
+        };
+        parse_backup_archive(&plain)
+    })
+    .await
+    .context("Backup decode/parse task panicked")??;
+    import_parsed_backup(parsed, settings_svc, profile_mgr, data_dir).await
+}
+
 /// Import a plain OR password-encrypted backup JSON archive.
 pub async fn import_backup_json_with_password(
     raw_json: &str,
@@ -47,22 +81,15 @@ pub async fn import_backup_json_with_password(
     profile_mgr: &ProfileManager,
     data_dir: &Path,
 ) -> Result<BackupArchive> {
-    if raw_json.len() > MAX_BACKUP_BYTES {
-        bail!("Backup JSON exceeds 100 MiB size limit");
-    }
-    let plain = if is_encrypted_backup_json(raw_json) {
-        let Some(pw) = password.filter(|p| !p.is_empty()) else {
-            bail!("Encrypted backup requires a password");
-        };
-        let raw_owned = raw_json.to_string();
-        let pw_owned = pw.to_string();
-        tokio::task::spawn_blocking(move || decrypt_backup_json(&raw_owned, &pw_owned))
-            .await
-            .context("Backup decryption task panicked")??
-    } else {
-        raw_json.to_string()
-    };
-    import_backup_json(&plain, settings_svc, profile_mgr, data_dir).await
+    ensure_backup_size_within(raw_json.len(), MAX_BACKUP_BYTES)?;
+    import_backup_json_with_password_owned(
+        raw_json.to_string(),
+        password,
+        settings_svc,
+        profile_mgr,
+        data_dir,
+    )
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,71 +109,138 @@ pub struct BackupArchive {
     pub themes: Vec<CustomThemePack>,
 }
 
-/// Also accepts classic Electron backup format where `profiles` is `[{ profile, content }]`.
-fn parse_backup_archive(raw_json: &str) -> Result<BackupArchive> {
-    if raw_json.len() > MAX_BACKUP_BYTES {
-        bail!("Backup JSON exceeds 100 MiB size limit");
-    }
-    if let Ok(archive) = serde_json::from_str::<BackupArchive>(raw_json) {
-        return Ok(archive);
-    }
-    let val: Value = serde_json::from_str(raw_json).context("Invalid Qzyrium backup JSON")?;
-    let format = val["format"].as_str().unwrap_or("").to_string();
-    let version = val["version"]
-        .as_u64()
+struct ParsedBackup {
+    archive: BackupArchive,
+    /// `false` when the backup omitted `"themes"` (e.g. classic Electron backups),
+    /// meaning pre-existing custom themes on disk must be preserved.
+    has_themes: bool,
+}
+
+/// Strictly parses modern (`profileContents`) and classic Electron (`[{ profile, content }]`)
+/// backups in a single JSON pass without silently dropping malformed or missing sections.
+fn parse_backup_archive(raw_json: &str) -> Result<ParsedBackup> {
+    ensure_backup_size_within(raw_json.len(), MAX_BACKUP_BYTES)?;
+    let mut val: Value = serde_json::from_str(raw_json).context("Invalid Qzyrium backup JSON")?;
+    let obj = val
+        .as_object_mut()
+        .context("Backup root must be a JSON object")?;
+
+    let format = obj
+        .get("format")
+        .and_then(|v| v.as_str())
+        .context("Missing or invalid backup 'format'")?
+        .to_string();
+    let version = obj
+        .get("version")
+        .and_then(|v| v.as_u64())
         .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(0);
-    let exported_at = val["exportedAt"]
-        .as_str()
-        .or_else(|| val["createdAt"].as_str())
+        .context("Missing or invalid backup 'version'")?;
+    if format != "qzyrium-backup" || version != 1 {
+        bail!("Unsupported backup format or version");
+    }
+
+    let exported_at = obj
+        .get("exportedAt")
+        .or_else(|| obj.get("createdAt"))
+        .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let app_version = val["appVersion"].as_str().unwrap_or("").to_string();
-    let settings = val
-        .get("settings")
-        .cloned()
-        .context("Missing settings in backup")?;
-    let mut profiles = Vec::new();
-    let mut profile_contents = HashMap::new();
-    if let Some(arr) = val.get("profiles").and_then(|v| v.as_array()) {
-        for entry in arr {
-            if let Some(p_val) = entry.get("profile") {
-                let item: ProfileItem =
-                    serde_json::from_value(p_val.clone()).context("Invalid profile entry")?;
-                let content = entry
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .context("Missing profile content in classic backup")?
-                    .to_string();
-                profile_contents.insert(item.id.clone(), content);
-                profiles.push(item);
-            } else {
-                let item: ProfileItem =
-                    serde_json::from_value(entry.clone()).context("Invalid profile entry")?;
-                profiles.push(item);
+    let app_version = obj
+        .get("appVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let settings = obj
+        .remove("settings")
+        .context("Missing 'settings' in backup")?;
+    if !settings.is_object() {
+        bail!("Backup 'settings' must be a JSON object");
+    }
+
+    let profiles_val = obj
+        .remove("profiles")
+        .context("Missing 'profiles' array in backup")?;
+    let Value::Array(entries) = profiles_val else {
+        bail!("Backup 'profiles' must be a JSON array");
+    };
+
+    let contents_val = obj.remove("profileContents");
+    let has_contents_obj = contents_val.is_some();
+    let is_classic = !has_contents_obj
+        && entries
+            .first()
+            .is_some_and(|e| e.as_object().is_some_and(|m| m.contains_key("profile")));
+
+    let mut profiles = Vec::with_capacity(entries.len());
+    let mut profile_contents = HashMap::with_capacity(entries.len());
+
+    if is_classic {
+        for entry in entries {
+            let Value::Object(mut entry_map) = entry else {
+                bail!("Invalid profile entry in classic backup");
+            };
+            let p_val = entry_map
+                .remove("profile")
+                .context("Missing 'profile' field in classic backup entry")?;
+            let item: ProfileItem =
+                serde_json::from_value(p_val).context("Invalid profile entry in classic backup")?;
+            let content_val = entry_map
+                .remove("content")
+                .context("Missing 'content' field in classic backup entry")?;
+            let Value::String(content) = content_val else {
+                bail!("Profile 'content' must be a string in classic backup");
+            };
+            profile_contents.insert(item.id.clone(), content);
+            profiles.push(item);
+        }
+    } else {
+        for entry in entries {
+            let item: ProfileItem =
+                serde_json::from_value(entry).context("Invalid profile entry in backup")?;
+            profiles.push(item);
+        }
+        match contents_val {
+            Some(Value::Object(map)) => {
+                for (k, v) in map {
+                    let Value::String(s) = v else {
+                        bail!("Profile content for '{k}' must be a string");
+                    };
+                    profile_contents.insert(k, s);
+                }
             }
+            Some(_) => bail!("Backup 'profileContents' must be a JSON object"),
+            None if !profiles.is_empty() => {
+                bail!("Missing 'profileContents' in backup");
+            }
+            None => {}
         }
     }
-    if let Some(map) = val.get("profileContents").and_then(|v| v.as_object()) {
-        for (k, v) in map {
-            if let Some(s) = v.as_str() {
-                profile_contents.insert(k.clone(), s.to_string());
+
+    let (themes, has_themes) = match obj.remove("themes") {
+        Some(themes_val) => {
+            if !themes_val.is_array() {
+                bail!("Backup 'themes' must be a JSON array");
             }
+            let parsed: Vec<CustomThemePack> =
+                serde_json::from_value(themes_val).context("Invalid 'themes' section in backup")?;
+            (parsed, true)
         }
-    }
-    let themes: Vec<CustomThemePack> = val
-        .get("themes")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-    Ok(BackupArchive {
-        format,
-        version,
-        exported_at,
-        app_version,
-        settings,
-        profiles,
-        profile_contents,
-        themes,
+        None => (Vec::new(), false),
+    };
+
+    Ok(ParsedBackup {
+        archive: BackupArchive {
+            format,
+            version,
+            exported_at,
+            app_version,
+            settings,
+            profiles,
+            profile_contents,
+            themes,
+        },
+        has_themes,
     })
 }
 
@@ -156,7 +250,8 @@ pub async fn export_backup_json(
     data_dir: &Path,
     app_version: &str,
 ) -> Result<String> {
-    // Keep this lock order in sync with import to snapshot metadata and files together.
+    // Keep this lock order in sync with import to snapshot metadata and raw files together,
+    // then release locks before YAML validation and JSON serialization.
     let settings_guard = settings_svc.cache.lock().await;
     let profiles_guard = profile_mgr.profiles.lock().await;
     let active = profile_mgr.active_id.lock().await;
@@ -176,15 +271,32 @@ pub async fn export_backup_json(
     let theme_data_dir = data_dir.to_path_buf();
     let app_version_owned = app_version.to_string();
 
-    let archive = tokio::task::spawn_blocking(move || -> Result<BackupArchive> {
-        let mut profile_contents = HashMap::new();
-        for p in &profiles {
-            let content = crate::profile_manager::read_profile_in(&profile_data_dir, &p.id)?;
-            profile_contents.insert(p.id.clone(), content);
-        }
-        let themes = ThemeStore::new(&theme_data_dir).load_all();
+    let (profiles, profile_contents, themes) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut profile_contents = HashMap::with_capacity(profiles.len());
+            for p in &profiles {
+                let content =
+                    crate::profile_manager::read_profile_raw_in(&profile_data_dir, &p.id)?;
+                profile_contents.insert(p.id.clone(), content);
+            }
+            let themes = ThemeStore::new(&theme_data_dir).load_all();
+            Ok((profiles, profile_contents, themes))
+        })
+        .await
+        .context("Backup export snapshot task panicked")??;
 
-        Ok(BackupArchive {
+    drop(active);
+    drop(profiles_guard);
+    drop(settings_guard);
+
+    tokio::task::spawn_blocking(move || -> Result<String> {
+        for p in &profiles {
+            if let Some(yaml) = profile_contents.get(&p.id) {
+                crate::profile_manager::validate_yaml(yaml)
+                    .with_context(|| format!("Invalid profile YAML for '{}'", p.id))?;
+            }
+        }
+        let archive = BackupArchive {
             format: "qzyrium-backup".to_string(),
             version: 1,
             exported_at: chrono::Utc::now().to_rfc3339(),
@@ -193,18 +305,13 @@ pub async fn export_backup_json(
             profiles,
             profile_contents,
             themes,
-        })
+        };
+        let out = serde_json::to_string_pretty(&archive)?;
+        ensure_backup_size_within(out.len(), MAX_BACKUP_BYTES)?;
+        Ok(out)
     })
     .await
-    .context("Backup export task panicked")??;
-
-    drop(active);
-    drop(profiles_guard);
-    drop(settings_guard);
-
-    tokio::task::spawn_blocking(move || Ok(serde_json::to_string_pretty(&archive)?))
-        .await
-        .context("Backup serialization task panicked")?
+    .context("Backup serialization task panicked")?
 }
 
 pub async fn import_backup_json(
@@ -213,14 +320,26 @@ pub async fn import_backup_json(
     profile_mgr: &ProfileManager,
     data_dir: &Path,
 ) -> Result<BackupArchive> {
+    ensure_backup_size_within(raw_json.len(), MAX_BACKUP_BYTES)?;
     let raw_owned = raw_json.to_string();
-    let mut archive = tokio::task::spawn_blocking(move || parse_backup_archive(&raw_owned))
+    let parsed = tokio::task::spawn_blocking(move || parse_backup_archive(&raw_owned))
         .await
         .context("Backup parse task panicked")??;
-    if archive.format != "qzyrium-backup" || archive.version != 1 {
-        bail!("Unsupported backup format or version");
-    }
+    import_parsed_backup(parsed, settings_svc, profile_mgr, data_dir).await
+}
 
+async fn import_parsed_backup(
+    parsed: ParsedBackup,
+    settings_svc: &SettingService,
+    profile_mgr: &ProfileManager,
+    data_dir: &Path,
+) -> Result<BackupArchive> {
+    let ParsedBackup {
+        mut archive,
+        has_themes,
+    } = parsed;
+
+    // Validate settings, URLs, profile IDs, profile YAMLs, and themes BEFORE acquiring locks.
     let mut normalized = SettingService::normalize(&archive.settings)?;
     for profile in &mut archive.profiles {
         if let Some(raw_url) = profile.support_url.as_deref() {
@@ -236,13 +355,33 @@ pub async fn import_backup_json(
         _ => bail!("Active profile is missing from backup"),
     };
     normalized["activeProfileId"] = json!(active_id);
-    let mut themes = HashSet::new();
-    for pack in &archive.themes {
-        ThemeStore::validate(pack)?;
-        if !themes.insert(pack.id.to_ascii_lowercase()) {
-            bail!("Duplicate theme ID");
+
+    let mut theme_ids = HashSet::new();
+    if has_themes {
+        for pack in &archive.themes {
+            ThemeStore::validate(pack)?;
+            if !theme_ids.insert(pack.id.to_ascii_lowercase()) {
+                bail!("Duplicate theme ID");
+            }
         }
     }
+
+    let archive = tokio::task::spawn_blocking(move || -> Result<BackupArchive> {
+        crate::profile_manager::validate_profile_ids(&archive.profiles)?;
+        if archive.profile_contents.len() != archive.profiles.len() {
+            bail!("Profile content count mismatch");
+        }
+        for item in &archive.profiles {
+            let yaml = archive
+                .profile_contents
+                .get(&item.id)
+                .context("Missing profile content")?;
+            crate::profile_manager::validate_yaml(yaml)?;
+        }
+        Ok(archive)
+    })
+    .await
+    .context("Backup validation task panicked")??;
 
     let mut settings = settings_svc.cache.lock().await;
     let mut profiles = profile_mgr.profiles.lock().await;
@@ -253,69 +392,107 @@ pub async fn import_backup_json(
     let config_path = settings_svc.config_path().to_path_buf();
     let data_dir_owned = data_dir.to_path_buf();
     let normalized_bytes = serde_json::to_vec_pretty(&normalized)?;
-    let archive_profiles = archive.profiles.clone();
-    let archive_contents = archive.profile_contents.clone();
-    let archive_themes = archive.themes.clone();
 
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut batch = WriteBatch::default();
-        crate::profile_manager::stage_profiles_in(
-            &profile_data_dir,
-            &profiles_file,
-            &mut batch,
-            &archive_profiles,
-            &archive_contents,
-        )?;
-        for pack in &archive_themes {
-            let path = data_dir_owned
-                .join("themes")
-                .join(format!("{}.json", pack.id));
-            batch.add(&path, &serde_json::to_vec_pretty(pack)?, false)?;
-        }
-        batch.add(&config_path, &normalized_bytes, true)?;
-        batch.commit()?;
+    // Move `archive` into the blocking task and return it to avoid cloning profile_contents.
+    let (mut archive, cleanup_warnings) = tokio::task::spawn_blocking(
+        move || -> Result<(BackupArchive, Vec<String>)> {
+            let mut batch = WriteBatch::default();
+            crate::profile_manager::stage_profiles_in(
+                &profile_data_dir,
+                &profiles_file,
+                &mut batch,
+                &archive.profiles,
+                &archive.profile_contents,
+            )?;
+            if has_themes {
+                for pack in &archive.themes {
+                    let path = data_dir_owned
+                        .join("themes")
+                        .join(format!("{}.json", pack.id));
+                    batch.add(&path, &serde_json::to_vec_pretty(pack)?, false)?;
+                }
+            }
+            batch.add(&config_path, &normalized_bytes, true)?;
+            batch.commit()?;
 
-        // Clean up orphaned profile YAML files and custom themes not present in restored backup
-        // Compare ASCII-lowercased IDs so Windows case-preserving NTFS never deletes a restored profile.
-        let keep_profiles: HashSet<String> = archive_profiles
-            .iter()
-            .map(|p| p.id.to_ascii_lowercase())
-            .collect();
-        if let Ok(entries) = std::fs::read_dir(profile_data_dir.join("profiles")) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
-                    let stem = fname
-                        .strip_suffix(".yaml.bak")
-                        .or_else(|| fname.strip_suffix(".yaml"));
-                    if let Some(id) = stem {
-                        if !keep_profiles.contains(&id.to_ascii_lowercase()) {
-                            let _ = std::fs::remove_file(&path);
+            let mut cleanup_warnings = Vec::new();
+
+            // Clean up orphaned profile YAML files not present in restored backup.
+            // Compare ASCII-lowercased IDs so Windows case-preserving NTFS never deletes a restored profile.
+            let keep_profiles: HashSet<String> = archive
+                .profiles
+                .iter()
+                .map(|p| p.id.to_ascii_lowercase())
+                .collect();
+            if let Ok(entries) = std::fs::read_dir(profile_data_dir.join("profiles")) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+                        let stem = fname
+                            .strip_suffix(".yaml.bak")
+                            .or_else(|| fname.strip_suffix(".yaml"));
+                        if let Some(id) = stem {
+                            if !keep_profiles.contains(&id.to_ascii_lowercase()) {
+                                if let Err(e) = std::fs::remove_file(&path) {
+                                    cleanup_warnings.push(format!(
+                                        "Failed to remove orphaned profile file {}: {e}",
+                                        path.display()
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        if let Ok(entries) = std::fs::read_dir(data_dir_owned.join("themes")) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        if !themes.contains(&stem.to_ascii_lowercase()) {
-                            let _ = std::fs::remove_file(&path);
+            if has_themes {
+                if let Ok(entries) = std::fs::read_dir(data_dir_owned.join("themes")) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                                if !theme_ids.contains(&stem.to_ascii_lowercase()) {
+                                    if let Err(e) = std::fs::remove_file(&path) {
+                                        cleanup_warnings.push(format!(
+                                            "Failed to remove orphaned theme file {}: {e}",
+                                            path.display()
+                                        ));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        Ok(())
-    })
+            Ok((archive, cleanup_warnings))
+        },
+    )
     .await
     .context("Backup import task panicked")??;
+
+    for warning in cleanup_warnings {
+        tracing::warn!(target: "qzyrium::backup", "{warning}");
+    }
 
     *settings = normalized.clone();
     *profiles = archive.profiles.clone();
     *active = active_id;
     archive.settings = normalized;
     Ok(archive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_backup_size_within_checks_exact_byte_boundary() {
+        assert!(ensure_backup_size_within(10, 10).is_ok());
+        assert!(ensure_backup_size_within(0, 10).is_ok());
+        let err = ensure_backup_size_within(11, 10).unwrap_err().to_string();
+        assert!(err.contains("11") && err.contains("10"));
+
+        let multibyte = "Привет \"мир\"\n";
+        assert!(ensure_backup_size_within(multibyte.len(), multibyte.len()).is_ok());
+        assert!(ensure_backup_size_within(multibyte.len(), multibyte.len() - 1).is_err());
+    }
 }

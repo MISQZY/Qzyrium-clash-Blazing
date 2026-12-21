@@ -706,6 +706,18 @@ pub async fn fetch_remote_subscription_with_salt(
     Ok((converted, metadata))
 }
 
+pub(crate) fn read_profile_raw_in(data_dir: &Path, id: &str) -> Result<String> {
+    ensure_safe_identifier(id)?;
+    let path = data_dir.join("profiles").join(format!("{}.yaml", id));
+    read_checked(&path, |text| {
+        if text.trim().is_empty() {
+            return None;
+        }
+        Some(text.to_string())
+    })
+    .with_context(|| format!("Failed to read profile YAML at {}", path.display()))
+}
+
 pub(crate) fn read_profile_in(data_dir: &Path, id: &str) -> Result<String> {
     ensure_safe_identifier(id)?;
     let path = data_dir.join("profiles").join(format!("{}.yaml", id));
@@ -784,7 +796,7 @@ fn selected_profile<'a>(list: &'a [ProfileItem], id: Option<&str>) -> Option<&'a
     }
 }
 
-fn validate_profile_ids(list: &[ProfileItem]) -> Result<()> {
+pub(crate) fn validate_profile_ids(list: &[ProfileItem]) -> Result<()> {
     let mut ids = HashSet::new();
     for p in list {
         ensure_safe_identifier(&p.id)?;

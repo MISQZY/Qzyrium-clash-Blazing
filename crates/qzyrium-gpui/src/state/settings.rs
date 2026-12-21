@@ -6,7 +6,8 @@ use crate::theme::{CustomThemePack, QzyriumPalette};
 use gpui::{BorrowAppContext, Context, Window};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
 use qzyrium_core::backup::{
-    export_backup_json_with_password, export_diagnostics_zip, import_backup_json_with_password,
+    export_backup_json_with_password, export_diagnostics_zip,
+    import_backup_json_with_password_owned,
 };
 use qzyrium_core::{
     ActiveConfigBuilder, CustomLocalizationPack, CustomLocalizationStore, LogMessage, LogSource,
@@ -426,8 +427,8 @@ impl AppState {
                         })
                         .await
                         .map_err(|e| anyhow::anyhow!(e))??;
-                        let archive = import_backup_json_with_password(
-                            &raw,
+                        let archive = import_backup_json_with_password_owned(
+                            raw,
                             pw_opt.as_deref(),
                             &services.settings,
                             &services.profiles,

@@ -1,7 +1,6 @@
-use super::MAX_BACKUP_BYTES;
+use super::{ensure_backup_size_within, MAX_BACKUP_BYTES};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 const ENCRYPTED_BACKUP_FORMAT: &str = "qzyrium-backup-encrypted";
 const ENCRYPTED_BACKUP_VERSION: u32 = 1;
@@ -9,6 +8,22 @@ const ENCRYPTED_BACKUP_AAD: &[u8] = b"qzyrium-backup-encrypted:v1";
 const PBKDF2_ITERATIONS: u32 = 600_000;
 const MIN_PBKDF2_ITERATIONS: u32 = 100_000;
 const MAX_PBKDF2_ITERATIONS: u32 = 2_000_000;
+const AES_GCM_TAG_BYTES: usize = 16;
+const ENVELOPE_OVERHEAD_RESERVE: usize = 1024;
+
+#[derive(Deserialize)]
+struct FormatProbe {
+    format: Option<String>,
+}
+
+/// Conservative max plaintext length whose AES-GCM + base64 JSON envelope fits in `limit`.
+pub(crate) fn max_encrypted_plaintext_bytes(limit: usize) -> usize {
+    limit
+        .saturating_sub(ENVELOPE_OVERHEAD_RESERVE)
+        .saturating_div(4)
+        .saturating_mul(3)
+        .saturating_sub(AES_GCM_TAG_BYTES)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,15 +43,23 @@ pub fn is_encrypted_backup_json(raw_json: &str) -> bool {
     if raw_json.len() > MAX_BACKUP_BYTES || !raw_json.contains(ENCRYPTED_BACKUP_FORMAT) {
         return false;
     }
-    serde_json::from_str::<Value>(raw_json)
+    serde_json::from_str::<FormatProbe>(raw_json)
         .ok()
-        .and_then(|v| v.get("format")?.as_str().map(|s| s == ENCRYPTED_BACKUP_FORMAT))
-        .unwrap_or(false)
+        .and_then(|p| p.format)
+        .is_some_and(|s| s == ENCRYPTED_BACKUP_FORMAT)
 }
 
 /// Encrypt a plain Qzyrium backup JSON string with `password` using PBKDF2-HMAC-SHA256
 /// (600,000 iterations) + AES-256-GCM with authenticated format metadata.
 pub fn encrypt_backup_json(plaintext_json: &str, password: &str) -> Result<String> {
+    encrypt_backup_json_with_limit(plaintext_json, password, MAX_BACKUP_BYTES)
+}
+
+pub(crate) fn encrypt_backup_json_with_limit(
+    plaintext_json: &str,
+    password: &str,
+    max_bytes: usize,
+) -> Result<String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
     use ring::pbkdf2;
@@ -46,8 +69,15 @@ pub fn encrypt_backup_json(plaintext_json: &str, password: &str) -> Result<Strin
     if password.is_empty() {
         bail!("Backup encryption password must not be empty");
     }
-    if plaintext_json.len() > MAX_BACKUP_BYTES {
-        bail!("Backup JSON exceeds 100 MiB size limit");
+    ensure_backup_size_within(plaintext_json.len(), max_bytes)?;
+    let max_plain = max_encrypted_plaintext_bytes(max_bytes);
+    if plaintext_json.len() > max_plain {
+        bail!(
+            "Encrypted backup would exceed size limit ({} bytes plaintext, max ~{} bytes before encryption for {} byte archive limit)",
+            plaintext_json.len(),
+            max_plain,
+            max_bytes
+        );
     }
 
     let rng = SystemRandom::new();
@@ -89,7 +119,9 @@ pub fn encrypt_backup_json(plaintext_json: &str, password: &str) -> Result<Strin
         nonce: B64.encode(nonce_bytes),
         ciphertext: B64.encode(in_out),
     };
-    Ok(serde_json::to_string_pretty(&envelope)?)
+    let out = serde_json::to_string_pretty(&envelope)?;
+    ensure_backup_size_within(out.len(), max_bytes)?;
+    Ok(out)
 }
 
 /// Decrypt a password-encrypted Qzyrium backup envelope back into plain backup JSON.
@@ -99,9 +131,7 @@ pub fn decrypt_backup_json(raw_json: &str, password: &str) -> Result<String> {
     use ring::pbkdf2;
     use std::num::NonZeroU32;
 
-    if raw_json.len() > MAX_BACKUP_BYTES {
-        bail!("Backup JSON exceeds 100 MiB size limit");
-    }
+    ensure_backup_size_within(raw_json.len(), MAX_BACKUP_BYTES)?;
     if password.is_empty() {
         bail!("Encrypted backup requires a password");
     }
@@ -155,13 +185,15 @@ pub fn decrypt_backup_json(raw_json: &str, password: &str) -> Result<String> {
     let plain = key
         .open_in_place(nonce, Aad::from(ENCRYPTED_BACKUP_AAD), &mut ciphertext)
         .map_err(|_| anyhow::anyhow!("Incorrect backup password or corrupted encrypted backup"))?;
-    String::from_utf8(plain.to_vec()).context("Decrypted backup is not valid UTF-8")
+    let plain_len = plain.len();
+    ciphertext.truncate(plain_len);
+    String::from_utf8(ciphertext).context("Decrypted backup is not valid UTF-8")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     #[test]
     fn encrypted_backup_roundtrip_wrong_password_and_tamper_rejected() {
@@ -189,5 +221,19 @@ mod tests {
         parsed["ciphertext"] = json!(ct);
         let tampered = serde_json::to_string(&parsed).unwrap();
         assert!(decrypt_backup_json(&tampered, "correct-horse-battery-staple").is_err());
+    }
+
+    #[test]
+    fn encrypted_backup_enforces_final_envelope_size_limit() {
+        let plain = r#"{"format":"qzyrium-backup","version":1,"settings":{},"profiles":[]}"#;
+        let enc = encrypt_backup_json_with_limit(plain, "pw", 4096).unwrap();
+        assert!(enc.len() <= 4096);
+        // Tight limit that accepts plaintext length but rejects expanded base64 envelope
+        assert!(encrypt_backup_json_with_limit(plain, "pw", plain.len() + 64).is_err());
+        // Exact boundary right at max_encrypted_plaintext_bytes + 1 must fail fast
+        let limit = 2048;
+        let too_large = "x".repeat(max_encrypted_plaintext_bytes(limit) + 1);
+        let err = encrypt_backup_json_with_limit(&too_large, "pw", limit).unwrap_err();
+        assert!(err.to_string().contains("exceed size limit"));
     }
 }

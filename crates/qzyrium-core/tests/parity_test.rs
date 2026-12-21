@@ -962,3 +962,161 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
         assert!(base_err.is_err(), "invalid base profile rule must fail fatally");
     }
 }
+
+#[tokio::test]
+async fn test_incomplete_backup_does_not_wipe_profiles_or_themes() {
+    use qzyrium_core::backup::{export_backup_json, import_backup_json};
+    use qzyrium_core::{AddProfileDto, ProfileManager, SettingService};
+    use qzyrium_core::profile_manager::ProfileFetchOptions;
+    use qzyrium_core::themes::{CustomThemePack, ThemeStore};
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use tempfile::tempdir;
+
+    let dir = tempdir().unwrap();
+    let settings = SettingService::new(dir.path());
+    let profiles = ProfileManager::new(dir.path());
+    let themes = ThemeStore::new(dir.path());
+
+    let p_a = profiles
+        .add_profile_with_options(
+            AddProfileDto {
+                profile_type: "local".into(),
+                name: Some("Profile A".into()),
+                url: None,
+                content: Some("proxies: []\nrules:\n  - MATCH,DIRECT\n".into()),
+                custom_ua: None,
+                send_hwid: None,
+                update_via_proxy: None,
+            },
+            ProfileFetchOptions::default(),
+        )
+        .await
+        .unwrap();
+    let p_b = profiles
+        .add_profile_with_options(
+            AddProfileDto {
+                profile_type: "local".into(),
+                name: Some("Profile B".into()),
+                url: None,
+                content: Some("proxies: []\nrules:\n  - MATCH,REJECT\n".into()),
+                custom_ua: None,
+                send_hwid: None,
+                update_via_proxy: None,
+            },
+            ProfileFetchOptions::default(),
+        )
+        .await
+        .unwrap();
+    // Create .yaml.bak files to verify they are also untouched on rejected imports
+    let bak_a = dir.path().join("profiles").join(format!("{}.yaml.bak", p_a.id));
+    let bak_b = dir.path().join("profiles").join(format!("{}.yaml.bak", p_b.id));
+    std::fs::write(&bak_a, "proxies: []\nrules:\n  - MATCH,DIRECT\n").unwrap();
+    std::fs::write(&bak_b, "proxies: []\nrules:\n  - MATCH,REJECT\n").unwrap();
+
+    let mut tokens = HashMap::new();
+    tokens.insert("--primary".into(), "#112233".into());
+    themes
+        .save(&CustomThemePack {
+            id: "my-theme".into(),
+            name: "My Theme".into(),
+            base: "dark".into(),
+            tokens,
+        })
+        .unwrap();
+    let theme_path = dir.path().join("themes").join("my-theme.json");
+    assert!(theme_path.exists());
+
+    settings
+        .update_value(json!({ "activeProfileId": p_a.id }))
+        .await
+        .unwrap();
+    let valid_json = export_backup_json(&settings, &profiles, dir.path(), "0.4.0")
+        .await
+        .unwrap();
+
+    // 1. Missing `profiles` with empty `profileContents` and null `activeProfileId` must fail
+    let mut missing_profiles: Value = serde_json::from_str(&valid_json).unwrap();
+    missing_profiles.as_object_mut().unwrap().remove("profiles");
+    missing_profiles["profileContents"] = json!({});
+    missing_profiles["settings"]["activeProfileId"] = Value::Null;
+    assert!(import_backup_json(
+        &missing_profiles.to_string(),
+        &settings,
+        &profiles,
+        dir.path()
+    )
+    .await
+    .is_err());
+
+    // 2. Wrong-type `profiles` (null / object) must fail
+    for bad in [Value::Null, json!({})] {
+        let mut wrong_type: Value = serde_json::from_str(&valid_json).unwrap();
+        wrong_type["profiles"] = bad;
+        wrong_type["profileContents"] = json!({});
+        wrong_type["settings"]["activeProfileId"] = Value::Null;
+        assert!(import_backup_json(
+            &wrong_type.to_string(),
+            &settings,
+            &profiles,
+            dir.path()
+        )
+        .await
+        .is_err());
+    }
+
+    // 3. Malformed `themes` entry with valid profiles must fail without wiping themes
+    let mut bad_theme: Value = serde_json::from_str(&valid_json).unwrap();
+    bad_theme["themes"] = json!([{ "broken": true }]);
+    assert!(import_backup_json(
+        &bad_theme.to_string(),
+        &settings,
+        &profiles,
+        dir.path()
+    )
+    .await
+    .is_err());
+
+    // 4. Non-string entry in `profileContents` must fail
+    let mut bad_content: Value = serde_json::from_str(&valid_json).unwrap();
+    bad_content["profileContents"][&p_a.id] = json!(12345);
+    assert!(import_backup_json(
+        &bad_content.to_string(),
+        &settings,
+        &profiles,
+        dir.path()
+    )
+    .await
+    .is_err());
+
+    // Verify nothing was deleted or corrupted
+    assert_eq!(profiles.get_profiles().await.len(), 2);
+    assert_eq!(profiles.get_active_profile_id().await.as_deref(), Some(p_a.id.as_str()));
+    assert!(bak_a.exists() && bak_b.exists());
+    assert!(theme_path.exists());
+    assert_eq!(themes.load_all().len(), 1);
+
+    // 5. Classic backup without `themes` must preserve pre-existing custom themes
+    let classic_backup = json!({
+        "format": "qzyrium-backup",
+        "version": 1,
+        "createdAt": "2026-12-15T00:00:00Z",
+        "settings": { "general": { "language": "en" }, "activeProfileId": "p1" },
+        "profiles": [{
+            "profile": {
+                "id": "p1",
+                "name": "Classic Profile",
+                "type": "local",
+                "updatedAt": 1700000000
+            },
+            "content": "proxies: []\nrules:\n  - MATCH,DIRECT\n"
+        }]
+    })
+    .to_string();
+    import_backup_json(&classic_backup, &settings, &profiles, dir.path())
+        .await
+        .expect("classic backup without themes should succeed");
+    assert_eq!(profiles.get_profiles().await.len(), 1);
+    assert!(theme_path.exists(), "classic backup without themes must preserve custom themes");
+    assert_eq!(themes.load_all().len(), 1);
+}
