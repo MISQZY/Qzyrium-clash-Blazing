@@ -139,7 +139,8 @@ impl Render for ConnectionsPageView {
         let low_memory = s.settings["general"]["lowMemoryMode"]
             .as_bool()
             .unwrap_or(false);
-        let animate_pulse = !low_memory;
+        let animate_pulse =
+            !low_memory && window.is_window_active() && !crate::components::reduced_motion();
         let query = s.connections_ui.search_query.trim().to_ascii_lowercase();
         let proto = s.connections_ui.protocol_filter.clone();
         let sort_mode = s.connections_ui.sort_mode;

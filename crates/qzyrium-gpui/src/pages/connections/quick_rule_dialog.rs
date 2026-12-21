@@ -11,9 +11,13 @@ use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::QuickRuleTarget;
 use crate::theme::ActiveQzyriumPalette;
-use gpui::{Context, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px};
+use gpui::{
+    Context, InteractiveElement, IntoElement, ParentElement, Styled, div,
+    prelude::FluentBuilder as _, px,
+};
 use gpui_component::StyledExt;
 use gpui_component::input::Textarea;
+use gpui_component::scroll::ScrollableElement as _;
 
 impl ConnectionsPageView {
     pub(super) fn render_quick_rule_dialog(
@@ -177,7 +181,12 @@ impl ConnectionsPageView {
                 // Body
                 .child(
                     div()
+                        .id("qr-body-scroll")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scrollbar()
                         .p(px(16.0))
+                        .pr(px(16.0 + crate::components::SCROLLBAR_GUTTER))
                         .flex()
                         .flex_col()
                         .gap(px(14.0))

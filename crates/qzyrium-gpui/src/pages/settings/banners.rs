@@ -55,7 +55,6 @@ impl SettingsPageView {
         &mut self,
         key: &'static str,
         title: String,
-        _desc: String,
         cx: &mut Context<Self>,
         content: impl FnOnce(&mut Self, &mut Context<Self>) -> E,
     ) -> Div {

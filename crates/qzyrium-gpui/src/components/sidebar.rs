@@ -1,7 +1,7 @@
 use super::{app_tooltip, lucide_icon, tour_target_probe};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, SidebarPosition, TunnelMode};
-use crate::theme::{ActiveQzyriumPalette, QzyriumPalette, mix_hsla};
+use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Div, Edges, Entity, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, StatefulInteractiveElement, Styled, Task, Window, canvas, div, point,
@@ -75,26 +75,6 @@ impl Transition {
         self.value = self.start + (end - self.start) * k;
         (self.value, true)
     }
-}
-
-fn link_hover(
-    key: impl Into<gpui::ElementId>,
-    animate: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> (f32, Entity<(bool, Transition)>) {
-    let hover = window.use_keyed_state(key, cx, |_, _| (false, Transition::new(false)));
-    let progress = hover.update(cx, |(hovered, transition), _| {
-        if !animate {
-            *transition = Transition::new(*hovered);
-        }
-        let (value, running) = transition.sample(*hovered, 0.0, 150.0, false);
-        if running {
-            window.request_animation_frame();
-        }
-        value
-    });
-    (progress, hover)
 }
 
 fn ripple_eased(t: f32, stopping: bool) -> f32 {
@@ -264,10 +244,11 @@ struct SidebarFrame {
     tour_open: bool,
 }
 
-fn render_sidebar_toggle(frame: &SidebarFrame, window: &mut Window, cx: &mut App) -> Div {
+fn render_sidebar_toggle(frame: &SidebarFrame, _window: &mut Window, cx: &mut App) -> Div {
     let p = &frame.palette;
-    let (progress, hover) = link_hover("toggle-hover", frame.animate, window, cx);
-    let fg = mix_hsla(p.foreground, progress, p.sidebar_foreground);
+    let fg = p.sidebar_foreground;
+    let hover_bg = p.sidebar_accent;
+    let hover_fg = p.foreground;
     let collapse_label = cx.t("common", if frame.open { "collapse" } else { "expand" });
     let collapse_tip = collapse_label.clone();
     let toggle_entity = frame.state.clone();
@@ -291,13 +272,9 @@ fn render_sidebar_toggle(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                 .rounded(px(6.0))
                 .text_xs()
                 .text_color(fg)
-                .bg(p.sidebar_accent.opacity(progress))
                 .cursor_pointer()
+                .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
                 .when(!frame.open, |b| b.tooltip(app_tooltip(collapse_tip)))
-                .on_hover(move |hovered, window, cx| {
-                    hover.update(cx, |(value, _), _| *value = *hovered);
-                    window.refresh();
-                })
                 .on_click(move |_, _, cx| {
                     toggle_entity.update(cx, |s, cx| s.toggle_sidebar(cx));
                 })
@@ -652,20 +629,24 @@ pub fn render_sidebar(
         tour_open,
     };
 
-    let mut render_nav_btn = |tab: NavTab| {
+    let render_nav_btn = |tab: NavTab| {
         let is_active =
             active_tab == tab || (tab == NavTab::Settings && active_tab.is_network_subtab());
         let label = cx.t("common", tab.id());
         let tip_label = label.clone();
         let entity = state_entity.clone();
-        let (progress, hover) = link_hover(("sidebar-hover", tab as usize), animate, window, cx);
         let default_fg = if is_active {
             p.sidebar_accent_foreground
         } else {
             p.sidebar_foreground
         };
-        let fg = mix_hsla(p.foreground, progress, default_fg);
-        let icon_color = if is_active { p.sidebar_primary } else { fg };
+        let hover_bg = p.sidebar_accent;
+        let hover_fg = p.foreground;
+        let icon_color = if is_active {
+            p.sidebar_primary
+        } else {
+            default_fg
+        };
 
         div()
             .id(("sidebar-tab", tab as usize))
@@ -684,14 +665,12 @@ pub fn render_sidebar(
             })
             .text_xs()
             .when(is_active, |el| el.bg(p.sidebar_accent).font_medium())
-            .when(!is_active, |el| el.bg(p.sidebar_accent.opacity(progress)))
-            .text_color(fg)
+            .when(!is_active, |el| {
+                el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+            })
+            .text_color(default_fg)
             .cursor_pointer()
             .when(!open, |el| el.tooltip(app_tooltip(tip_label)))
-            .on_hover(move |hovered, window, cx| {
-                hover.update(cx, |(value, _), _| *value = *hovered);
-                window.refresh();
-            })
             .on_click(move |_, _, cx| {
                 entity.update(cx, |state, cx| state.set_tab(tab, cx));
             })
@@ -712,7 +691,7 @@ pub fn render_sidebar(
     let workspace_items: Vec<_> = NavTab::sidebar_workspace_tabs()
         .iter()
         .copied()
-        .map(&mut render_nav_btn)
+        .map(render_nav_btn)
         .collect();
     let settings_btn = render_nav_btn(NavTab::Settings);
     let rail_entity = state_entity.clone();

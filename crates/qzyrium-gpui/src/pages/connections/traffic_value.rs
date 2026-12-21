@@ -3,7 +3,7 @@
 //! Base color is `muted_foreground`. When a counter increases (and `lowMemoryMode`
 //! is disabled), it highlights with `primary` for the first 35% of 2000ms (700ms)
 //! and eases out back to `muted_foreground` over the remaining 65% (1300ms).
-//! Unlike decorative transitions, this stays active even under `reduced_motion`.
+//! Respects `reduced_motion` and caller-provided `animate` gating.
 
 use crate::components::lucide_icon;
 use crate::format::format_bytes_locale;
@@ -163,7 +163,7 @@ pub(super) fn render_traffic_value(
             })
     };
 
-    if animate {
+    if animate && !crate::components::reduced_motion() {
         if let Some(pulse) = pulse {
             let elapsed = pulse.started_at.elapsed();
             if elapsed < TRAFFIC_PULSE_DURATION {

@@ -13,6 +13,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Editor, Input};
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::AddProfileDto;
 
 impl ProfilesPageView {
@@ -71,6 +72,7 @@ impl ProfilesPageView {
             self.state.read(cx).closing_dialog,
             dialog_card(&p, px(480.0), 14.0, px(22.0), px(14.0))
                 .id("add-profile-modal")
+                .max_h_full()
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "addSubscription"), None),
                     dialog_close_btn(&p, "add-prof-x", move |cx| {
@@ -79,156 +81,168 @@ impl ProfilesPageView {
                         });
                     }),
                 ))
-                // Remote vs Local tabs
-                .child(segmented_tabs_full(
-                    &p,
-                    [
-                        mode_card(
-                            &p,
-                            "add-tab-remote",
-                            None,
-                            cx.t("profiles", "remoteURL"),
-                            !local,
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                this.add_mode_local = false;
-                                cx.notify();
-                            }),
-                        )
+                // Scrollable body
+                .child(
+                    div()
+                        .id("add-prof-scroll")
                         .flex_1()
-                        .justify_center()
-                        .py(px(6.0))
-                        .into_any_element(),
-                        mode_card(
-                            &p,
-                            "add-tab-local",
-                            None,
-                            cx.t("profiles", "localYAML"),
-                            local,
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                this.add_mode_local = true;
-                                cx.notify();
-                            }),
-                        )
-                        .flex_1()
-                        .justify_center()
-                        .py(px(6.0))
-                        .into_any_element(),
-                    ],
-                ))
-                .child(field_block(
-                    &p,
-                    cx.t("profiles", "profileName"),
-                    &self.add_name_input,
-                ))
-                .when(!local, |col| {
-                    let remote_body = div()
+                        .min_h(px(0.0))
+                        .pr(px(crate::components::SCROLLBAR_GUTTER))
                         .flex()
                         .flex_col()
                         .gap(px(14.0))
-                        .child(
-                            div()
+                        .overflow_y_scrollbar()
+                        // Remote vs Local tabs
+                        .child(segmented_tabs_full(
+                            &p,
+                            [
+                                mode_card(
+                                    &p,
+                                    "add-tab-remote",
+                                    None,
+                                    cx.t("profiles", "remoteURL"),
+                                    !local,
+                                    true,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.add_mode_local = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .py(px(6.0))
+                                .into_any_element(),
+                                mode_card(
+                                    &p,
+                                    "add-tab-local",
+                                    None,
+                                    cx.t("profiles", "localYAML"),
+                                    local,
+                                    true,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.add_mode_local = true;
+                                        cx.notify();
+                                    }),
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .py(px(6.0))
+                                .into_any_element(),
+                            ],
+                        ))
+                        .child(field_block(
+                            &p,
+                            cx.t("profiles", "profileName"),
+                            &self.add_name_input,
+                        ))
+                        .when(!local, |col| {
+                            let remote_body = div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(p.muted_foreground)
+                                                        .child(cx.t("profiles", "subscriptionURL")),
+                                                )
+                                                .child(info_tooltip_icon(
+                                                    &p,
+                                                    "add-prof-url-hint",
+                                                    cx.t("profiles", "clashUrlSupportHint"),
+                                                )),
+                                        )
+                                        .child(Input::new(&self.add_url_input)),
+                                )
+                                // Collapsible Advanced
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(disclosure_toggle(
+                                            &p,
+                                            "add-adv-toggle",
+                                            cx.t("profiles", "advanced"),
+                                            adv,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.add_advanced_open = !this.add_advanced_open;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .when(adv, |a| {
+                                            let chips = div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(checkbox_chip(
+                                                    &p,
+                                                    "add-hwid-toggle",
+                                                    cx.t("profiles", "sendHwid"),
+                                                    hwid,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.add_send_hwid = !this.add_send_hwid;
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                                .child(checkbox_chip(
+                                                    &p,
+                                                    "add-proxy-toggle",
+                                                    cx.t("profiles", "updateViaProxy"),
+                                                    via_proxy,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.add_update_via_proxy =
+                                                            !this.add_update_via_proxy;
+                                                        cx.notify();
+                                                    }),
+                                                ));
+                                            a.child(animate_enter("add-adv-in", -2.0, 120, chips))
+                                        }),
+                                );
+                            col.child(remote_body)
+                        })
+                        .when(local, |col| {
+                            let local_body = div()
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.0))
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.muted_foreground)
-                                                .child(cx.t("profiles", "subscriptionURL")),
-                                        )
-                                        .child(info_tooltip_icon(
-                                            &p,
-                                            "add-prof-url-hint",
-                                            cx.t("profiles", "clashUrlSupportHint"),
-                                        )),
+                                        .text_xs()
+                                        .text_color(p.muted_foreground)
+                                        .child(cx.t("profiles", "yAMLContent")),
                                 )
-                                .child(Input::new(&self.add_url_input)),
-                        )
-                        // Collapsible Advanced
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .child(disclosure_toggle(
-                                    &p,
-                                    "add-adv-toggle",
-                                    cx.t("profiles", "advanced"),
-                                    adv,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.add_advanced_open = !this.add_advanced_open;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .when(adv, |a| {
-                                    let chips = div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(checkbox_chip(
-                                            &p,
-                                            "add-hwid-toggle",
-                                            cx.t("profiles", "sendHwid"),
-                                            hwid,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.add_send_hwid = !this.add_send_hwid;
-                                                cx.notify();
-                                            }),
-                                        ))
-                                        .child(checkbox_chip(
-                                            &p,
-                                            "add-proxy-toggle",
-                                            cx.t("profiles", "updateViaProxy"),
-                                            via_proxy,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.add_update_via_proxy =
-                                                    !this.add_update_via_proxy;
-                                                cx.notify();
-                                            }),
-                                        ));
-                                    a.child(animate_enter("add-adv-in", -2.0, 120, chips))
-                                }),
-                        );
-                    col.child(remote_body)
-                })
-                .when(local, |col| {
-                    let local_body = div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(p.muted_foreground)
-                                .child(cx.t("profiles", "yAMLContent")),
-                        )
-                        .child(
-                            div()
-                                .h(px(220.0))
-                                .child(Editor::new(&self.add_yaml_input).h_full()),
-                        );
-                    col.child(local_body)
-                })
-                .when_some(err, |col, msg| {
-                    col.child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(7.0))
-                            .bg(p.destructive.opacity(0.12))
-                            .text_xs()
-                            .text_color(p.destructive)
-                            .child(msg),
-                    )
-                })
+                                .child(
+                                    div()
+                                        .h(px(220.0))
+                                        .child(Editor::new(&self.add_yaml_input).h_full()),
+                                );
+                            col.child(local_body)
+                        })
+                        .when_some(err, |col, msg| {
+                            col.child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(7.0))
+                                    .rounded(px(7.0))
+                                    .bg(p.destructive.opacity(0.12))
+                                    .text_xs()
+                                    .text_color(p.destructive)
+                                    .child(msg),
+                            )
+                        }),
+                )
                 .child(dialog_footer(
                     Some(
                         dialog_cancel_btn(

@@ -4,17 +4,16 @@ use super::ConnectionsPageView;
 use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
 use crate::components::process_icon::process_icon;
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, badge_pill_el, copy_with_feedback, lucide_icon,
-    proxy_target_colors, render_emoji_text,
+    BadgeTone, app_tooltip, badge_pill, badge_pill_el, copy_with_feedback, hover_reveal_spring,
+    lucide_icon, proxy_target_colors, render_emoji_text,
 };
 use crate::format::format_elapsed_since_rfc3339_locale;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    AnimationExt as _, App, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder as _, px, svg,
+    App, Div, Entity, InteractiveElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::StyledExt;
 use qzyrium_core::ConnectionItem;
@@ -26,45 +25,13 @@ fn wrap_row_actions_spring(
     is_hovered: bool,
     inner: gpui::Div,
 ) -> gpui::AnyElement {
-    const ACTIONS_W: f32 = 52.0;
-    const ACTIONS_ML: f32 = 8.0;
-    let base = div()
-        .flex_shrink_0()
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_start();
-    if crate::components::reduced_motion() {
-        return if is_hovered {
-            base.w(px(ACTIONS_W))
-                .ml(px(ACTIONS_ML))
-                .child(inner.w(px(ACTIONS_W)).flex_shrink_0())
-                .into_any_element()
-        } else {
-            base.w(px(0.0)).into_any_element()
-        };
-    }
-    let target = if is_hovered { 1.0_f32 } else { 0.0_f32 };
-    // Critically damped spring (~180ms settle, zero bounce, velocity-preserving on mid-flight hover changes).
-    let spring = SpringAnimation::new(SpringConfig::new(500.0, 45.0, 1.0))
-        .to(target)
-        .with_epsilon(0.004);
-    base.with_spring(
+    hover_reveal_spring(
         SharedString::from(format!("conn-act-spring-{row_key}")),
-        spring,
-        move |el, value| {
-            let t = value.clamp(0.0, 1.0);
-            if t <= 0.002 {
-                el.w(px(0.0)).ml(px(0.0)).opacity(0.0)
-            } else {
-                el.w(px(ACTIONS_W * t))
-                    .ml(px(ACTIONS_ML * t))
-                    .opacity(t)
-                    .child(inner.w(px(ACTIONS_W)).flex_shrink_0())
-            }
-        },
+        52.0,
+        8.0,
+        is_hovered,
+        inner,
     )
-    .into_any_element()
 }
 
 fn process_icon_slot(

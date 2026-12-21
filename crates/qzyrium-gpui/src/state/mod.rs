@@ -94,7 +94,6 @@ pub struct AppState {
     pub session_upload: u64,
     pub session_download: u64,
     pub session_started_at: Option<std::time::Instant>,
-    pub memory_inuse: u64,
 
     // Globe
     pub globe_origin: Option<GlobePoint>,
@@ -262,7 +261,6 @@ impl AppState {
             session_upload: 0,
             session_download: 0,
             session_started_at: None,
-            memory_inuse: 0,
             globe_origin: None,
             globe_locations: Arc::new(GlobeLocations::default()),
             globe_version: 0,

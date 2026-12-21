@@ -268,7 +268,7 @@ impl GlobeView {
             self.rendered_camera.scale = self.target_camera.scale;
         }
 
-        if keep_animating {
+        if keep_animating && window.is_window_active() {
             self.last_frame_at = Some(now);
             let view_id = cx.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(view_id));
@@ -284,17 +284,17 @@ impl Render for GlobeView {
             self.rendered_camera = self.target_camera;
             self.vel_phi = 0.0;
             self.vel_theta = 0.0;
-        } else {
+        } else if window.is_window_active() {
             self.step_animation(window, cx);
+        } else {
+            self.last_frame_at = None;
         }
 
         let p = cx.palette().clone();
         let is_dark = p.mode == ThemeModeKind::Dark;
         let camera = self.rendered_camera;
         let running = self.running;
-        // Reveal animations are finite 2.5s oneshots; only reduced_motion disables them
-        // so new routes appearing while another window is focused still draw in smoothly.
-        let animate = !super::reduced_motion();
+        let animate = window.is_window_active() && !super::reduced_motion();
         let now = Instant::now();
         let power = self.globe_reveal.frame(now, running, animate) / REVEAL_SECONDS;
         let origin_age = self.origin_reveal.frame(now, running, animate);
@@ -337,7 +337,7 @@ impl Render for GlobeView {
         } else {
             power > 0. || origin_age > 0. || any_route_visible
         };
-        if playing {
+        if playing && window.is_window_active() {
             window.request_animation_frame();
         }
         let points = land_points();

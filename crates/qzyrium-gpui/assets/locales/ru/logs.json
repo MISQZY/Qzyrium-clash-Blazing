@@ -8,5 +8,7 @@
   "applicationLogs": "Приложение",
   "connectionLogs": "Подключения",
   "copyLogs": "Скопировать журнал",
+  "copyRedacted": "Копировать без секретов",
+  "openLogsFolder": "Открыть папку логов",
   "copied": "Скопировано"
 }

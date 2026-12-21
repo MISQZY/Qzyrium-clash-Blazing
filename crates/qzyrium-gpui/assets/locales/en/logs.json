@@ -8,5 +8,7 @@
   "applicationLogs": "Application",
   "connectionLogs": "Connections",
   "copyLogs": "Copy logs",
+  "copyRedacted": "Copy redacted",
+  "openLogsFolder": "Open logs folder",
   "copied": "Copied"
 }

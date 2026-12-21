@@ -77,8 +77,9 @@ pub fn render_whats_new_dialog(
             .child(
                 div()
                     .id("whats-new-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
                     .w_full()
-                    .min_h(px(160.0))
                     .max_h(px(400.0))
                     .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
@@ -157,7 +158,7 @@ pub fn render_whats_new_dialog(
     .into_any_element()
 }
 
-/// Floating top-right SmartClipboardBanner matching `SmartClipboardBanner.tsx`.
+/// Floating bottom-right SmartClipboardBanner matching `SmartClipboardBanner.tsx`.
 pub fn render_smart_clipboard_banner(
     state_entity: Entity<AppState>,
     _window: &mut Window,
@@ -182,9 +183,11 @@ pub fn render_smart_clipboard_banner(
     let banner = div()
         .id("smart-clipboard-banner")
         .absolute()
-        .top(px(52.0))
+        .bottom(px(20.0))
         .right(px(20.0))
-        .w(px(360.0))
+        .w_full()
+        .max_w(px(360.0))
+        .occlude()
         .px(px(14.0))
         .py(px(11.0))
         .rounded(px(10.0))
@@ -261,7 +264,7 @@ pub fn render_smart_clipboard_banner(
                 gpui::SharedString::from(format!("clipboard-banner-in-{}", url_key)),
                 gpui::Animation::new(std::time::Duration::from_millis(150))
                     .with_easing(crate::components::ease_ui),
-                |el, t| el.top(px(52.0 - 8.0 * (1.0 - t))),
+                |el, t| el.bottom(px(20.0 - 8.0 * (1.0 - t))),
             )
             .into_any_element()
     }

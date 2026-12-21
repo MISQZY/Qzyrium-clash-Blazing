@@ -1020,3 +1020,46 @@ pub(crate) fn directed_rotating_icon(
     )
     .into_any_element()
 }
+
+/// Spring-animated horizontal reveal wrapper used for hover-only trailing row actions.
+pub fn hover_reveal_spring<E: IntoElement + Styled + 'static>(
+    id: SharedString,
+    target_w: f32,
+    target_ml: f32,
+    is_hovered: bool,
+    inner: E,
+) -> AnyElement {
+    let base = div()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_start();
+    if reduced_motion() {
+        return if is_hovered {
+            base.w(px(target_w))
+                .ml(px(target_ml))
+                .child(inner.w(px(target_w)).flex_shrink_0())
+                .into_any_element()
+        } else {
+            base.w(px(0.0)).into_any_element()
+        };
+    }
+    let target = if is_hovered { 1.0_f32 } else { 0.0_f32 };
+    // Critically damped spring (~180ms settle, zero bounce, velocity-preserving on mid-flight hover changes).
+    let spring = gpui::SpringAnimation::new(gpui::SpringConfig::new(500.0, 45.0, 1.0))
+        .to(target)
+        .with_epsilon(0.004);
+    base.with_spring(id, spring, move |el, value| {
+        let t = value.clamp(0.0, 1.0);
+        if t <= 0.002 {
+            el.w(px(0.0)).ml(px(0.0)).opacity(0.0)
+        } else {
+            el.w(px(target_w * t))
+                .ml(px(target_ml * t))
+                .opacity(t)
+                .child(inner.w(px(target_w)).flex_shrink_0())
+        }
+    })
+    .into_any_element()
+}

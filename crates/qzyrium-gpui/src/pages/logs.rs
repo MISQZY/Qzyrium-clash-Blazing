@@ -133,6 +133,7 @@ impl Render for LogsPageView {
             self.rows.scroll_to_end();
         }
         let entries_for_copy = entries_rc.clone();
+        let entries_for_redacted = entries_rc.clone();
         let p_list = p.clone();
         let levels = ["error", "warning", "debug", "info"]
             .map(|key| SharedString::from(cx.t("common", key).to_uppercase()));
@@ -142,8 +143,12 @@ impl Render for LogsPageView {
         let st_src_mihomo = self.state.clone();
         let st_src_app = self.state.clone();
         let st_copy = self.state.clone();
+        let st_copy_redacted = self.state.clone();
+        let st_open_dir = self.state.clone();
         let st_row_copy = self.state.clone();
         let logs_copied = self.state.read(cx).is_copied("logs:all");
+        let logs_redacted_copied = self.state.read(cx).is_copied("logs:redacted");
+        let logs_dir = self.state.read(cx).services.data_dir.join("logs");
         let copied_msg = cx.t("logs", "copied");
         let st_clear = self.state.clone();
         let st_lvl = self.state.clone();
@@ -219,13 +224,69 @@ impl Render for LogsPageView {
                                 ],
                             )),
                     )
-                    // 2 compact 32x32 icon-only outline buttons (`Copy`, `Trash2`)
+                    // Compact toolbar action buttons (`Copy Redacted`, `Copy`, `Open Folder`, `Clear`)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_end()
                             .gap(px(8.0))
+                            .child(
+                                crate::components::toolbar::toolbar_btn_el(
+                                    &p,
+                                    "logs-copy-redacted-btn",
+                                    None,
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(lucide_icon(
+                                            if logs_redacted_copied {
+                                                "check"
+                                            } else {
+                                                "shield-check"
+                                            },
+                                            px(14.0),
+                                            if logs_redacted_copied {
+                                                p.success
+                                            } else {
+                                                p.muted_foreground
+                                            },
+                                        ))
+                                        .child(cx.t("logs", "copyRedacted")),
+                                )
+                                .when(logs_redacted_copied, |b| {
+                                    b.border_color(p.success.opacity(0.45)).text_color(p.success)
+                                })
+                                .when(visible_count == 0, |b| b.opacity(0.45))
+                                .when(visible_count > 0, |b| {
+                                    b.on_click(move |_, _, cx| {
+                                        let raw_text: String = entries_for_redacted
+                                            .iter()
+                                            .map(|e| {
+                                                format!(
+                                                    "[{}] {} {}",
+                                                    e.time,
+                                                    normalize_level(&e.log_type)
+                                                        .to_ascii_uppercase(),
+                                                    e.payload
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        let redacted =
+                                            qzyrium_core::backup::redact_diagnostic_text(&raw_text);
+                                        let msg = cx.t("logs", "copied");
+                                        copy_with_feedback(
+                                            &st_copy_redacted,
+                                            "logs:redacted",
+                                            redacted,
+                                            msg,
+                                            cx,
+                                        );
+                                    })
+                                }),
+                            )
                             .child(if logs_copied {
                                 div()
                                     .id("logs-copy-btn")
@@ -269,6 +330,24 @@ impl Render for LogsPageView {
                                     })
                                     .into_any_element()
                             })
+                            .child(
+                                icon_btn(&p, "logs-open-folder-btn", "folder-open", 32.0)
+                                    .tooltip(app_tooltip(cx.t("logs", "openLogsFolder")))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = std::fs::create_dir_all(&logs_dir);
+                                        if let Err(e) =
+                                            st_open_dir.read(cx).services.hooks.open_path(logs_dir.clone())
+                                        {
+                                            st_open_dir.update(cx, |s, cx| {
+                                                s.push_toast(
+                                                    e.to_string(),
+                                                    crate::state::ToastKind::Error,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }),
+                            )
                             .child(if total_count > 0 {
                                 let dest = p.destructive;
                                 let card = p.card;

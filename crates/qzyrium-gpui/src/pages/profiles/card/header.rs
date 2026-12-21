@@ -236,11 +236,16 @@ impl ProfilesPageView {
         let st_file = self.state.clone();
         let st_diff = self.state.clone();
         let st_mode = self.state.clone();
+        let st_copy_url = self.state.clone();
         let st_del = self.state.clone();
         let id_info = pid.clone();
         let id_file = pid.clone();
         let id_diff = pid.clone();
         let id_del = pid.clone();
+        let copy_url_opt = (prof.profile_type == "remote")
+            .then(|| prof.url.clone())
+            .flatten()
+            .filter(|u| !u.trim().is_empty());
 
         let menu = div()
             .id(SharedString::from(format!("prof-menu-{}", pid)))
@@ -274,6 +279,26 @@ impl ProfilesPageView {
                     });
                 }),
             ))
+            .when_some(copy_url_opt, |m, sub_url| {
+                let copy_pid = pid.clone();
+                m.child(popover_menu_item(
+                    p,
+                    SharedString::from(format!("prof-copy-url-{}", copy_pid)),
+                    "copy",
+                    cx.t("profiles", "copySubscriptionUrl"),
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_menu_id = None;
+                        let copied_lbl = cx.t("connections", "copied");
+                        crate::components::copy_with_toast(
+                            &st_copy_url,
+                            sub_url.clone(),
+                            copied_lbl,
+                            cx,
+                        );
+                    }),
+                ))
+            })
             .child(popover_menu_item(
                 p,
                 SharedString::from(format!("prof-file-{}", id_file)),

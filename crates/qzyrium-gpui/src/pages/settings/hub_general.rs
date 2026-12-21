@@ -14,17 +14,17 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::slider::Slider;
-use serde_json::{Value, json};
+use serde_json::json;
 
 impl SettingsPageView {
     pub(super) fn render_interface_group(
         &mut self,
-        settings: &Value,
         appearance: gpui::WindowAppearance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let (sb_pos, lite_dash, custom_themes, custom_locs) = {
+        #[cfg(windows)]
+        let (sb_pos, lite_dash, custom_themes, custom_locs, lang, theme_pref, selected_loc, tray_hover) = {
             let s = self.state.read(cx);
             let mut sorted_themes: Vec<_> = s.custom_themes.iter().collect();
             sorted_themes.sort_by(|a, b| {
@@ -53,29 +53,70 @@ impl SettingsPageView {
                     .iter()
                     .map(|loc| (format!("custom:{}", loc.id), loc.name.clone()))
                     .collect::<Vec<_>>(),
+                s.settings["general"]["language"]
+                    .as_str()
+                    .unwrap_or("ru")
+                    .to_string(),
+                s.settings["general"]["theme"]
+                    .as_str()
+                    .unwrap_or("dark")
+                    .to_string(),
+                s.settings["general"]["customLocalization"]
+                    .as_str()
+                    .map(String::from),
+                s.settings["general"]["trayHoverMode"]
+                    .as_str()
+                    .unwrap_or("window")
+                    .to_string(),
             )
         };
-        let lang = settings["general"]["language"]
-            .as_str()
-            .unwrap_or("ru")
-            .to_string();
-        let theme_pref = settings["general"]["theme"]
-            .as_str()
-            .unwrap_or("dark")
-            .to_string();
-        #[cfg(windows)]
-        let tray_hover = settings["general"]["trayHoverMode"]
-            .as_str()
-            .unwrap_or("window")
-            .to_string();
-        let selected_loc = settings["general"]["customLocalization"]
-            .as_str()
-            .map(String::from);
+        #[cfg(not(windows))]
+        let (sb_pos, lite_dash, custom_themes, custom_locs, lang, theme_pref, selected_loc) = {
+            let s = self.state.read(cx);
+            let mut sorted_themes: Vec<_> = s.custom_themes.iter().collect();
+            sorted_themes.sort_by(|a, b| {
+                let rank = |m: crate::theme::ThemeModeKind| match m {
+                    crate::theme::ThemeModeKind::Dark => 0u8,
+                    crate::theme::ThemeModeKind::Light => 1u8,
+                };
+                rank(a.mode)
+                    .cmp(&rank(b.mode))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+            (
+                s.sidebar_position,
+                s.lite_dashboard,
+                sorted_themes
+                    .into_iter()
+                    .map(|theme| {
+                        let icon = match theme.mode {
+                            crate::theme::ThemeModeKind::Dark => "moon",
+                            crate::theme::ThemeModeKind::Light => "sun",
+                        };
+                        (theme.id.clone(), theme.name.clone(), Some(icon))
+                    })
+                    .collect::<Vec<_>>(),
+                s.custom_localizations
+                    .iter()
+                    .map(|loc| (format!("custom:{}", loc.id), loc.name.clone()))
+                    .collect::<Vec<_>>(),
+                s.settings["general"]["language"]
+                    .as_str()
+                    .unwrap_or("ru")
+                    .to_string(),
+                s.settings["general"]["theme"]
+                    .as_str()
+                    .unwrap_or("dark")
+                    .to_string(),
+                s.settings["general"]["customLocalization"]
+                    .as_str()
+                    .map(String::from),
+            )
+        };
 
         self.render_group_card(
             "interface",
             cx.t("networksettings", "interfaceGroup"),
-            cx.t("networksettings", "interfaceDescription"),
             cx,
             |this, cx| {
                 let st_lang = this.state.clone();
@@ -321,11 +362,19 @@ impl SettingsPageView {
                                                 div()
                                                     .min_w(px(28.0))
                                                     .flex_shrink_0()
+                                                    .whitespace_nowrap()
                                                     .text_right()
                                                     .font_family(crate::theme::mono_font(cx))
                                                     .text_size(px(11.0))
                                                     .text_color(p.muted_foreground)
-                                                    .child(format!("{bg_blur}px")),
+                                                    .child(format!(
+                                                        "{bg_blur}{}",
+                                                        if cx.locale().starts_with("ru") {
+                                                            " пикс."
+                                                        } else {
+                                                            "px"
+                                                        }
+                                                    )),
                                             ),
                                     )
                                     .child(toggle_pill_disabled(
@@ -406,27 +455,22 @@ impl SettingsPageView {
         )
     }
 
-    pub(super) fn render_startup_group(
-        &mut self,
-        settings: &Value,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn render_startup_group(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
-        let close_action = settings["general"]["closeAction"]
-            .as_str()
-            .unwrap_or("tray")
-            .to_string();
-        let auto_start = settings["general"]["autoStart"].as_bool().unwrap_or(false);
-        let auto_start_admin = settings["general"]["autoStartAsAdmin"]
-            .as_bool()
-            .unwrap_or(false);
-        let auto_connect = settings["general"]["autoConnect"].as_bool().unwrap_or(false);
-        let silent_start = settings["general"]["silentStart"].as_bool().unwrap_or(false);
+        let (close_action, auto_start, auto_start_admin, auto_connect, silent_start) = {
+            let g = &self.state.read(cx).settings["general"];
+            (
+                g["closeAction"].as_str().unwrap_or("tray").to_string(),
+                g["autoStart"].as_bool().unwrap_or(false),
+                g["autoStartAsAdmin"].as_bool().unwrap_or(false),
+                g["autoConnect"].as_bool().unwrap_or(false),
+                g["silentStart"].as_bool().unwrap_or(false),
+            )
+        };
 
         self.render_group_card(
             "startup",
             cx.t("networksettings", "startupGroup"),
-            cx.t("networksettings", "startupDescription"),
             cx,
             |this, cx| {
                 let st_as = this.state.clone();
@@ -526,21 +570,20 @@ impl SettingsPageView {
 
     pub(super) fn render_performance_group(
         &mut self,
-        settings: &Value,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let low_mem_mode = settings["general"]["lowMemoryMode"]
-            .as_bool()
-            .unwrap_or(false);
-        let auto_release = settings["general"]["autoReleaseWindow"]
-            .as_bool()
-            .unwrap_or(true);
+        let (low_mem_mode, auto_release) = {
+            let g = &self.state.read(cx).settings["general"];
+            (
+                g["lowMemoryMode"].as_bool().unwrap_or(false),
+                g["autoReleaseWindow"].as_bool().unwrap_or(true),
+            )
+        };
 
         self.render_group_card(
             "performance",
             cx.t("networksettings", "performanceGroup"),
-            cx.t("networksettings", "performanceDescription"),
             cx,
             |this, cx| {
                 let st_co = this.state.clone();
@@ -642,24 +685,21 @@ impl SettingsPageView {
 
     pub(super) fn render_subscriptions_group(
         &mut self,
-        settings: &Value,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let auto_upd_profs = settings["general"]["autoUpdateProfiles"]
-            .as_bool()
-            .unwrap_or(false);
-        let upd_on_start = settings["general"]["updateProfilesOnStart"]
-            .as_bool()
-            .unwrap_or(false);
-        let sub_notifs = settings["general"]["subscriptionNotifications"]
-            .as_bool()
-            .unwrap_or(true);
+        let (auto_upd_profs, upd_on_start, sub_notifs) = {
+            let g = &self.state.read(cx).settings["general"];
+            (
+                g["autoUpdateProfiles"].as_bool().unwrap_or(false),
+                g["updateProfilesOnStart"].as_bool().unwrap_or(false),
+                g["subscriptionNotifications"].as_bool().unwrap_or(true),
+            )
+        };
 
         self.render_group_card(
             "subscriptions",
             cx.t("networksettings", "subscriptionsGroup"),
-            cx.t("networksettings", "subscriptionsDescription"),
             cx,
             |this, cx| {
                 div()

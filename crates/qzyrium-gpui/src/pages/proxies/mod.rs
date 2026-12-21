@@ -30,9 +30,10 @@ use gpui_component::scroll::ScrollableElement as _;
 use group_section::{ProxyListRenderCtx, ProxyListRow, render_proxy_list_row};
 use service_check_dialog::render_service_check_dialog;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Instant;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ProxiesFilterCacheKey {
     proxies_version: u64,
     mode: TunnelMode,
@@ -48,18 +49,33 @@ struct CachedProxiesFilter {
     group_nodes: Vec<(usize, Vec<String>)>,
 }
 
+struct CachedProxyRows {
+    filter_key: ProxiesFilterCacheKey,
+    expansion_gen: u64,
+    columns: usize,
+    expanded_snapshot: HashSet<String>,
+    testing_groups_snapshot: HashSet<String>,
+    testing_progress_snapshot: HashMap<String, (usize, usize)>,
+    animating: bool,
+    rows: Rc<Vec<ProxyListRow>>,
+    has_groups: bool,
+    all_expanded: bool,
+}
+
 pub struct ProxiesPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
     list: ListState,
     layout: Vec<(bool, bool, usize)>,
     last_columns: usize,
+    expansion_gen: u64,
     anim_start: Instant,
     expansion: HashMap<String, (bool, Instant)>,
     testing: HashSet<String>,
     results: HashMap<String, Instant>,
     hovered_node: Option<String>,
     filter_cache: Option<CachedProxiesFilter>,
+    rows_cache: Option<CachedProxyRows>,
     _subs: Vec<Subscription>,
 }
 
@@ -79,15 +95,17 @@ impl ProxiesPageView {
         Self {
             state,
             search_input,
-            list: ListState::new(0, ListAlignment::Top, px(160.0)).measure_all(),
+            list: ListState::new(0, ListAlignment::Top, px(160.0)),
             layout: Vec::new(),
             last_columns: 0,
+            expansion_gen: 0,
             anim_start: Instant::now(),
             expansion: HashMap::new(),
             testing: HashSet::new(),
             results: HashMap::new(),
             hovered_node: None,
             filter_cache: None,
+            rows_cache: None,
             _subs: vec![sub1, sub2],
         }
     }
@@ -123,7 +141,7 @@ impl ProxiesPageView {
         now: Instant,
         window: &mut Window,
         cx: &Context<Self>,
-    ) -> (Vec<ProxyListRow>, bool, bool) {
+    ) -> (Rc<Vec<ProxyListRow>>, bool, bool) {
         let s = self.state.read(cx);
         let mode = s.mode;
         let active_display_mode = s
@@ -142,6 +160,19 @@ impl ProxiesPageView {
             sort_mode,
             only_available,
         };
+        if let Some(ref cached) = self.rows_cache {
+            if cached.expanded_snapshot != s.proxies_ui.expanded_groups {
+                self.expansion_gen = self.expansion_gen.wrapping_add(1);
+            } else if !cached.animating
+                && cached.filter_key == cache_key
+                && cached.expansion_gen == self.expansion_gen
+                && cached.columns == columns
+                && cached.testing_groups_snapshot == s.proxies_ui.testing_groups
+                && cached.testing_progress_snapshot == s.proxies_ui.testing_group_progress
+            {
+                return (cached.rows.clone(), cached.has_groups, cached.all_expanded);
+            }
+        }
         if self.filter_cache.as_ref().map(|c| &c.key) != Some(&cache_key) {
             let mut visible_group_indices: Vec<usize> = s
                 .proxies_ui
@@ -212,7 +243,7 @@ impl ProxiesPageView {
             }
 
             self.filter_cache = Some(CachedProxiesFilter {
-                key: cache_key,
+                key: cache_key.clone(),
                 visible_group_indices,
                 group_nodes,
             });
@@ -238,6 +269,7 @@ impl ProxiesPageView {
                 .iter()
                 .any(|&idx| s.proxies_ui.groups.get(idx).is_some_and(|g| &g.name == name))
         });
+        let mut animating = false;
         let mut rows: Vec<ProxyListRow> = Vec::with_capacity(cache.group_nodes.len() * 4);
         for (group_idx, filtered_nodes) in &cache.group_nodes {
             let Some(group) = s.proxies_ui.groups.get(*group_idx) else {
@@ -267,6 +299,7 @@ impl ProxiesPageView {
                 }
             };
             let (rotation, opacity) = if animate && elapsed < 0.2 {
+                animating = true;
                 window.request_animation_frame();
                 let t = cubic_bezier(elapsed / 0.2, 0.4, 0.0, 0.2, 1.0);
                 (
@@ -320,6 +353,20 @@ impl ProxiesPageView {
             self.layout = layout;
             self.last_columns = columns;
         }
+
+        let rows = Rc::new(rows);
+        self.rows_cache = Some(CachedProxyRows {
+            filter_key: cache_key,
+            expansion_gen: self.expansion_gen,
+            columns,
+            expanded_snapshot: s.proxies_ui.expanded_groups.clone(),
+            testing_groups_snapshot: s.proxies_ui.testing_groups.clone(),
+            testing_progress_snapshot: s.proxies_ui.testing_group_progress.clone(),
+            animating,
+            rows: rows.clone(),
+            has_groups,
+            all_expanded,
+        });
 
         (rows, has_groups, all_expanded)
     }
@@ -520,7 +567,8 @@ impl ProxiesPageView {
                             [cx.t("proxies", "expandAll"), cx.t("proxies", "collapseAll")],
                         ),
                     )
-                    .on_click(move |_, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expansion_gen = this.expansion_gen.wrapping_add(1);
                         st_exp_toggle.update(cx, |s, cx| {
                             if all_expanded {
                                 s.proxies_ui.expanded_groups.clear();
@@ -531,7 +579,7 @@ impl ProxiesPageView {
                             }
                             cx.notify();
                         });
-                    }),
+                    })),
                 )
                 .child(toolbar_checkbox_pill(
                     p,

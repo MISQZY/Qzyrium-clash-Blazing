@@ -14,7 +14,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use serde_json::Value;
 
 impl SettingsPageView {
     // 4. SettingsOverview: Full-width horizontal Tour Mascot Card
@@ -86,13 +85,13 @@ impl SettingsPageView {
     // 50/50 2-Column App Version & Mihomo Core Version Grid (matching Electron)
     pub(super) fn render_version_cards(
         &self,
-        settings: &Value,
         window_active: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
         let (
             core_ver,
+            core_channel,
             app_checking,
             app_downloading,
             app_dl_progress,
@@ -103,6 +102,7 @@ impl SettingsPageView {
             let s = self.state.read(cx);
             (
                 s.core_version.clone(),
+                normalized_core_channel(&s.settings),
                 s.app_checking_update,
                 s.app_downloading_update,
                 s.app_update_progress,
@@ -111,7 +111,6 @@ impl SettingsPageView {
                 s.services.app_version.clone(),
             )
         };
-        let core_channel = normalized_core_channel(settings);
         let st_wnew = self.state.clone();
         let st_upd_app = self.state.clone();
         let st_core_nav = self.state.clone();
@@ -120,13 +119,14 @@ impl SettingsPageView {
             .flex_shrink_0()
             .w_full()
             .flex()
+            .flex_wrap()
             .flex_row()
             .gap(px(12.0))
             // App Version Card (28px brand/druse.png + inline 26x26 sparkles + outline Check for updates on right — exact SettingsOverview.tsx)
             .child(
                 card_frame(&p)
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(px(260.0))
                     .p(px(16.0))
                     .justify_between()
                     .gap(px(10.0))
@@ -285,7 +285,7 @@ impl SettingsPageView {
             .child(
                 card_frame(&p)
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(px(260.0))
                     .p(px(16.0))
                     .gap(px(10.0))
                     .child(

@@ -13,7 +13,7 @@ use gpui_component::StyledExt;
 use gpui_component::input::InputState;
 use qzyrium_core::ServiceCheckTarget;
 use qzyrium_core::service_check::{default_service_check_targets, validate_service_check_targets};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const LOG_LIMIT_SPECS: [(&str, u64, u64); 3] = [
     ("logMaxSizeMb", 1, 500),
@@ -68,25 +68,23 @@ impl LogLimitGroup {
 impl SettingsPageView {
     pub(super) fn render_connection_group(
         &mut self,
-        settings: &Value,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let only_vpn = self.state.read(cx).only_vpn_traffic;
-        let auto_close_conn = settings["general"]["autoCloseConnection"]
-            .as_bool()
-            .unwrap_or(false);
-        let reconnect_sleep = settings["general"]["reconnectAfterSleep"]
-            .as_bool()
-            .unwrap_or(false);
-        let auto_restart = settings["general"]["autoRestartCore"]
-            .as_bool()
-            .unwrap_or(false);
+        let (only_vpn, auto_close_conn, reconnect_sleep, auto_restart) = {
+            let s = self.state.read(cx);
+            let g = &s.settings["general"];
+            (
+                s.only_vpn_traffic,
+                g["autoCloseConnection"].as_bool().unwrap_or(false),
+                g["reconnectAfterSleep"].as_bool().unwrap_or(false),
+                g["autoRestartCore"].as_bool().unwrap_or(false),
+            )
+        };
 
         self.render_group_card(
             "connection",
             cx.t("networksettings", "connectionGroup"),
-            cx.t("networksettings", "connectionDescription"),
             cx,
             |this, cx| {
                 let st_ovpn = this.state.clone();
@@ -201,7 +199,6 @@ impl SettingsPageView {
         self.render_group_card(
             "latency",
             cx.t("networksettings", "latencyGroup"),
-            cx.t("networksettings", "latencyDescription"),
             cx,
             |this, cx| {
                 div().flex().flex_col().gap(px(2.0))
@@ -284,7 +281,6 @@ impl SettingsPageView {
         self.render_group_card(
             "service_checks",
             cx.t("networksettings", "serviceChecksGroup"),
-            cx.t("networksettings", "serviceChecksDescription"),
             cx,
             |this, cx| {
                 let targets_clone = svc_targets.clone();
@@ -458,21 +454,20 @@ impl SettingsPageView {
 
     pub(super) fn render_updates_group(
         &mut self,
-        settings: &Value,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let auto_check_upd = settings["general"]["autoCheckUpdates"]
-            .as_bool()
-            .unwrap_or(true);
-        let auto_dl_upd = settings["general"]["autoDownloadUpdates"]
-            .as_bool()
-            .unwrap_or(true);
+        let (auto_check_upd, auto_dl_upd) = {
+            let g = &self.state.read(cx).settings["general"];
+            (
+                g["autoCheckUpdates"].as_bool().unwrap_or(true),
+                g["autoDownloadUpdates"].as_bool().unwrap_or(true),
+            )
+        };
 
         self.render_group_card(
             "updates",
             cx.t("networksettings", "updatesGroup"),
-            cx.t("networksettings", "updatesDescription"),
             cx,
             |this, cx| {
                 div()
@@ -500,17 +495,23 @@ impl SettingsPageView {
 
     pub(super) fn render_log_storage_group(
         &mut self,
-        settings: &Value,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
+        let (app_log_enabled, conn_log_enabled) = {
+            let g = &self.state.read(cx).settings["general"];
+            (
+                g["appLogEnabled"].as_bool().unwrap_or(true),
+                g["connectionLogEnabled"].as_bool().unwrap_or(true),
+            )
+        };
         let groups = [
             LogLimitGroup {
                 toggle_id: "set-ale",
                 enabled_key: "appLogEnabled",
                 desc_key: "appLogEnabledDescription",
                 json_keys: ["appLogMaxSizeMb", "appLogArchives", "appLogRetentionDays"],
-                enabled: settings["general"]["appLogEnabled"].as_bool().unwrap_or(true),
+                enabled: app_log_enabled,
                 inputs: |v| [&v.app_log_mb_input, &v.app_log_arch_input, &v.app_log_days_input],
             },
             LogLimitGroup {
@@ -522,9 +523,7 @@ impl SettingsPageView {
                     "connectionLogArchives",
                     "connectionLogRetentionDays",
                 ],
-                enabled: settings["general"]["connectionLogEnabled"]
-                    .as_bool()
-                    .unwrap_or(true),
+                enabled: conn_log_enabled,
                 inputs: |v| [
                     &v.conn_log_mb_input,
                     &v.conn_log_arch_input,
@@ -537,7 +536,6 @@ impl SettingsPageView {
         self.render_group_card(
             "logStorage",
             cx.t("networksettings", "logStorageGroup"),
-            cx.t("networksettings", "logStorageDescription"),
             cx,
             |this, cx| {
                 let mut col = div().flex().flex_col().gap(px(8.0));

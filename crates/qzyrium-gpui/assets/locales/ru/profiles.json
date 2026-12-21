@@ -71,6 +71,7 @@
   "sideBySide": "Бок о бок",
   "src": "src (исходящий IP)",
   "subscriptionURL": "Ссылка на подписку",
+  "copySubscriptionUrl": "Копировать ссылку подписки",
   "updateIntervalMinutes": "Частота обновления (в минутах)",
   "updateSubscription": "Обновить подписку",
   "updated": "Обновлён: {date}",

@@ -152,7 +152,7 @@ pub fn neumorphic_power_button(
             let arc_radius = (radius - (d * 0.014).max(1.0)).max(2.0);
             let start_rad = 148.0_f32.to_radians();
             let end_rad = 312.0_f32.to_radians();
-            let steps: usize = if d >= 64.0 { 48 } else { 24 };
+            let steps: usize = 24;
             let step_angle = (end_rad - start_rad) / (steps as f32);
 
             for i in 0..steps {

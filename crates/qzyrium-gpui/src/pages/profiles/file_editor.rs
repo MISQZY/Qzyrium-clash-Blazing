@@ -1,7 +1,7 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_close_btn, dialog_footer, dialog_header,
-    dialog_title_block, large_dialog_card,
+    dialog_title_block, discard_confirm_footer_controls, large_dialog_card,
 };
 use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
@@ -13,7 +13,6 @@ use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::Editor;
 
 impl ProfilesPageView {
@@ -121,52 +120,24 @@ impl ProfilesPageView {
             .child({
                 let mut footer_right: Vec<gpui::AnyElement> = Vec::new();
                 if discard_confirm {
-                    footer_right.push(
-                        div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(7.0))
-                            .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
-                            .border_1()
-                            .border_color(p.warning.opacity(0.40))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .font_medium()
-                            .text_color(p.warning)
-                            .child(lucide_icon("triangle-alert", px(13.0), p.warning))
-                            .child(cx.t("profiles", "discardUnsavedChanges"))
-                            .into_any_element(),
-                    );
-                    footer_right.push(
-                        dialog_action_btn(
-                            &p,
-                            "file-ed-keep-editing",
-                            cx.t("profiles", "keepEditing"),
-                            DialogBtnTone::Secondary,
-                            cx.listener(|this, _, _, cx| {
-                                this.file_editor_discard_confirm = false;
-                                cx.notify();
-                            }),
-                        )
-                        .into_any_element(),
-                    );
-                    footer_right.push(
-                        dialog_action_btn(
-                            &p,
-                            "file-ed-confirm-discard",
-                            cx.t("profiles", "discard"),
-                            DialogBtnTone::Destructive,
-                            cx.listener(|this, _, _, cx| {
-                                this.file_editor_discard_confirm = false;
-                                this.state.update(cx, |s, cx| {
-                                    s.close_active_modal(cx);
-                                });
-                            }),
-                        )
-                        .into_any_element(),
-                    );
+                    footer_right.extend(discard_confirm_footer_controls(
+                        &p,
+                        "file-ed-keep-editing",
+                        "file-ed-confirm-discard",
+                        cx.t("profiles", "discardUnsavedChanges"),
+                        cx.t("profiles", "keepEditing"),
+                        cx.t("profiles", "discard"),
+                        cx.listener(|this, _, _, cx| {
+                            this.file_editor_discard_confirm = false;
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.file_editor_discard_confirm = false;
+                            this.state.update(cx, |s, cx| {
+                                s.close_active_modal(cx);
+                            });
+                        }),
+                    ));
                 } else {
                     footer_right.push(
                         dialog_action_btn(

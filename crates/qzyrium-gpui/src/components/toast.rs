@@ -209,16 +209,17 @@ pub fn render_toasts(
                         .left(px(0.0))
                         .right(px(0.0))
                         .h(px(12.0));
-                    let bar_el = if toast_hovered || super::reduced_motion() {
-                        bar_wrap
-                            .child(render_toast_countdown_canvas(
-                                start_frac,
-                                track_color,
-                                fill_color,
-                                card_bg,
-                            ))
-                            .into_any_element()
-                    } else {
+                    let bar_el =
+                        if toast_hovered || super::reduced_motion() || !window.is_window_active() {
+                            bar_wrap
+                                .child(render_toast_countdown_canvas(
+                                    start_frac,
+                                    track_color,
+                                    fill_color,
+                                    card_bg,
+                                ))
+                                .into_any_element()
+                        } else {
                         bar_wrap
                             .with_animation(
                                 SharedString::from(format!("toast-bar-{tid}-{bar_epoch}")),
@@ -409,7 +410,7 @@ pub fn render_toasts(
                             .when_some(admin_btn, |row, btn| row.child(btn)),
                     )
                 });
-            if super::reduced_motion() {
+            if super::reduced_motion() || !window.is_window_active() {
                 return card.into_any_element();
             }
             card.with_animation(

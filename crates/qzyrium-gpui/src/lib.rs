@@ -95,6 +95,7 @@ impl QzyriumRootView {
         let initial_tab = state.read(cx).active_tab;
         let active_page = Self::build_page(initial_tab, &state, window, cx);
         let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
         Self {
             state,
             active_page,
@@ -580,10 +581,10 @@ impl Render for QzyriumRootView {
             .text_color(p.foreground)
             .child(titlebar_el)
             .child(workspace)
-            .child(toasts_el)
             .child(tour_el)
             .child(whats_new_el)
             .child(sysproxy_tun_el)
+            .child(toasts_el)
     }
 }
 

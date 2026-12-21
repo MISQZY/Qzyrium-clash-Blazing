@@ -179,12 +179,17 @@ pub fn render_providers_dialog(
                                         .font_medium()
                                         .whitespace_nowrap()
                                         .text_color(p.primary_foreground)
-                                        .cursor_pointer()
-                                        .when(is_upd, |b| b.opacity(0.6))
-                                        .on_click(move |_, _, cx| {
-                                            st_u.update(cx, |s, cx| {
-                                                s.update_provider(pname.clone(), item.is_proxy, cx);
-                                            });
+                                        .when(is_upd, |b| b.opacity(0.6).cursor_default())
+                                        .when(!is_upd, |b| {
+                                            b.cursor_pointer().on_click(move |_, _, cx| {
+                                                st_u.update(cx, |s, cx| {
+                                                    s.update_provider(
+                                                        pname.clone(),
+                                                        item.is_proxy,
+                                                        cx,
+                                                    );
+                                                });
+                                            })
                                         })
                                         .child(if is_upd {
                                             "...".to_string()

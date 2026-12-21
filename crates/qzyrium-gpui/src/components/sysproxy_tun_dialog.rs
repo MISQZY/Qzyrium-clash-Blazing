@@ -34,7 +34,7 @@ pub fn render_sysproxy_tun_warning_dialog(
     }
 
     let p = cx.palette().clone();
-    let needs_windows_admin = cfg!(windows) && !is_elevated;
+    let needs_windows_admin = cfg!(windows) && !can_use_tun;
     let title = cx.t("app", "sysProxyTunWarningTitle");
     let body = if needs_windows_admin {
         cx.t("app", "sysProxyTunWarningBodyAdmin")

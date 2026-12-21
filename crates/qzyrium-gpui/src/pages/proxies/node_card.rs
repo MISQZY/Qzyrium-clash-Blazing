@@ -1,14 +1,15 @@
 //! Proxy node card, delay badge, and region label helpers.
 
 use super::ProxiesPageView;
-use crate::components::{app_tooltip, lucide_icon, render_emoji_text, render_latency_spinner};
+use crate::components::{
+    app_tooltip, hover_reveal_spring, lucide_icon, render_emoji_text, render_latency_spinner,
+};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    AnimationExt as _, App, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, StyledImage,
-    div, img, prelude::FluentBuilder as _, px,
+    App, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use std::collections::HashMap;
@@ -18,44 +19,13 @@ fn wrap_svc_check_spring(
     is_hovered: bool,
     inner: gpui::Stateful<gpui::Div>,
 ) -> gpui::AnyElement {
-    const BTN_W: f32 = 26.0;
-    const BTN_ML: f32 = 4.0;
-    let base = div()
-        .flex_shrink_0()
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_start();
-    if crate::components::reduced_motion() {
-        return if is_hovered {
-            base.w(px(BTN_W))
-                .ml(px(BTN_ML))
-                .child(inner.w(px(BTN_W)).flex_shrink_0())
-                .into_any_element()
-        } else {
-            base.w(px(0.0)).into_any_element()
-        };
-    }
-    let target = if is_hovered { 1.0_f32 } else { 0.0_f32 };
-    let spring = SpringAnimation::new(SpringConfig::new(500.0, 45.0, 1.0))
-        .to(target)
-        .with_epsilon(0.004);
-    base.with_spring(
+    hover_reveal_spring(
         SharedString::from(format!("proxy-svc-spring-{node_key}")),
-        spring,
-        move |el, value| {
-            let t = value.clamp(0.0, 1.0);
-            if t <= 0.002 {
-                el.w(px(0.0)).ml(px(0.0)).opacity(0.0)
-            } else {
-                el.w(px(BTN_W * t))
-                    .ml(px(BTN_ML * t))
-                    .opacity(t)
-                    .child(inner.w(px(BTN_W)).flex_shrink_0())
-            }
-        },
+        26.0,
+        4.0,
+        is_hovered,
+        inner,
     )
-    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -92,13 +62,10 @@ pub(super) fn render_proxy_node_card(
         .or_else(|| group_meta.and_then(|g| g.icon.as_deref()))
         .map(str::trim)
         .and_then(|u| st_read.profiles_ui.logo_paths.get(u).cloned());
-    let is_builtin = matches!(
-        node_name.to_ascii_uppercase().as_str(),
-        "DIRECT" | "REJECT" | "REJECT-DROP" | "REJECTDROP" | "PASS" | "COMPATIBLE"
-    ) || matches!(
-        node_type.to_ascii_lowercase().as_str(),
-        "direct" | "reject" | "reject-drop" | "rejectdrop" | "pass" | "compatible"
-    );
+    let is_builtin = qzyrium_core::is_builtin_outbound(node_name)
+        || node_name.eq_ignore_ascii_case("REJECTDROP")
+        || qzyrium_core::is_builtin_outbound(&node_type)
+        || node_type.eq_ignore_ascii_case("rejectdrop");
     let is_nested_group = group_meta.is_some()
         || matches!(
             node_type.to_ascii_lowercase().as_str(),

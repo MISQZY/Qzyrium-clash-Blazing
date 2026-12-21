@@ -88,12 +88,11 @@ impl ProfilesPageView {
         let st_close = self.state.clone();
         let st_cancel = self.state.clone();
 
-        let presets: &[(&str, u32)] = &[
-            ("1h", 60),
-            ("6h", 360),
-            ("12h", 720),
-            ("24h", 1440),
-        ];
+        let presets: &[(&str, u32)] = if cx.locale().starts_with("ru") {
+            &[("1ч", 60), ("6ч", 360), ("12ч", 720), ("24ч", 1440)]
+        } else {
+            &[("1h", 60), ("6h", 360), ("12h", 720), ("24h", 1440)]
+        };
 
         let cur_interval = self.info_interval_input.read(cx).value().trim().to_string();
 

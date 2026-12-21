@@ -6,12 +6,12 @@ use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
 };
 use crate::components::form::checkbox_toggle;
-use crate::components::toolbar::toolbar_btn;
+use crate::components::toolbar::toolbar_btn_el;
 use crate::components::{copy_with_feedback, lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
+    Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -102,16 +102,26 @@ impl ProfilesPageView {
                     ),
                     [{
                         let diff_copied = self.state.read(cx).is_copied("diff:copy");
-                        toolbar_btn(
+                        toolbar_btn_el(
                             &p,
                             "diff-copy",
-                            if diff_copied { None } else { Some("copy") },
-                            cx.t("connections", "copy"),
+                            None,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(lucide_icon(
+                                    if diff_copied { "check" } else { "copy" },
+                                    px(14.0),
+                                    if diff_copied {
+                                        p.success
+                                    } else {
+                                        p.muted_foreground
+                                    },
+                                ))
+                                .child(cx.t("connections", "copy")),
                         )
-                        .when(diff_copied, |b| {
-                            b.border_color(p.success.opacity(0.45))
-                                .child(lucide_icon("check", px(14.0), p.success))
-                        })
+                        .when(diff_copied, |b| b.border_color(p.success.opacity(0.45)))
                         .text_color(if diff_copied { p.success } else { p.foreground })
                         .on_click(move |_, _, cx| {
                             let copied = cx.t("connections", "copied");

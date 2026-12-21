@@ -71,6 +71,7 @@
   "sideBySide": "Side by side",
   "src": "src (source IP)",
   "subscriptionURL": "Subscription URL",
+  "copySubscriptionUrl": "Copy subscription URL",
   "updateIntervalMinutes": "Update interval (minutes)",
   "updateSubscription": "Update Subscription",
   "updated": "Updated: {date}",

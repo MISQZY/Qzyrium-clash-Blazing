@@ -228,15 +228,33 @@ impl ProfileConfigPageView {
         ]
     }
 
-    fn refresh_geo_sizes(&mut self, cx: &App) {
+    fn refresh_geo_sizes(&mut self, cx: &mut Context<Self>) {
         let run_dir = self.state.read(cx).services.data_dir.join("run");
-        let files = ["Country.mmdb", "geoip.dat", "geosite.dat"];
-        for (idx, file) in files.iter().enumerate() {
-            self.cached_geo_sizes[idx] = std::fs::metadata(run_dir.join(file))
-                .or_else(|_| std::fs::metadata(run_dir.join(file.to_ascii_lowercase())))
-                .map(|m| m.len())
-                .ok();
-        }
+        cx.spawn(async move |this, cx| {
+            let sizes = cx
+                .background_executor()
+                .spawn(async move {
+                    let files = ["Country.mmdb", "geoip.dat", "geosite.dat"];
+                    let mut out = [None; 3];
+                    for (idx, file) in files.iter().enumerate() {
+                        out[idx] = std::fs::metadata(run_dir.join(file))
+                            .or_else(|_| {
+                                std::fs::metadata(run_dir.join(file.to_ascii_lowercase()))
+                            })
+                            .map(|m| m.len())
+                            .ok();
+                    }
+                    out
+                })
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                if page.cached_geo_sizes != sizes {
+                    page.cached_geo_sizes = sizes;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn is_tab_dirty(&self, tab: NavTab, cx: &App) -> bool {

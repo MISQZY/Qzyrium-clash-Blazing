@@ -9,6 +9,43 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use serde_json::json;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+thread_local! {
+    static THEME_SWATCH_CACHE: RefCell<HashMap<String, (u64, [gpui::Hsla; 4])>> =
+        RefCell::new(HashMap::new());
+}
+
+fn cached_theme_swatches(theme: &crate::theme::CustomThemePack) -> [gpui::Hsla; 4] {
+    let mut hasher = DefaultHasher::new();
+    match theme.mode {
+        crate::theme::ThemeModeKind::Dark => 0u8.hash(&mut hasher),
+        crate::theme::ThemeModeKind::Light => 1u8.hash(&mut hasher),
+    }
+    let mut entries: Vec<_> = theme.colors.iter().collect();
+    entries.sort_unstable_by_key(|(k, _)| *k);
+    for (k, v) in entries {
+        k.hash(&mut hasher);
+        v.hash(&mut hasher);
+    }
+    let fingerprint = hasher.finish();
+
+    THEME_SWATCH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cached_fp, swatches)) = cache.get(&theme.id) {
+            if *cached_fp == fingerprint {
+                return *swatches;
+            }
+        }
+        let colors = QzyriumPalette::from_pack(theme);
+        let swatches = [colors.background, colors.card, colors.primary, colors.foreground];
+        cache.insert(theme.id.clone(), (fingerprint, swatches));
+        swatches
+    })
+}
 
 impl SettingsPageView {
     pub(super) fn pack_manager(
@@ -263,6 +300,13 @@ impl SettingsPageView {
         };
         if themes && !state.custom_themes.is_empty() {
             let item_count = state.custom_themes.len();
+            let active_ids: HashSet<&str> =
+                state.custom_themes.iter().map(|t| t.id.as_str()).collect();
+            THEME_SWATCH_CACHE.with(|cache| {
+                cache
+                    .borrow_mut()
+                    .retain(|id, _| active_ids.contains(id.as_str()));
+            });
             let mut dark_themes: Vec<&crate::theme::CustomThemePack> = state
                 .custom_themes
                 .iter()
@@ -314,19 +358,15 @@ impl SettingsPageView {
                 first_group = false;
                 list = list.child(header);
                 for theme in group_items {
-                    let colors = QzyriumPalette::from_pack(theme);
-                    let preview = div().flex().gap(px(4.)).children(
-                        [colors.background, colors.card, colors.primary, colors.foreground].map(
-                            |color| {
-                                div()
-                                    .size(px(14.))
-                                    .rounded_full()
-                                    .bg(color)
-                                    .border_1()
-                                    .border_color(p.border)
-                            },
-                        ),
-                    );
+                    let swatches = cached_theme_swatches(theme);
+                    let preview = div().flex().gap(px(4.)).children(swatches.map(|color| {
+                        div()
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(color)
+                            .border_1()
+                            .border_color(p.border)
+                    }));
                     let is_active = active_theme_id == theme.id;
                     list = list.child(row(
                         &theme.id,

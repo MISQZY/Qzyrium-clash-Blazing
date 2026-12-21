@@ -34,7 +34,11 @@ impl SettingsPageView {
         let p = cx.palette().clone();
         let appearance = window.appearance();
         let (
-            settings,
+            sp_host,
+            tun_stack,
+            dns_overridden,
+            sniffer_overridden,
+            resources_overridden,
             tun_en,
             sp_en,
             can_use_tun,
@@ -44,7 +48,17 @@ impl SettingsPageView {
         ) = {
             let s = self.state.read(cx);
             (
-                s.settings.clone(),
+                s.settings["sysProxy"]["host"]
+                    .as_str()
+                    .unwrap_or("127.0.0.1")
+                    .to_string(),
+                s.settings["kernel"]["tun"]["stack"]
+                    .as_str()
+                    .unwrap_or("gvisor")
+                    .to_string(),
+                !s.settings["kernel"]["dns"].is_null(),
+                !s.settings["kernel"]["sniffer"].is_null(),
+                !s.settings["kernel"]["resources"].is_null(),
                 s.tun_enabled,
                 s.sys_proxy_enabled,
                 s.can_use_tun,
@@ -66,18 +80,6 @@ impl SettingsPageView {
         let st_sp = self.state.clone();
         let st_tun = self.state.clone();
         let st_admin = self.state.clone();
-
-        let sp_host = settings["sysProxy"]["host"]
-            .as_str()
-            .unwrap_or("127.0.0.1")
-            .to_string();
-        let tun_stack = settings["kernel"]["tun"]["stack"]
-            .as_str()
-            .unwrap_or("gvisor")
-            .to_string();
-        let dns_overridden = !settings["kernel"]["dns"].is_null();
-        let sniffer_overridden = !settings["kernel"]["sniffer"].is_null();
-        let resources_overridden = !settings["kernel"]["resources"].is_null();
 
         let enabled_str = cx.t("networksettings", "enabledValue");
         let disabled_str = cx.t("networksettings", "disabledValue");
@@ -481,23 +483,19 @@ impl SettingsPageView {
                                     }),
                             )
                             // 3. Collapsible General Preference Groups
-                            .child(self.render_interface_group(&settings, appearance, cx))
-                            .child(self.render_startup_group(&settings, cx))
-                            .child(self.render_performance_group(&settings, cx))
-                            .child(self.render_subscriptions_group(&settings, cx))
-                            .child(self.render_connection_group(&settings, cx))
+                            .child(self.render_interface_group(appearance, cx))
+                            .child(self.render_startup_group(cx))
+                            .child(self.render_performance_group(cx))
+                            .child(self.render_subscriptions_group(cx))
+                            .child(self.render_connection_group(cx))
                             .child(self.render_latency_group(cx))
                             .child(self.render_service_checks_group(cx))
-                            .child(self.render_updates_group(&settings, cx))
-                            .child(self.render_log_storage_group(&settings, cx))
+                            .child(self.render_updates_group(cx))
+                            .child(self.render_log_storage_group(cx))
                             .child(self.render_shortcuts_group(cx))
                             // 4. SettingsOverview: Tour Mascot, App & Core Version Grid, Maintenance Card
                             .child(self.render_tour_mascot_card(tour_open, cx))
-                            .child(self.render_version_cards(
-                                &settings,
-                                window.is_window_active(),
-                                cx,
-                            ))
+                            .child(self.render_version_cards(window.is_window_active(), cx))
                             .child(self.render_maintenance_card(appearance, cx)),
                     ),
             )

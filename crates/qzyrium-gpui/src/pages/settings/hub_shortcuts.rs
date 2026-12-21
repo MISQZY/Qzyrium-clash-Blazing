@@ -15,7 +15,6 @@ impl SettingsPageView {
         self.render_group_card(
             "shortcuts",
             cx.t("networksettings", "shortcutsGroup"),
-            cx.t("networksettings", "shortcutsDescription"),
             cx,
             |this, cx| {
                 let rec_active = this.recording_shortcut;
@@ -112,10 +111,17 @@ impl SettingsPageView {
                         Some(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(10.0))
-                                .child(div().text_xs().text_color(p.foreground).child(action_lbl))
+                                .child(
+                                    div()
+                                        .min_w(px(140.0))
+                                        .text_xs()
+                                        .text_color(p.foreground)
+                                        .child(action_lbl),
+                                )
                                 .child(
                                     div()
                                         .flex()
