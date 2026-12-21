@@ -11,7 +11,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Monotonic revision of the `qzyrium-service` runtime/security implementation.
 /// Bump ONLY when `qzyrium-service` itself changes so UI-only desktop releases do not
 /// trigger unnecessary UAC reinstall prompts for an already compatible TUN service.
-pub const SERVICE_REVISION: u32 = 1;
+pub const SERVICE_REVISION: u32 = 2;
 pub const MAX_IPC_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,7 +157,21 @@ mod tests {
         assert_eq!(legacy.service_revision, 0);
         assert!(!legacy.is_compatible_revision());
 
-        // Matching protocol + revision stays compatible across UI-only app version bumps (e.g. 0.2.5 -> 0.2.6).
+        // Revision 1 (0.3.1) is incompatible with revision 2 (0.4.0) so upgrades refresh the service.
+        let prev_rev = ServiceStatus {
+            protocol_version: PROTOCOL_VERSION,
+            service_revision: 1,
+            service_version: "0.3.1".to_string(),
+            mihomo_sha256: "abc".to_string(),
+            core_running: false,
+            core_pid: None,
+            controller_port: None,
+            mixed_port: None,
+            mihomo_version: None,
+        };
+        assert!(!prev_rev.is_compatible_revision());
+
+        // Matching protocol + revision stays compatible across UI-only app version bumps (e.g. 0.4.0 -> 0.4.1).
         let current = ServiceStatus {
             protocol_version: PROTOCOL_VERSION,
             service_revision: SERVICE_REVISION,
