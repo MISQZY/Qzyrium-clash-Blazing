@@ -7,11 +7,80 @@ use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder as _, px,
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Entity, Hsla, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, canvas, div, img, prelude::FluentBuilder as _, px, quad, size,
 };
 use gpui_component::StyledExt;
 use std::collections::HashMap;
+
+fn render_group_progress_canvas(
+    frac: f32,
+    bottom_radius: f32,
+    track_color: Hsla,
+    fill_color: Hsla,
+    card_bg: Hsla,
+) -> gpui::AnyElement {
+    let frac = frac.clamp(0.0, 1.0);
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            let radii = Corners {
+                top_left: px(0.0),
+                top_right: px(0.0),
+                bottom_left: px(bottom_radius),
+                bottom_right: px(bottom_radius),
+            };
+            // 1. Track hugging full width and rounded bottom corners
+            window.paint_quad(quad(
+                bounds,
+                radii,
+                track_color,
+                Edges::default(),
+                Hsla::transparent_black(),
+                BorderStyle::default(),
+            ));
+            // 2. Clipped progress fill following the exact same rounded bottom corners
+            if frac > 0.001 {
+                window.with_content_mask(
+                    Some(ContentMask {
+                        bounds: Bounds::new(
+                            bounds.origin,
+                            size(bounds.size.width * frac, bounds.size.height),
+                        ),
+                    }),
+                    |window| {
+                        window.paint_quad(quad(
+                            bounds,
+                            radii,
+                            fill_color,
+                            Edges::default(),
+                            Hsla::transparent_black(),
+                            BorderStyle::default(),
+                        ));
+                    },
+                );
+            }
+            // 3. Inner card mask carving out a crisp 2px rounded strip flush to both borders
+            window.paint_quad(quad(
+                Bounds::new(
+                    bounds.origin,
+                    size(
+                        bounds.size.width,
+                        (bounds.size.height - px(2.0)).max(px(0.0)),
+                    ),
+                ),
+                radii,
+                card_bg,
+                Edges::default(),
+                Hsla::transparent_black(),
+                BorderStyle::default(),
+            ));
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
 
 #[derive(Clone)]
 pub(super) enum ProxyListRow {
@@ -273,34 +342,16 @@ pub(super) fn render_proxy_list_row(
                                                 p_c.muted_foreground,
                                             ))
                                             .child({
-                                                let (active_lbl, max_lbl) = match test_progress {
-                                                    Some((done, total)) if *total > 0 && grp_busy => {
-                                                        (
-                                                            format!(
-                                                                "{} {done}/{total}",
-                                                                ctx.testing_lbl
-                                                            ),
-                                                            format!(
-                                                                "{} {total}/{total}",
-                                                                ctx.testing_lbl
-                                                            ),
-                                                        )
-                                                    }
-                                                    _ if grp_busy => (
-                                                        ctx.testing_lbl.to_string(),
-                                                        ctx.testing_lbl.to_string(),
-                                                    ),
-                                                    _ => (
-                                                        ctx.test_group_lbl.to_string(),
-                                                        ctx.testing_lbl.to_string(),
-                                                    ),
+                                                let active_lbl = if grp_busy {
+                                                    &ctx.testing_lbl
+                                                } else {
+                                                    &ctx.test_group_lbl
                                                 };
                                                 stable_label(
-                                                    active_lbl,
+                                                    active_lbl.to_string(),
                                                     [
                                                         ctx.test_group_lbl.to_string(),
                                                         ctx.testing_lbl.to_string(),
-                                                        max_lbl,
                                                     ],
                                                 )
                                             }),
@@ -322,20 +373,21 @@ pub(super) fn render_proxy_list_row(
                             } else {
                                 0.0
                             };
+                            let bottom_radius = if *expanded { 0.0 } else { 11.0 };
                             hdr.child(
                                 div()
                                     .absolute()
                                     .left(px(0.0))
                                     .right(px(0.0))
                                     .bottom(px(0.0))
-                                    .h(px(2.0))
-                                    .bg(p_c.primary.opacity(0.16))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(gpui::relative(frac))
-                                            .bg(p_c.primary),
-                                    ),
+                                    .h(px(14.0))
+                                    .child(render_group_progress_canvas(
+                                        frac,
+                                        bottom_radius,
+                                        p_c.primary.opacity(0.16),
+                                        p_c.primary,
+                                        p_c.card,
+                                    )),
                             )
                         }),
                 )

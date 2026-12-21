@@ -396,19 +396,15 @@ impl ProxiesPageView {
         let s = self.state.read(cx);
         let running = s.core_status == CoreState::Running;
         let testing_all = s.proxies_ui.testing_all;
-        let testing_all_progress = s.proxies_ui.testing_all_progress;
         let tour_open = s.tour_open;
 
         let title = cx.t("proxies", "proxies");
         let base_testing = cx.t("proxies", "testing");
         let base_test_latency = cx.t("proxies", "testLatency");
-        let (test_all_lbl, test_all_max_lbl) = match testing_all_progress {
-            Some((done, total)) if testing_all && total > 0 => (
-                format!("{base_testing} {done}/{total}"),
-                format!("{base_testing} {total}/{total}"),
-            ),
-            _ if testing_all => (base_testing.clone(), base_testing.clone()),
-            _ => (base_test_latency.clone(), base_testing.clone()),
+        let test_all_lbl = if testing_all {
+            base_testing.clone()
+        } else {
+            base_test_latency.clone()
         };
         let providers_lbl = cx.t("common", "proxyProviders");
         let offline_hint = cx.t("proxies", "offlineSelectionHint");
@@ -502,7 +498,7 @@ impl ProxiesPageView {
                             .child(lucide_icon("zap", px(15.0), p.muted_foreground))
                             .child(stable_label(
                                 test_all_lbl,
-                                [base_test_latency, base_testing, test_all_max_lbl],
+                                [base_test_latency, base_testing],
                             )),
                     ),
             )
