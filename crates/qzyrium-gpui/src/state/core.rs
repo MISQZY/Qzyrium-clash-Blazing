@@ -202,6 +202,7 @@ impl AppState {
         self.proxies_ui.testing_all = false;
         self.proxies_ui.updating_providers.clear();
         self.release_rules();
+        self.rule_matcher_open = false;
         self.connections_ui.paused = false;
         self.connections_ui.selected_id = None;
         self.connections_ui.selected_snapshot = None;

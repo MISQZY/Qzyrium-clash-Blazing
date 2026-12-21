@@ -5,7 +5,7 @@
 use super::matcher::{eval_rule_with_providers, NormalizedQuery};
 use super::parser::split_rule_fields;
 use serde_yaml::Value as YamlValue;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Component, Path, PathBuf};
@@ -277,6 +277,9 @@ enum RuleProviderSet {
 #[derive(Default)]
 pub struct RuleProviderIndex {
     providers: HashMap<String, RuleProviderSet>,
+    no_resolve_rule_sets: HashSet<String>,
+    no_resolve_geoip: HashSet<String>,
+    no_resolve_ipcidrs: HashSet<String>,
     #[cfg(feature = "geo-mmdb")]
     geoip: Option<std::sync::Arc<crate::geo::LocalGeoIp>>,
 }
@@ -317,25 +320,57 @@ impl RuleProviderIndex {
         index
     }
 
-    /// Parse `rule-providers:` from `yaml` and load referenced local files relative to `base_dir`.
+    /// Parse `rule-providers:` and `no-resolve` flags from `rules:` in `yaml`,
+    /// loading referenced local files relative to `base_dir`.
     pub fn load_providers_from_yaml(&mut self, yaml: &str, base_dir: &Path) {
         let Ok(doc) = serde_yaml::from_str::<YamlValue>(yaml) else {
             return;
         };
-        let Some(map) = doc.get("rule-providers").and_then(|v| v.as_mapping()) else {
-            return;
-        };
-        for (k, spec) in map {
-            let Some(name) = k.as_str() else {
-                continue;
-            };
-            let Some(spec_map) = spec.as_mapping() else {
-                continue;
-            };
-            if let Some(provider) = load_single_provider(spec_map, base_dir) {
-                self.providers.insert(name.to_string(), provider);
+        if let Some(map) = doc.get("rule-providers").and_then(|v| v.as_mapping()) {
+            for (k, spec) in map {
+                let Some(name) = k.as_str() else {
+                    continue;
+                };
+                let Some(spec_map) = spec.as_mapping() else {
+                    continue;
+                };
+                if let Some(provider) = load_single_provider(spec_map, base_dir) {
+                    self.providers.insert(name.to_string(), provider);
+                }
             }
         }
+        if let Some(rules_seq) = doc.get("rules").and_then(|v| v.as_sequence()) {
+            for entry in rules_seq {
+                let Some(line) = entry.as_str() else {
+                    continue;
+                };
+                let parts = split_rule_fields(line.trim());
+                if parts.len() >= 4
+                    && parts
+                        .last()
+                        .is_some_and(|p| p.trim().eq_ignore_ascii_case("no-resolve"))
+                {
+                    let rt = super::matcher::normalize_rule_type(parts[0].trim());
+                    let payload = parts[1].trim();
+                    match rt.as_str() {
+                        "RULESET" => {
+                            self.no_resolve_rule_sets.insert(payload.to_string());
+                        }
+                        "GEOIP" => {
+                            self.no_resolve_geoip.insert(payload.to_ascii_lowercase());
+                        }
+                        "IPCIDR" | "IPCIDR6" => {
+                            self.no_resolve_ipcidrs.insert(payload.to_string());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_no_resolve_ipcidr(&self, cidr: &str) -> bool {
+        self.no_resolve_ipcidrs.contains(cidr.trim())
     }
 
     /// Number of successfully loaded rule-providers.
@@ -389,14 +424,14 @@ impl RuleProviderIndex {
             RuleProviderSet::IpCidr(set) => match query.target_ip {
                 Some(ip) => Some(set.matches(ip)),
                 None => {
-                    if no_resolve {
+                    let effective_no_resolve =
+                        no_resolve || self.no_resolve_rule_sets.contains(name.trim());
+                    if effective_no_resolve {
                         Some(false)
                     } else {
                         // Without DNS resolution, an IP-CIDR set cannot confirm a domain match.
-                        // Treat as non-matching if we have a domain? Wait: returning `None` would
-                        // count it in `skipped_dynamic_rules`, while returning `Some(false)` matches
-                        // offline evaluation when user didn't pass an IP. Return `None` only when
-                        // not `no-resolve` so users see the note on domain-only queries.
+                        // Return `None` only when not `no-resolve` so users see the note on
+                        // domain-only queries.
                         None
                     }
                 }
@@ -426,7 +461,9 @@ impl RuleProviderIndex {
             return Some(false);
         }
         let Some(ip) = query.target_ip else {
-            return if no_resolve { Some(false) } else { None };
+            let effective_no_resolve =
+                no_resolve || self.no_resolve_geoip.contains(&target_code.to_ascii_lowercase());
+            return if effective_no_resolve { Some(false) } else { None };
         };
         if target_code.eq_ignore_ascii_case("LAN") || target_code.eq_ignore_ascii_case("PRIVATE") {
             return Some(crate::net::is_blocked_ip(ip));
@@ -734,4 +771,62 @@ fn read_u64_be_vec(data: &[u8], pos: &mut usize, count: usize) -> Option<Vec<u64
         out.push(word);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rule_editor::{match_rules_with_providers, parse_match_target};
+    use crate::RuleItem;
+
+    #[test]
+    fn inherits_no_resolve_from_yaml_for_live_rules_without_suffix() {
+        let yaml = r#"
+rule-providers:
+  private-ips:
+    type: inline
+    behavior: ipcidr
+    payload:
+      - 10.0.0.0/8
+      - 192.168.0.0/16
+rules:
+  - RULE-SET,private-ips,DIRECT,no-resolve
+  - GEOIP,LAN,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,telegram.com,VPN
+"#;
+        let mut index = RuleProviderIndex::default();
+        index.load_providers_from_yaml(yaml, Path::new("."));
+
+        // Live Mihomo `/rules` omits `,no-resolve` from rule payloads.
+        let live_rules = vec![
+            RuleItem {
+                rule_type: "RuleSet".to_string(),
+                payload: "private-ips".to_string(),
+                proxy: "DIRECT".to_string(),
+            },
+            RuleItem {
+                rule_type: "GeoIP".to_string(),
+                payload: "LAN".to_string(),
+                proxy: "DIRECT".to_string(),
+            },
+            RuleItem {
+                rule_type: "IPCIDR".to_string(),
+                payload: "172.16.0.0/12".to_string(),
+                proxy: "DIRECT".to_string(),
+            },
+            RuleItem {
+                rule_type: "DomainSuffix".to_string(),
+                payload: "telegram.com".to_string(),
+                proxy: "VPN".to_string(),
+            },
+        ];
+
+        let query = parse_match_target("telegram.com");
+        let res = match_rules_with_providers(&live_rules, &query, Some(&index))
+            .expect("should match DOMAIN-SUFFIX rule");
+        assert_eq!(res.rule_index, 3);
+        assert_eq!(res.proxy, "VPN");
+        assert_eq!(res.skipped_dynamic_rules, 0);
+    }
 }

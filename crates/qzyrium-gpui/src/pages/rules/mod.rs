@@ -2,14 +2,14 @@
 //! Displays live Mihomo applied rules in a 4-column table with Rule Type filter, search,
 //! click-to-copy payload, Rule Providers dialog, and full SplitTunnelingDialog persisting to custom_rules.
 
-mod matcher_bar;
+mod matcher_dialog;
 mod split_dialog;
 
 use crate::components::form::{SelectConfig, plain_select};
 use crate::components::toolbar::{search_toolbar, toolbar_btn};
 use crate::components::{
-    BadgeTone, badge_pill, badge_pill_el, card_frame, copy_with_feedback, empty_state, lucide_icon,
-    page_heading, page_spacing, proxy_target_colors, render_emoji_text,
+    BadgeTone, app_tooltip, badge_pill, badge_pill_el, card_frame, copy_with_feedback, empty_state,
+    lucide_icon, page_heading, page_spacing, proxy_target_colors, render_emoji_text,
 };
 use crate::i18n::ActiveI18n;
 use crate::pages::proxies::render_providers_dialog;
@@ -24,7 +24,6 @@ use gpui::{
 use gpui_component::StyledExt;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use qzyrium_core::RuleItem;
 use qzyrium_core::rule_editor::RuleProviderIndex;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -34,14 +33,13 @@ pub struct RulesPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
     split_app_input: Entity<InputState>,
-    matcher_open: bool,
     matcher_target_input: Entity<InputState>,
     matcher_port_input: Entity<InputState>,
-    matcher_process_input: Entity<InputState>,
+    matcher_target_type: String,
+    matcher_placeholder_type: String,
     matcher_network: String,
     highlighted_rule_idx: Option<usize>,
     provider_index: Option<Arc<RuleProviderIndex>>,
-    offline_rules: Arc<Vec<RuleItem>>,
     provider_load_key: Option<(u64, Option<String>)>,
     split_entries: Vec<(String, String, String)>, // (PROCESS-NAME|PROCESS-PATH, payload, route)
     split_route_idx: usize,
@@ -66,15 +64,12 @@ impl RulesPageView {
         );
         let app_ph = cx.t("rules", "appNamePlaceholder");
         let split_app_input = cx.new(|cx| InputState::new(window, cx).placeholder(app_ph));
-        let matcher_target_ph = cx.t("rules", "matcherTargetPlaceholder");
+        let matcher_target_ph = cx.t("rules", "matcherDomainPlaceholder");
         let matcher_target_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(matcher_target_ph));
         let matcher_port_ph = cx.t("rules", "matcherPortPlaceholder");
         let matcher_port_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(matcher_port_ph));
-        let matcher_proc_ph = cx.t("rules", "matcherProcessPlaceholder");
-        let matcher_process_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(matcher_proc_ph));
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
         let sub3 = cx.subscribe_in(
             &split_app_input,
@@ -97,23 +92,17 @@ impl RulesPageView {
                 cx.notify();
             }
         });
-        let sub6 = cx.subscribe(&matcher_process_input, |_, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
-        });
         Self {
             state,
             search_input,
             split_app_input,
-            matcher_open: false,
             matcher_target_input,
             matcher_port_input,
-            matcher_process_input,
+            matcher_target_type: "domain".to_string(),
+            matcher_placeholder_type: "domain".to_string(),
             matcher_network: "any".to_string(),
             highlighted_rule_idx: None,
             provider_index: None,
-            offline_rules: Arc::default(),
             provider_load_key: None,
             split_entries: Vec::new(),
             split_route_idx: 0,
@@ -121,7 +110,7 @@ impl RulesPageView {
             filter_key: None,
             indices: Rc::default(),
             unique_types: Vec::new(),
-            _subs: vec![sub1, sub2, sub3, sub4, sub5, sub6],
+            _subs: vec![sub1, sub2, sub3, sub4, sub5],
         }
     }
 
@@ -178,7 +167,7 @@ impl Render for RulesPageView {
         let st_type = self.state.clone();
         let p_list = p.clone();
         let emoji_arc = s.emoji_paths.clone();
-        let matcher_open = self.matcher_open;
+        let matcher_open = s.rule_matcher_open;
         let highlighted_rule_idx = self.highlighted_rule_idx;
         let mut type_items = vec![("all".to_string(), cx.t("rules", "allTypes"))];
         type_items.extend(unique_types.into_iter().map(|rt| (rt.clone(), rt)));
@@ -206,32 +195,50 @@ impl Render for RulesPageView {
                             .items_center()
                             .justify_end()
                             .gap(px(8.0))
-                            .child(
+                            .child(if running {
                                 toolbar_btn(
                                     &p,
-                                    "rules-matcher-toggle-btn",
+                                    "rules-matcher-btn",
                                     Some("route"),
                                     cx.t("rules", "testRule"),
                                 )
-                                .when(matcher_open, |btn| {
-                                    btn.bg(crate::theme::mix_hsla(p.primary, 0.12, p.card))
-                                        .border_color(p.primary.opacity(0.55))
-                                        .text_color(p.primary)
-                                })
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.matcher_open = !this.matcher_open;
-                                    if this.matcher_open {
-                                        let handle = gpui::Focusable::focus_handle(
-                                            this.matcher_target_input.read(cx),
-                                            cx,
-                                        );
-                                        window.focus(&handle, cx);
-                                    } else {
-                                        this.highlighted_rule_idx = None;
-                                    }
-                                    cx.notify();
-                                })),
-                            )
+                                    this.state.update(cx, |s, cx| {
+                                        s.closing_dialog = None;
+                                        s.rule_matcher_open = true;
+                                        cx.notify();
+                                    });
+                                    let handle = gpui::Focusable::focus_handle(
+                                        this.matcher_target_input.read(cx),
+                                        cx,
+                                    );
+                                    window.focus(&handle, cx);
+                                }))
+                                .into_any_element()
+                            } else {
+                                div()
+                                    .id("rules-matcher-btn")
+                                    .h(px(32.0))
+                                    .px(px(11.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.90))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .opacity(0.55)
+                                    .tooltip(app_tooltip(
+                                        cx.t("rules", "startMihomoToLoadTheActiveRules"),
+                                    ))
+                                    .child(lucide_icon("route", px(14.0), p.muted_foreground))
+                                    .child(cx.t("rules", "testRule"))
+                                    .into_any_element()
+                            })
                             .child(
                                 toolbar_btn(
                                     &p,
@@ -321,10 +328,6 @@ impl Render for RulesPageView {
                     },
                 ),
             ))
-            // Inline interactive rule matcher bar
-            .when(matcher_open, |col| {
-                col.child(self.render_matcher_bar(window, cx))
-            })
             // Virtualized 4-Column Rules Table (88px | 22% | 1fr | 24%)
             .child(
                 card_frame(&p)
@@ -467,10 +470,11 @@ impl Render for RulesPageView {
                                                         r.child(
                                                             div()
                                                                 .absolute()
-                                                                .left_0()
-                                                                .top_0()
-                                                                .bottom_0()
+                                                                .left(px(4.0))
+                                                                .top(px(7.0))
+                                                                .bottom(px(7.0))
                                                                 .w(px(3.0))
+                                                                .rounded_full()
                                                                 .bg(p_c.primary),
                                                         )
                                                     })
@@ -640,6 +644,10 @@ impl Render for RulesPageView {
             // Split Tunneling Dialog
             .when(split_open, |el| {
                 el.child(self.render_split_tunneling_dialog(window, cx))
+            })
+            // Rule Matcher Dialog
+            .when(matcher_open && running, |el| {
+                el.child(self.render_matcher_dialog(window, cx))
             })
     }
 }

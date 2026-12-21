@@ -317,6 +317,7 @@ impl AppState {
         if self.bg_crop_session.is_some() { return Some("bg-crop-backdrop"); }
         if self.config_preview_open { return Some("cfg-prev-backdrop"); }
         if self.split_tunnel_open { return Some("split-tunnel-backdrop"); }
+        if self.rule_matcher_open { return Some("rule-matcher-backdrop"); }
         if self.proxies_ui.providers_open { return Some("providers-dialog-backdrop"); }
         if self.proxies_ui.service_check_node.is_some() { return Some("service-check-backdrop"); }
         if self.connections_ui.quick_rule_target.is_some() { return Some("quick-rule-backdrop"); }
@@ -385,6 +386,7 @@ impl AppState {
                 self.config_preview_yaml = Default::default();
             }
             "split-tunnel-backdrop" => self.split_tunnel_open = false,
+            "rule-matcher-backdrop" => self.rule_matcher_open = false,
             "providers-dialog-backdrop" => {
                 self.proxies_ui.providers_open = false;
                 self.proxies_ui.providers_list = Default::default();

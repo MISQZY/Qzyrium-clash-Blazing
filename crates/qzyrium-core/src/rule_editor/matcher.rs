@@ -252,14 +252,30 @@ pub(super) fn eval_rule_with_providers(
             let (cidr, no_resolve) = split_payload_and_no_resolve(p);
             match q.target_ip {
                 Some(ip) => Some(match_ipv4_cidr(ip, cidr)),
-                None => if no_resolve { Some(false) } else { None },
+                None => {
+                    let effective_no_resolve =
+                        no_resolve || providers.is_some_and(|idx| idx.is_no_resolve_ipcidr(cidr));
+                    if effective_no_resolve {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                }
             }
         }
         "IPCIDR6" => {
             let (cidr, no_resolve) = split_payload_and_no_resolve(p);
             match q.target_ip {
                 Some(ip) => Some(match_ipv6_cidr(ip, cidr)),
-                None => if no_resolve { Some(false) } else { None },
+                None => {
+                    let effective_no_resolve =
+                        no_resolve || providers.is_some_and(|idx| idx.is_no_resolve_ipcidr(cidr));
+                    if effective_no_resolve {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                }
             }
         }
         "RULESET" => {

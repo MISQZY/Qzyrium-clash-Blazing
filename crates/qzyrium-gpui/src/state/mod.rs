@@ -145,6 +145,7 @@ pub struct AppState {
     pub config_preview_diff: bool,
     pub config_preview_side_by_side: bool,
     pub split_tunnel_open: bool,
+    pub rule_matcher_open: bool,
 
     // Overlays, themes & localizations
     pub toasts: Vec<ToastMessage>,
@@ -311,6 +312,7 @@ impl AppState {
             config_preview_diff: false,
             config_preview_side_by_side: true,
             split_tunnel_open: false,
+            rule_matcher_open: false,
             toasts: Vec::new(),
             next_toast_id: 1,
             copied_feedback_key: None,
