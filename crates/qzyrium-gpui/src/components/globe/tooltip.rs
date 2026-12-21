@@ -13,15 +13,23 @@ pub(super) struct Endpoint<'a> {
     pub(super) count: usize,
 }
 
-pub(super) fn paint_labels(
+pub(super) struct CachedLabel {
+    pub(super) leader: Option<gpui::Path>,
+    pub(super) leader_color: Hsla,
+    pub(super) line: gpui::ShapedLine,
+    pub(super) x: f32,
+    pub(super) y: f32,
+}
+
+pub(super) fn layout_labels(
     endpoints: &mut [Endpoint],
     [left, top, right, bottom]: [f32; 4],
     foreground: Hsla,
     window: &mut Window,
-    cx: &mut gpui::App,
-) {
+) -> Vec<CachedLabel> {
     endpoints.sort_by(|a, b| b.active.cmp(&a.active).then(b.depth.total_cmp(&a.depth)));
     let mut placed: Vec<(f32, f32, f32)> = Vec::new();
+    let mut out = Vec::with_capacity(endpoints.len());
     for e in endpoints.iter() {
         let text = if e.count > 1 {
             format!("{} · {}", e.name, e.count)
@@ -61,21 +69,50 @@ pub(super) fn paint_labels(
                 let mut leader = PathBuilder::stroke(px(1.));
                 leader.move_to(point(px(e.x), px(e.y)));
                 leader.line_to(point(px(if x < e.x { x + width } else { x }), px(y)));
-                if let Ok(path) = leader.build() {
-                    window.paint_path(path, e.color.opacity(0.75));
-                }
-                let _ = line.paint(
-                    point(px(x + 3.), px(y - 8.)),
-                    px(16.),
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+                let leader_path = leader.build().ok();
+                out.push(CachedLabel {
+                    leader: leader_path,
+                    leader_color: e.color.opacity(0.75),
+                    line,
+                    x: x + 3.,
+                    y: y - 8.,
+                });
                 break 'position;
             }
         }
     }
+    out
+}
+
+pub(super) fn paint_cached_labels(
+    labels: &[CachedLabel],
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    for label in labels {
+        if let Some(ref leader) = label.leader {
+            window.paint_path(leader.clone(), label.leader_color);
+        }
+        let _ = label.line.paint(
+            point(px(label.x), px(label.y)),
+            px(16.),
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
+}
+
+pub(super) fn paint_labels(
+    endpoints: &mut [Endpoint],
+    bounds: [f32; 4],
+    foreground: Hsla,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let labels = layout_labels(endpoints, bounds, foreground, window);
+    paint_cached_labels(&labels, window, cx);
 }
 
 pub(super) fn country(point: &qzyrium_core::GlobePoint, locale: &str) -> String {
