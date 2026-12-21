@@ -16,7 +16,6 @@ import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.sanitizeLogLevel
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -221,108 +220,93 @@ class NativeCore {
             targetsJson: String,
         ): String?
 
-        fun safeValidateExternalUrl(url: String, allowHttp: Boolean = false): Result<String>? {
+        private fun <T> callNativeOrNull(name: String, block: () -> T): T? {
             if (!isLoaded) return null
-            val raw = try {
-                validateExternalUrl(url, allowHttp)
+            return try {
+                block()
             } catch (_: UnsatisfiedLinkError) {
-                return null
+                null
             } catch (t: Throwable) {
-                Log.w(TAG, "validateExternalUrl failed: ${t.message}")
-                return null
+                Log.w(TAG, "$name failed: ${t.message}")
+                null
             }
-            if (raw.isNullOrBlank()) return null
+        }
+
+        private fun callNativeRaw(name: String, block: () -> String?): String? =
+            callNativeOrNull(name, block)?.takeIf { it.isNotBlank() }
+
+        private inline fun <reified T> callNativeJson(
+            name: String,
+            logDecodeError: Boolean = false,
+            noinline block: () -> String?,
+        ): T? {
+            val raw = callNativeRaw(name, block) ?: return null
+            return runCatching {
+                json.decodeFromString<T>(raw)
+            }.onFailure { err ->
+                if (logDecodeError) {
+                    Log.w(TAG, "$name decode failed: ${err.message}")
+                }
+            }.getOrNull()
+        }
+
+        private fun callNativeOkPayload(
+            name: String,
+            payloadKey: String,
+            defaultError: String,
+            block: () -> String?,
+        ): Result<String>? {
+            val raw = callNativeRaw(name, block) ?: return null
             val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
             return if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                val normalized = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val value = obj[payloadKey]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     ?: return null
-                Result.success(normalized)
+                Result.success(value)
             } else {
-                val err = obj["error"]?.jsonPrimitive?.contentOrNull
-                    ?: "URL failed external security policy validation"
+                val err = obj["error"]?.jsonPrimitive?.contentOrNull ?: defaultError
                 Result.failure(IllegalArgumentException(err))
             }
         }
 
-        fun safeIsBlockedIp(ip: String): Boolean? {
-            if (!isLoaded) return null
-            return try {
-                isBlockedIp(ip)
-            } catch (_: UnsatisfiedLinkError) {
-                null
-            } catch (t: Throwable) {
-                Log.w(TAG, "isBlockedIp failed: ${t.message}")
-                null
+        fun safeValidateExternalUrl(url: String, allowHttp: Boolean = false): Result<String>? =
+            callNativeOkPayload(
+                name = "validateExternalUrl",
+                payloadKey = "url",
+                defaultError = "URL failed external security policy validation",
+            ) {
+                validateExternalUrl(url, allowHttp)
             }
-        }
+
+        fun safeIsBlockedIp(ip: String): Boolean? =
+            callNativeOrNull("isBlockedIp") { isBlockedIp(ip) }
 
         fun safeDownloadGeoFile(
             fileName: String,
             destDir: String,
             mirrorPrefix: String = "",
             fallbackProxy: String = "",
-        ): GeoDownloadResultDto? {
-            if (!isLoaded) return null
-            val raw = try {
+        ): GeoDownloadResultDto? =
+            callNativeJson("downloadGeoFile", logDecodeError = true) {
                 downloadGeoFile(fileName, destDir, mirrorPrefix, fallbackProxy)
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "downloadGeoFile failed: ${t.message}")
-                return null
             }
-            if (raw.isNullOrBlank()) return null
-            return runCatching {
-                json.decodeFromString<GeoDownloadResultDto>(raw)
-            }.onFailure { err ->
-                Log.w(TAG, "downloadGeoFile decode failed: ${err.message}")
-            }.getOrNull()
-        }
 
-        fun safeNormalizeMobileBackupJson(rawJson: String): Result<String>? {
-            if (!isLoaded) return null
-            val raw = try {
+        fun safeNormalizeMobileBackupJson(rawJson: String): Result<String>? =
+            callNativeOkPayload(
+                name = "normalizeMobileBackupJson",
+                payloadKey = "payload",
+                defaultError = "Invalid Qzyrium backup format",
+            ) {
                 normalizeMobileBackupJson(rawJson)
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "normalizeMobileBackupJson failed: ${t.message}")
-                return null
             }
-            if (raw.isNullOrBlank()) return null
-            val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
-            return if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                val payload = obj["payload"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: return null
-                Result.success(payload)
-            } else {
-                val err = obj["error"]?.jsonPrimitive?.contentOrNull ?: "Invalid Qzyrium backup format"
-                Result.failure(IllegalArgumentException(err))
-            }
-        }
 
         fun safeRunServiceChecks(
             mixedPort: Int,
             nodeName: String = "",
             targets: List<ServiceCheckTargetDto>,
-        ): ServiceChecksRunDto? {
-            if (!isLoaded) return null
-            val raw = try {
-                val targetsJson = json.encodeToString(targets)
-                runServiceChecks(mixedPort, nodeName, targetsJson)
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "runServiceChecks failed: ${t.message}")
-                return null
+        ): ServiceChecksRunDto? =
+            callNativeJson("runServiceChecks", logDecodeError = true) {
+                runServiceChecks(mixedPort, nodeName, json.encodeToString(targets))
             }
-            if (raw.isNullOrBlank()) return null
-            return runCatching {
-                json.decodeFromString<ServiceChecksRunDto>(raw)
-            }.onFailure { err ->
-                Log.w(TAG, "runServiceChecks decode failed: ${err.message}")
-            }.getOrNull()
-        }
 
         fun isEncryptedBackupJson(rawJson: String): Boolean {
             val trimmed = rawJson.trimStart()
@@ -470,38 +454,13 @@ class NativeCore {
         fun safeParseSubscriptionMetadata(
             headers: Map<String, String>,
             yamlContent: String,
-        ): SubscriptionMetadataDto? {
-            if (!isLoaded) return null
-            val raw = try {
-                val headersJson = json.encodeToString(headers)
-                parseSubscriptionMetadata(headersJson, yamlContent)
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "parseSubscriptionMetadata failed: ${t.message}")
-                return null
+        ): SubscriptionMetadataDto? =
+            callNativeJson("parseSubscriptionMetadata") {
+                parseSubscriptionMetadata(json.encodeToString(headers), yamlContent)
             }
-            if (raw.isNullOrBlank()) return null
-            return runCatching {
-                json.decodeFromString<SubscriptionMetadataDto>(raw)
-            }.getOrNull()
-        }
 
-        fun safeServiceCheckPresets(): ServiceCheckPresetsDto? {
-            if (!isLoaded) return null
-            val raw = try {
-                serviceCheckPresets()
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "serviceCheckPresets failed: ${t.message}")
-                return null
-            }
-            if (raw.isNullOrBlank()) return null
-            return runCatching {
-                json.decodeFromString<ServiceCheckPresetsDto>(raw)
-            }.getOrNull()
-        }
+        fun safeServiceCheckPresets(): ServiceCheckPresetsDto? =
+            callNativeJson("serviceCheckPresets") { serviceCheckPresets() }
 
         fun safeClassifyServiceCheck(
             target: ServiceCheckTargetDto,
@@ -510,22 +469,12 @@ class NativeCore {
             finalUrl: String,
             regionHint: String,
         ): ClassifiedServiceCheckDto? {
-            if (!isLoaded) return null
-            val raw = try {
-                val targetJson = json.encodeToString(target)
-                classifyServiceCheck(targetJson, statusCode, body, finalUrl, regionHint)
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "classifyServiceCheck failed: ${t.message}")
-                return null
-            }
-            if (raw.isNullOrBlank()) return null
-            val parsed = runCatching {
-                json.decodeFromString<ClassifiedServiceCheckDto>(raw)
-            }.onFailure { err ->
-                Log.w(TAG, "classifyServiceCheck decode failed: ${err.message}")
-            }.getOrNull() ?: return null
+            val parsed = callNativeJson<ClassifiedServiceCheckDto>(
+                "classifyServiceCheck",
+                logDecodeError = true,
+            ) {
+                classifyServiceCheck(json.encodeToString(target), statusCode, body, finalUrl, regionHint)
+            } ?: return null
             if (parsed.ok == false || !parsed.error.isNullOrBlank()) {
                 Log.w(TAG, "classifyServiceCheck native error: ${parsed.error ?: "unknown error"}")
                 return null
@@ -535,21 +484,9 @@ class NativeCore {
 
         fun safeParseBaseRulesFromYaml(profileYaml: String): List<VisualRuleItem> {
             if (profileYaml.isBlank()) return emptyList()
-            if (isLoaded) {
-                val raw = try {
-                    parseBaseRulesFromYaml(profileYaml)
-                } catch (_: UnsatisfiedLinkError) {
-                    null
-                } catch (t: Throwable) {
-                    Log.w(TAG, "parseBaseRulesFromYaml failed: ${t.message}")
-                    null
-                }
-                if (!raw.isNullOrBlank()) {
-                    runCatching { json.decodeFromString<List<VisualRuleItem>>(raw) }
-                        .getOrNull()
-                        ?.let { return it }
-                }
-            }
+            callNativeJson<List<VisualRuleItem>>("parseBaseRulesFromYaml") {
+                parseBaseRulesFromYaml(profileYaml)
+            }?.let { return it }
             return fallbackParseBaseRulesFromYaml(profileYaml)
         }
 
@@ -557,17 +494,9 @@ class NativeCore {
             baseRules: List<VisualRuleItem>,
             customRules: List<CustomRuleItem>,
         ): List<VisualRuleItem>? {
-            if (!isLoaded) return null
-            val raw = try {
+            val parsed = callNativeJson<VisualRulesResultDto>("mergeRuleOverrides") {
                 mergeRuleOverrides(json.encodeToString(baseRules), json.encodeToString(customRules))
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "mergeRuleOverrides failed: ${t.message}")
-                return null
-            }
-            if (raw.isNullOrBlank()) return null
-            val parsed = runCatching { json.decodeFromString<VisualRulesResultDto>(raw) }.getOrNull() ?: return null
+            } ?: return null
             if (!parsed.ok) {
                 Log.w(TAG, "mergeRuleOverrides error: ${parsed.error}")
                 return null
@@ -576,17 +505,9 @@ class NativeCore {
         }
 
         fun safeToCustomRules(visualRules: List<VisualRuleItem>): List<CustomRuleItem>? {
-            if (!isLoaded) return null
-            val raw = try {
+            val parsed = callNativeJson<CustomRulesResultDto>("toCustomRules") {
                 toCustomRules(json.encodeToString(visualRules))
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "toCustomRules failed: ${t.message}")
-                return null
-            }
-            if (raw.isNullOrBlank()) return null
-            val parsed = runCatching { json.decodeFromString<CustomRulesResultDto>(raw) }.getOrNull() ?: return null
+            } ?: return null
             if (!parsed.ok) {
                 Log.w(TAG, "toCustomRules error: ${parsed.error}")
                 return null
@@ -595,17 +516,10 @@ class NativeCore {
         }
 
         fun safeCollectProxyGroupsFromYaml(profileYaml: String): List<String> {
-            if (profileYaml.isBlank() || !isLoaded) return emptyList()
-            val raw = try {
+            if (profileYaml.isBlank()) return emptyList()
+            return callNativeJson<List<String>>("collectProxyGroupsFromYaml") {
                 collectProxyGroupsFromYaml(profileYaml)
-            } catch (_: UnsatisfiedLinkError) {
-                return emptyList()
-            } catch (t: Throwable) {
-                Log.w(TAG, "collectProxyGroupsFromYaml failed: ${t.message}")
-                return emptyList()
-            }
-            if (raw.isNullOrBlank()) return emptyList()
-            return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            }.orEmpty()
         }
 
         internal fun fallbackParseBaseRulesFromYaml(profileYaml: String): List<VisualRuleItem> {
@@ -656,19 +570,9 @@ class NativeCore {
          * Returns `null` only when `libqzyrium_mobile.so` is unavailable or predates `validateCustomTheme`.
          */
         fun safeValidateCustomTheme(rawJson: String): Result<CustomThemePack>? {
-            if (!isLoaded) return null
-            val raw = try {
+            val parsed = callNativeJson<ThemeValidationResultDto>("validateCustomTheme") {
                 validateCustomTheme(rawJson)
-            } catch (_: UnsatisfiedLinkError) {
-                return null
-            } catch (t: Throwable) {
-                Log.w(TAG, "validateCustomTheme failed: ${t.message}")
-                return null
-            }
-            if (raw.isNullOrBlank()) return null
-            val parsed = runCatching {
-                json.decodeFromString<ThemeValidationResultDto>(raw)
-            }.getOrNull() ?: return null
+            } ?: return null
             return if (parsed.ok && parsed.theme != null) {
                 Result.success(parsed.theme.copy(builtIn = false))
             } else {
@@ -680,17 +584,8 @@ class NativeCore {
             }
         }
 
-        fun safeSampleThemeTemplate(): String? {
-            if (!isLoaded) return null
-            return try {
-                sampleThemeTemplate()?.takeIf { it.isNotBlank() }
-            } catch (_: UnsatisfiedLinkError) {
-                null
-            } catch (t: Throwable) {
-                Log.w(TAG, "sampleThemeTemplate failed: ${t.message}")
-                null
-            }
-        }
+        fun safeSampleThemeTemplate(): String? =
+            callNativeRaw("sampleThemeTemplate") { sampleThemeTemplate() }
 
         fun safeParseOfflineProxies(
             profileYaml: String,
@@ -983,163 +878,3 @@ class NativeCore {
         }
     }
 }
-
-@Serializable
-data class AppUpdateCheckDto(
-    val ok: Boolean = false,
-    val currentVersion: String = "",
-    val latestVersion: String = "",
-    val updateAvailable: Boolean = false,
-    val releaseUrl: String? = null,
-    val installerUrl: String? = null,
-    val installerSha256: String? = null,
-    val notes: String = "",
-    val error: String? = null,
-)
-
-@Serializable
-data class ParsedLogPart(
-    val text: String = "",
-    val kind: String? = null,
-)
-
-@Serializable
-data class ParsedMihomoLog(
-    val level: String? = null,
-    val message: String = "",
-    val parts: List<ParsedLogPart> = emptyList(),
-)
-
-@Serializable
-data class SubscriptionMetadataDto(
-    val title: String? = null,
-    val commentTitle: String? = null,
-    val upload: Long? = null,
-    val download: Long? = null,
-    val total: Long? = null,
-    val expire: Long? = null,
-    val updateInterval: Int? = null,
-    val profileLogo: String? = null,
-    val profileBackground: String? = null,
-    val announce: String? = null,
-    val supportUrl: String? = null,
-    val displayMode: String? = null,
-    val protocolsHidden: Boolean? = null,
-    val deviceStatus: String? = null,
-)
-
-@Serializable
-data class ServiceCheckContentMatcherDto(
-    val source: String = "text",
-    val path: String? = null,
-    val available: String = "",
-    val blocked: String? = null,
-)
-
-@Serializable
-data class ServiceCheckTargetDto(
-    val id: String,
-    val name: String,
-    val url: String,
-    val expected: String = "200-399",
-    val kind: String? = null,
-    val preset: String? = null,
-    val content: ServiceCheckContentMatcherDto? = null,
-)
-
-@Serializable
-data class ServiceCheckPresetsDto(
-    val geocheck: List<ServiceCheckTargetDto> = emptyList(),
-    val default: List<ServiceCheckTargetDto> = emptyList(),
-)
-
-@Serializable
-data class ClassifiedServiceCheckDto(
-    val ok: Boolean? = null,
-    val error: String? = null,
-    val status: String = "",
-    val details: String? = null,
-    val region: String? = null,
-    val needsNetflixOriginalsProbe: Boolean = false,
-)
-
-@Serializable
-private data class VisualRulesResultDto(
-    val ok: Boolean = false,
-    val rules: List<VisualRuleItem>? = null,
-    val error: String? = null,
-)
-
-@Serializable
-private data class CustomRulesResultDto(
-    val ok: Boolean = false,
-    val rules: List<CustomRuleItem>? = null,
-    val error: String? = null,
-)
-
-@Serializable
-private data class RuleValidationDto(
-    val valid: Boolean = false,
-    val error: String? = null,
-)
-
-@Serializable
-private data class ConfigBuildResultDto(
-    val ok: Boolean = false,
-    val yaml: String? = null,
-    val error: String? = null,
-)
-
-@Serializable
-private data class ThemeValidationResultDto(
-    val ok: Boolean = false,
-    val theme: CustomThemePack? = null,
-    val error: String? = null,
-)
-
-@Serializable
-private data class GlobeConnectionChainDto(
-    val chains: List<String>,
-)
-
-@Serializable
-data class GeoDownloadResultDto(
-    val ok: Boolean = false,
-    val bytes: Long = 0L,
-    val usedMirror: Boolean = false,
-    val usedProxy: Boolean = false,
-    val blocked: Boolean = false,
-    val error: String? = null,
-)
-
-@Serializable
-data class ProxyIpInfoDto(
-    val ip: String = "",
-    val country: String? = null,
-    val countryCode: String? = null,
-    val city: String? = null,
-    val region: String? = null,
-    val asn: String? = null,
-    val isp: String? = null,
-    val org: String? = null,
-    val ipType: String? = null,
-)
-
-@Serializable
-data class ServiceCheckResultDto(
-    val id: String = "",
-    val name: String = "",
-    val status: String = "unreachable",
-    val delay: Long? = null,
-    val region: String? = null,
-    val httpStatus: Int? = null,
-    val details: String? = null,
-)
-
-@Serializable
-data class ServiceChecksRunDto(
-    val ok: Boolean = false,
-    val ipInfo: ProxyIpInfoDto? = null,
-    val results: List<ServiceCheckResultDto> = emptyList(),
-    val error: String? = null,
-)
