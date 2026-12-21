@@ -10,7 +10,7 @@ mod imp {
     };
     use anyhow::{bail, Context, Result};
     use qzyrium_core::atomic::{
-        is_transient_windows_lock, is_valid_sha256_hex, sha256_file, verify_sha256, write_atomic,
+        is_transient_windows_lock, is_valid_sha256_hex, sha256_file, write_atomic,
     };
     use qzyrium_core::geo::{sync_geo_file, GEO_FILES};
     use qzyrium_core::process::{hidden_std_command, system32_binary};
@@ -169,8 +169,6 @@ mod imp {
         max_bytes: u64,
         expected_sha256: Option<&str>,
     ) -> Result<()> {
-        use std::io::Read;
-
         reject_reparse_point(src)?;
         reject_reparse_point(dst)?;
         let meta = std::fs::symlink_metadata(src)
@@ -185,25 +183,14 @@ mod imp {
                 max_bytes
             );
         }
-        let file = std::fs::File::open(src)
-            .with_context(|| format!("Failed to open source binary {}", src.display()))?;
-        let cap = usize::try_from(meta.len()).unwrap_or(0).min(16 * 1024 * 1024);
-        let mut data = Vec::with_capacity(cap);
-        file.take(max_bytes.saturating_add(1))
-            .read_to_end(&mut data)
-            .with_context(|| format!("Failed to read source binary {}", src.display()))?;
-        if data.len() as u64 > max_bytes {
-            bail!(
-                "Source binary {} exceeds maximum size limit ({} bytes)",
-                src.display(),
-                max_bytes
-            );
-        }
-        if let Some(expected) = expected_sha256 {
-            verify_sha256(&data, expected, &src.display().to_string())?;
-        }
-        write_atomic(dst, &data, false)
-            .with_context(|| format!("Failed to install binary to {}", dst.display()))
+        qzyrium_core::atomic::copy_file_atomic_with_limit(
+            src,
+            dst,
+            max_bytes,
+            expected_sha256,
+            false,
+        )?;
+        Ok(())
     }
 
     fn install_binary(src: &Path, dst: &Path, expected_sha256: Option<&str>) -> Result<()> {

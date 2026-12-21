@@ -44,7 +44,10 @@ pub fn generate_controller_secret() -> String {
 }
 
 pub fn default_app_config_json() -> Value {
-    let mut cfg: Value = serde_json::from_str(r#"{
+    static TEMPLATE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let mut cfg = TEMPLATE
+        .get_or_init(|| {
+            let mut base: Value = serde_json::from_str(r#"{
         "general": {
             "autoStart": false,
             "autoStartAsAdmin": false,
@@ -148,17 +151,20 @@ pub fn default_app_config_json() -> Value {
         "activeProfileId": null,
         "selectedGroupProxies": {}
     }"#).expect("invalid default_app_config_json");
-    cfg["general"]["delayTestUrl"] = Value::String(DEFAULT_DELAY_TEST_URL.to_string());
-    cfg["general"]["userAgent"] = Value::String(DEFAULT_SUBSCRIPTION_USER_AGENT.to_string());
-    cfg["general"]["serviceCheckTargets"] =
+    base["general"]["delayTestUrl"] = Value::String(DEFAULT_DELAY_TEST_URL.to_string());
+    base["general"]["userAgent"] = Value::String(DEFAULT_SUBSCRIPTION_USER_AGENT.to_string());
+    base["general"]["serviceCheckTargets"] =
         serde_json::to_value(crate::service_check::default_service_check_targets())
             .expect("valid default_service_check_targets");
-    cfg["kernel"]["mixedPort"] = serde_json::json!(DEFAULT_MIXED_PORT);
-    cfg["kernel"]["controllerPort"] = serde_json::json!(DEFAULT_CONTROLLER_PORT);
-    cfg["kernel"]["controllerSecret"] = Value::String(generate_controller_secret());
-    cfg["kernel"]["subscriptionTimeoutSeconds"] =
+    base["kernel"]["mixedPort"] = serde_json::json!(DEFAULT_MIXED_PORT);
+    base["kernel"]["controllerPort"] = serde_json::json!(DEFAULT_CONTROLLER_PORT);
+    base["kernel"]["subscriptionTimeoutSeconds"] =
         serde_json::json!(DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS);
-    cfg["sysProxy"]["bypass"] = serde_json::json!(DEFAULT_SYSPROXY_BYPASS);
+    base["sysProxy"]["bypass"] = serde_json::json!(DEFAULT_SYSPROXY_BYPASS);
+    base
+        })
+        .clone();
+    cfg["kernel"]["controllerSecret"] = Value::String(generate_controller_secret());
     cfg
 }
 

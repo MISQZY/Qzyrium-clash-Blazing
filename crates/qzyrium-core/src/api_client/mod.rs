@@ -89,6 +89,13 @@ impl MihomoApiClient {
         self.endpoint.read().ok().and_then(|e| e.secret.clone())
     }
 
+    fn endpoint_snapshot(&self) -> (String, Option<String>) {
+        self.endpoint
+            .read()
+            .map(|e| (e.base_url.clone(), e.secret.clone()))
+            .unwrap_or_else(|_| (format!("http://127.0.0.1:{}", DEFAULT_CONTROLLER_PORT), None))
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url(), path)
     }
@@ -102,9 +109,20 @@ impl MihomoApiClient {
         builder
     }
 
+    fn request_for(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
+        let (base_url, secret) = self.endpoint_snapshot();
+        let builder = self.client.request(method, format!("{base_url}{path}"));
+        if let Some(sec) = secret {
+            if !sec.is_empty() {
+                return builder.header("Authorization", format!("Bearer {}", sec));
+            }
+        }
+        builder
+    }
+
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Ok(self
-            .request(self.client.get(self.url(path)))
+            .request_for(reqwest::Method::GET, path)
             .send()
             .await?
             .error_for_status()?
@@ -127,14 +145,21 @@ impl MihomoApiClient {
     }
 
     pub async fn patch_configs(&self, patch: Value) -> Result<()> {
-        self.send_ok(self.client.patch(self.url("/configs")).json(&patch))
-            .await
+        self.request_for(reqwest::Method::PATCH, "/configs")
+            .json(&patch)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
     }
 
     pub async fn reload_config(&self, config_path: &str) -> Result<()> {
         let body = serde_json::json!({ "path": config_path });
-        self.send_ok(self.client.put(self.url("/configs?force=true")).json(&body))
-            .await?;
+        self.request_for(reqwest::Method::PUT, "/configs?force=true")
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
         self.invalidate_provider_index();
         Ok(())
     }

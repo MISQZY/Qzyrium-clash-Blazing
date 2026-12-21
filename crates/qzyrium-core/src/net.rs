@@ -433,7 +433,7 @@ where
                 proxy_url: None,
                 no_proxy: true,
                 follow_redirects: false,
-                allow_idle_pool: true,
+                allow_idle_pool: false,
                 resolve_override: Some((host, &addrs)),
             })
             .context("Failed to create validated HTTP client")?

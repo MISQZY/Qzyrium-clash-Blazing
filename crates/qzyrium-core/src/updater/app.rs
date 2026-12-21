@@ -3,9 +3,9 @@ use super::types::{
     compare_semver, extract_github_asset_sha256, select_latest_release_for_target,
     AppReleaseTarget, AppUpdateStatus, GithubRelease, APP_REPO,
 };
-use crate::atomic::{is_valid_sha256_hex, verify_sha256, write_atomic_executable};
+use crate::atomic::is_valid_sha256_hex;
 use crate::net::{
-    build_client, fetch_external_safe, read_response_capped, read_response_capped_with_progress,
+    build_client, fetch_external_safe, read_response_capped,
     shared_client, validate_external_url, with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
     SecurityPolicyError, APP_USER_AGENT,
 };
@@ -341,11 +341,17 @@ pub async fn download_app_installer_with_progress(
         .context("Unrecognized app installer filename")?
         .to_string();
 
-    let bytes = with_proxy_fallback(fallback_proxy, |proxy| {
+    let dest = dest_dir.join(filename);
+    let dest_dir_owned = dest_dir.to_path_buf();
+    let expected_owned = expected.to_string();
+    let tmp_path = with_proxy_fallback(fallback_proxy, |proxy| {
         let url = parsed.clone();
         let progress = on_progress.clone();
+        let dir = dest_dir_owned.clone();
+        let exp = expected_owned.clone();
         async move {
-            let resp = fetch_external_safe(
+            use std::io::Write;
+            let mut resp = fetch_external_safe(
                 &url,
                 SafeFetchOpts {
                     allow_http: false,
@@ -359,18 +365,59 @@ pub async fn download_app_installer_with_progress(
             )
             .await?
             .error_for_status()?;
-            read_response_capped_with_progress(resp, 250 * 1024 * 1024, progress.as_deref()).await
+            const MAX_INSTALLER_BYTES: u64 = 250 * 1024 * 1024;
+            let total = resp.content_length();
+            if let Some(cl) = total {
+                if cl > MAX_INSTALLER_BYTES {
+                    bail!("Installer exceeds 250 MiB size limit");
+                }
+            }
+            std::fs::create_dir_all(&dir)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+            let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut written: u64 = 0;
+            let mut last_pct: u8 = u8::MAX;
+            while let Some(chunk) = resp.chunk().await? {
+                written = written.saturating_add(chunk.len() as u64);
+                if written > MAX_INSTALLER_BYTES {
+                    bail!("Installer exceeds 250 MiB size limit");
+                }
+                hasher.update(&chunk);
+                tmp.write_all(&chunk)?;
+                if let (Some(ref cb), Some(t)) = (&progress, total) {
+                    if t > 0 {
+                        let pct = ((written as u128 * 100) / t as u128).min(100) as u8;
+                        if pct != last_pct {
+                            last_pct = pct;
+                            cb(pct);
+                        }
+                    }
+                }
+            }
+            let actual = hex::encode(hasher.finish().as_ref());
+            if !actual.eq_ignore_ascii_case(&exp) {
+                bail!("Installer SHA-256 mismatch (expected {exp}, got {actual})");
+            }
+            tmp.as_file().sync_all()?;
+            Ok::<_, anyhow::Error>(tmp)
         }
     })
     .await?;
 
-    verify_sha256(&bytes, expected, "Installer")?;
-
-    let dest = dest_dir.join(filename);
     let dest_clone = dest.clone();
-    tokio::task::spawn_blocking(move || write_atomic_executable(&dest_clone, &bytes, false))
-        .await
-        .context("Installer save task panicked")??;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp_path
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o755))
+                .with_context(|| format!("Failed to chmod {}", dest_clone.display()))?;
+        }
+        crate::atomic::persist_with_retry(tmp_path, &dest_clone)
+    })
+    .await
+    .context("Installer save task panicked")??;
     Ok(dest)
 }
 

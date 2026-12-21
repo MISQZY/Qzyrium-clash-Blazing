@@ -181,6 +181,82 @@ pub(crate) fn persist_with_retry(file: NamedTempFile, target: &Path) -> Result<(
         .with_context(|| format!("Cannot replace {}", target.display()))
 }
 
+/// Stream `src` into a sibling temp file of `dst`, optionally enforcing `max_bytes`,
+/// verifying `expected_sha256`, and setting `0o755` on Unix, then atomically persist to `dst`.
+/// Returns the lowercase hex SHA-256 digest of the copied file.
+pub fn copy_file_atomic_with_limit(
+    src: &Path,
+    dst: &Path,
+    max_bytes: u64,
+    expected_sha256: Option<&str>,
+    executable: bool,
+) -> Result<u64> {
+    copy_file_atomic_with_hash(src, dst, max_bytes, expected_sha256, executable).map(|(n, _)| n)
+}
+
+/// Same as [`copy_file_atomic_with_limit`] but also returns the computed SHA-256 hex digest.
+pub fn copy_file_atomic_with_hash(
+    src: &Path,
+    dst: &Path,
+    max_bytes: u64,
+    expected_sha256: Option<&str>,
+    executable: bool,
+) -> Result<(u64, String)> {
+    let dir = dst.parent().context("Missing destination directory")?;
+    fs::create_dir_all(dir)?;
+    let mut reader = fs::File::open(src)
+        .with_context(|| format!("Failed to open source file {}", src.display()))?;
+    let mut tmp = NamedTempFile::new_in(dir)?;
+    let mut hasher = DigestContext::new(&SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .with_context(|| format!("Failed to read source file {}", src.display()))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            bail!(
+                "Source file {} exceeds maximum size limit ({} bytes)",
+                src.display(),
+                max_bytes
+            );
+        }
+        hasher.update(&buf[..n]);
+        tmp.write_all(&buf[..n])?;
+    }
+    let actual_sha = hex::encode(hasher.finish().as_ref());
+    if let Some(expected) = expected_sha256 {
+        let expected_norm = expected.trim().to_ascii_lowercase();
+        if !is_valid_sha256_hex(&expected_norm) {
+            bail!("Invalid expected SHA-256 checksum for {}", src.display());
+        }
+        if actual_sha != expected_norm {
+            bail!(
+                "{} SHA-256 mismatch (expected {}, got {})",
+                src.display(),
+                expected_norm,
+                actual_sha
+            );
+        }
+    }
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("Failed to set 0o755 permissions on {}", dst.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    tmp.as_file().sync_all()?;
+    persist_with_retry(tmp, dst)?;
+    Ok((total, actual_sha))
+}
+
 /// Persist a sibling file without unlinking the destination on rename failure.
 pub fn write_atomic(path: &Path, content: &[u8], keep_backup: bool) -> Result<()> {
     let file = stage(path, content)?;

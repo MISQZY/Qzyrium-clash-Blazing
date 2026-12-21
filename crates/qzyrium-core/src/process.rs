@@ -155,21 +155,19 @@ pub async fn validate_staged_config(
 /// `staged` into `active`, and remove `staged`. Returns `Ok(true)` if a previous `active` config
 /// was backed up, or `Ok(false)` if no prior `active` config existed.
 pub fn backup_and_promote_config(staged: &Path, active: &Path, backup: &Path) -> Result<bool> {
-    let staged_bytes = std::fs::read(staged)
-        .with_context(|| format!("Failed to read staged config {}", staged.display()))?;
     let had_backup = if active.try_exists()? {
-        let prev = std::fs::read(active)
-            .with_context(|| format!("Failed to read active config {}", active.display()))?;
-        write_atomic(backup, &prev, false)
+        crate::atomic::copy_file_atomic_with_limit(active, backup, u64::MAX, None, false)
             .with_context(|| format!("Failed to write config backup {}", backup.display()))?;
         true
     } else {
         let _ = std::fs::remove_file(backup);
         false
     };
-    write_atomic(active, &staged_bytes, false)
-        .with_context(|| format!("Failed to promote config to {}", active.display()))?;
-    let _ = std::fs::remove_file(staged);
+    if let Err(_rename_err) = crate::atomic::rename_with_retry(staged, active) {
+        crate::atomic::copy_file_atomic_with_limit(staged, active, u64::MAX, None, false)
+            .with_context(|| format!("Failed to promote config to {}", active.display()))?;
+        let _ = std::fs::remove_file(staged);
+    }
     Ok(had_backup)
 }
 
@@ -236,9 +234,14 @@ impl ConfigStager {
     }
 
     pub async fn stage_and_validate(&self, mihomo_bin: &Path, content: &[u8]) -> Result<()> {
-        self.stage(content)?;
+        let this = self.clone();
+        let bytes = content.to_vec();
+        tokio::task::spawn_blocking(move || this.stage(&bytes).map(|_| ()))
+            .await
+            .context("Config staging task panicked")??;
         if let Err(err) = self.validate(mihomo_bin).await {
-            self.cleanup_staged();
+            let this_cleanup = self.clone();
+            let _ = tokio::task::spawn_blocking(move || this_cleanup.cleanup_staged()).await;
             return Err(err);
         }
         Ok(())

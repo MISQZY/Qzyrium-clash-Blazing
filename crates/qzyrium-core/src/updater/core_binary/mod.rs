@@ -347,14 +347,15 @@ pub async fn download_and_install_core_for_source_with_proxy(
     )
     .await?;
 
-    verify_sha256(&bytes, &expected_sha256, "Core archive")?;
-
     let dest = dest_binary.to_path_buf();
     let is_zip = asset_name.to_ascii_lowercase().ends_with(".zip");
     let pref_lower = source.asset_prefix.to_ascii_lowercase();
-    tokio::task::spawn_blocking(move || unpack_core_archive(bytes, is_zip, &pref_lower, &dest))
-        .await
-        .context("Core unpack task panicked")?
+    tokio::task::spawn_blocking(move || {
+        verify_sha256(&bytes, &expected_sha256, "Core archive")?;
+        unpack_core_archive(bytes, is_zip, &pref_lower, &dest)
+    })
+    .await
+    .context("Core unpack task panicked")?
 }
 
 #[cfg(test)]

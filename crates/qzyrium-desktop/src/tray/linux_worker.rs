@@ -17,7 +17,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const LINUX_SPEED_TOOLTIP_MIN_INTERVAL: Duration = Duration::from_secs(6);
+const LINUX_SPEED_TOOLTIP_MIN_INTERVAL: Duration = Duration::from_secs(5);
 
 fn tooltip_header(tooltip: &str) -> &str {
     match tooltip.split_once('\n') {

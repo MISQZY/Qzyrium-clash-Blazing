@@ -165,7 +165,24 @@ impl DesktopHooks for DesktopBridgeHooks {
                 return this.clear_proxy().await;
             }
             anyhow::ensure!(this.is_any_core_running().await, "Mihomo is not running");
-            let (s, _, mixed_port, _, _) = this.render_active_config().await?;
+            let s = this.settings.get_value().await;
+            let inherit_mixed = s["kernel"]["inheritMixedPort"].as_bool().unwrap_or(false);
+            let mixed_port = if inherit_mixed {
+                let profile_yaml = this
+                    .profiles
+                    .get_active_profile_content()
+                    .await
+                    .unwrap_or_default();
+                ActiveConfigBuilder::from_settings(s.clone())
+                    .resolve_effective_core(&profile_yaml)
+                    .mixed_port
+            } else {
+                s["kernel"]["mixedPort"]
+                    .as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|&p| p > 0)
+                    .unwrap_or(qzyrium_core::settings::DEFAULT_MIXED_PORT)
+            };
             this.apply_sys_proxy_from_settings(true, &s, mixed_port)
                 .await
         })

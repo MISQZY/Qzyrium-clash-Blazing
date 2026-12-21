@@ -2,8 +2,22 @@ use qzyrium_core::{LogMessage, LogSource};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::Mutex;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+
+fn level_upper(level: &str) -> &'static str {
+    match level {
+        "error" | "ERROR" => "ERROR",
+        "warning" | "warn" | "WARNING" | "WARN" => "WARNING",
+        "info" | "INFO" => "INFO",
+        "debug" | "DEBUG" => "DEBUG",
+        "trace" | "TRACE" => "TRACE",
+        "silent" | "SILENT" => "SILENT",
+        _ => "",
+    }
+}
 
 struct StreamWriter {
     dir: PathBuf,
@@ -93,14 +107,21 @@ impl StreamWriter {
         }
 
         if let Some(ref mut w) = self.writer {
-            let line = format!(
-                "[{}] [{}] {}\n",
-                msg.time,
-                msg.log_type.to_uppercase(),
-                msg.payload
-            );
-            if w.write_all(line.as_bytes()).is_ok() {
-                self.bytes_written += line.len() as u64;
+            let static_lvl = level_upper(&msg.log_type);
+            let mut counted = CountingWriter { inner: w, bytes: 0 };
+            let write_res = if !static_lvl.is_empty() {
+                writeln!(counted, "[{}] [{}] {}", msg.time, static_lvl, msg.payload)
+            } else {
+                writeln!(
+                    counted,
+                    "[{}] [{}] {}",
+                    msg.time,
+                    msg.log_type.to_uppercase(),
+                    msg.payload
+                )
+            };
+            if write_res.is_ok() {
+                self.bytes_written += counted.bytes;
                 self.lines_since_flush += 1;
                 if self.lines_since_flush >= 16 || msg.log_type == "error" {
                     let _ = w.flush();
@@ -111,24 +132,78 @@ impl StreamWriter {
     }
 }
 
+struct CountingWriter<'a, W> {
+    inner: &'a mut W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for CountingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+enum LoggerCmd {
+    Write {
+        msg: LogMessage,
+        max_size_mb: u64,
+        max_archives: usize,
+        retention_days: u64,
+    },
+    Flush(mpsc::Sender<()>),
+    Shutdown,
+}
+
 pub struct FileLogger {
-    app: Mutex<StreamWriter>,
-    conn: Mutex<StreamWriter>,
+    tx: SyncSender<LoggerCmd>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl FileLogger {
     pub fn new(data_dir: &Path) -> Self {
+        let app_dir = data_dir.join("logs").join("app");
+        let conn_dir = data_dir.join("logs").join("connections");
+        let (tx, rx) = mpsc::sync_channel::<LoggerCmd>(4096);
+        let worker = std::thread::Builder::new()
+            .name("qzyrium-file-logger".to_string())
+            .spawn(move || {
+                let mut app = StreamWriter::new(app_dir, "app.log", "app");
+                let mut conn = StreamWriter::new(conn_dir, "connections.log", "connections");
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        LoggerCmd::Write {
+                            msg,
+                            max_size_mb,
+                            max_archives,
+                            retention_days,
+                        } => {
+                            let target = match msg.source {
+                                LogSource::App => &mut app,
+                                LogSource::Mihomo => &mut conn,
+                            };
+                            target.write_entry(&msg, max_size_mb, max_archives, retention_days);
+                        }
+                        LoggerCmd::Flush(ack) => {
+                            app.flush();
+                            conn.flush();
+                            let _ = ack.send(());
+                        }
+                        LoggerCmd::Shutdown => break,
+                    }
+                }
+                app.flush();
+                conn.flush();
+            })
+            .ok();
         Self {
-            app: Mutex::new(StreamWriter::new(
-                data_dir.join("logs").join("app"),
-                "app.log",
-                "app",
-            )),
-            conn: Mutex::new(StreamWriter::new(
-                data_dir.join("logs").join("connections"),
-                "connections.log",
-                "connections",
-            )),
+            tx,
+            worker: Mutex::new(worker),
         }
     }
 
@@ -143,28 +218,31 @@ impl FileLogger {
         max_archives: usize,
         retention_days: u64,
     ) {
-        let target = match msg.source {
-            LogSource::App => &self.app,
-            LogSource::Mihomo => &self.conn,
-        };
-        if let Ok(mut guard) = target.lock() {
-            guard.write_entry(msg, max_size_mb, max_archives, retention_days);
-        }
+        // Non-blocking try_send so async Tokio tasks never stall on disk I/O or log rotation.
+        let _ = self.tx.try_send(LoggerCmd::Write {
+            msg: msg.clone(),
+            max_size_mb,
+            max_archives,
+            retention_days,
+        });
     }
 
     pub fn flush(&self) {
-        if let Ok(mut guard) = self.app.lock() {
-            guard.flush();
-        }
-        if let Ok(mut guard) = self.conn.lock() {
-            guard.flush();
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if self.tx.send(LoggerCmd::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(5));
         }
     }
 }
 
 impl Drop for FileLogger {
     fn drop(&mut self) {
-        self.flush();
+        let _ = self.tx.send(LoggerCmd::Shutdown);
+        if let Ok(mut guard) = self.worker.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
@@ -173,6 +251,7 @@ fn prune_archives(dir: &Path, prefix: &str, keep: usize, retention_days: u64) {
         return;
     };
     let archive_prefix = format!("{prefix}.");
+    let active_name = format!("{prefix}.log");
     let cutoff = if retention_days > 0 {
         SystemTime::now().checked_sub(Duration::from_secs(retention_days.saturating_mul(86_400)))
     } else {
@@ -184,7 +263,7 @@ fn prune_archives(dir: &Path, prefix: &str, keep: usize, retention_days: u64) {
             let p = e.path();
             let name = p.file_name()?.to_str()?;
             // Only prune rotated archives matching `<prefix>.*.log`; never touch `panic.log` or active logs
-            if !name.starts_with(&archive_prefix) || !name.ends_with(".log") {
+            if name == active_name || !name.starts_with(&archive_prefix) || !name.ends_with(".log") {
                 return None;
             }
             let modified = e.metadata().ok()?.modified().ok()?;
@@ -197,5 +276,79 @@ fn prune_archives(dir: &Path, prefix: &str, keep: usize, retention_days: u64) {
         if idx >= keep || expired {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_msg(source: LogSource, level: &str, payload: &str) -> LogMessage {
+        LogMessage {
+            log_type: level.to_string(),
+            payload: payload.to_string(),
+            time: "2026-12-21 00:00:00".to_string(),
+            source,
+            timestamp_ms: 0,
+        }
+    }
+
+    #[test]
+    fn writes_and_flushes_app_and_mihomo_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let logger = FileLogger::new(dir.path());
+        logger.write_log(&sample_msg(LogSource::App, "info", "app hello"), 1, 3);
+        logger.write_log(&sample_msg(LogSource::Mihomo, "warning", "core warn"), 1, 3);
+        logger.flush();
+
+        let app_log = fs::read_to_string(dir.path().join("logs/app/app.log")).unwrap();
+        let conn_log =
+            fs::read_to_string(dir.path().join("logs/connections/connections.log")).unwrap();
+        assert!(app_log.contains("[INFO] app hello"));
+        assert!(conn_log.contains("[WARNING] core warn"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("logs/app/app.log"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn prune_archives_respects_keep_count_and_preserves_panic_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("app");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("panic.log"), b"keep me").unwrap();
+        fs::write(app_dir.join("app.log"), b"active").unwrap();
+        for i in 1..=5 {
+            let p = app_dir.join(format!("app.20261221-00000{i}-1.log"));
+            fs::write(&p, b"old").unwrap();
+            let t = SystemTime::now() - Duration::from_secs((10 - i) * 60);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        prune_archives(&app_dir, "app", 2, 30);
+        assert!(app_dir.join("panic.log").is_file());
+        assert!(app_dir.join("app.log").is_file());
+        let remaining_archives = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("app.2026"))
+            })
+            .count();
+        assert_eq!(remaining_archives, 2);
     }
 }

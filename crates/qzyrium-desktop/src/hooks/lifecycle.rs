@@ -20,26 +20,6 @@ use tracing::info;
 use tracing::warn;
 
 impl DesktopBridgeHooks {
-    pub(super) async fn render_active_config(
-        &self,
-    ) -> Result<(serde_json::Value, String, u16, u16, Option<String>)> {
-        let s = self.settings.get_value().await;
-        let (profile, profile_yaml) = self.profiles.get_active_profile_with_content().await?;
-        let custom_rules = profile.custom_rules;
-
-        let builder = ActiveConfigBuilder::from_settings(s.clone());
-        let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
-        let (rendered, effective) =
-            builder.render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
-        Ok((
-            s,
-            rendered,
-            effective.mixed_port,
-            effective.controller_port,
-            secret,
-        ))
-    }
-
     pub(super) async fn restore_saved_proxy_selections(&self, s: &serde_json::Value) {
         if let Some(map) = s["selectedGroupProxies"].as_object() {
             for (group, proxy_val) in map {
@@ -481,23 +461,24 @@ impl DesktopBridgeHooks {
         let mixed_port = effective.mixed_port;
         let controller_port = effective.controller_port;
 
-        // Validate candidate BEFORE touching system proxy or the live `config.yaml`!
-        let stager = self.stage_and_validate_candidate(rendered).await?;
-
-        // Clear System Proxy BEFORE activating TUN to prevent transient routing loops
-        if tun_enable {
-            let _ = self.clear_proxy().await;
-        }
-
+        // Check whether a full process restart is required BEFORE staging/validating with `mihomo -t`
+        // so we never render and validate twice on endpoint/low-mem/stopped restarts.
         let new_low_mem = s["general"]["lowMemoryMode"].as_bool().unwrap_or(false);
         let low_mem_changed = self.supervisor.low_memory_mode() != new_low_mem;
         let endpoint_changed = self.api_client.ws_url()
             != format!("ws://127.0.0.1:{controller_port}")
             || self.api_client.secret() != secret;
         if endpoint_changed || low_mem_changed || !self.supervisor.is_running().await {
-            stager.cleanup_staged();
             self.stop_core_impl().await?;
             return self.start_core_impl().await;
+        }
+
+        // Validate candidate BEFORE touching system proxy or the live `config.yaml`!
+        let stager = self.stage_and_validate_candidate(rendered).await?;
+
+        // Clear System Proxy BEFORE activating TUN to prevent transient routing loops
+        if tun_enable {
+            let _ = self.clear_proxy().await;
         }
 
         // Write validated config to `config.yaml` (keeping backup for rollback)

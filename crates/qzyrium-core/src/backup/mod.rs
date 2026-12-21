@@ -180,7 +180,6 @@ pub async fn export_backup_json(
         let mut profile_contents = HashMap::new();
         for p in &profiles {
             let content = crate::profile_manager::read_profile_in(&profile_data_dir, &p.id)?;
-            crate::profile_manager::validate_yaml(&content)?;
             profile_contents.insert(p.id.clone(), content);
         }
         let themes = ThemeStore::new(&theme_data_dir).load_all();
@@ -203,7 +202,9 @@ pub async fn export_backup_json(
     drop(profiles_guard);
     drop(settings_guard);
 
-    Ok(serde_json::to_string_pretty(&archive)?)
+    tokio::task::spawn_blocking(move || Ok(serde_json::to_string_pretty(&archive)?))
+        .await
+        .context("Backup serialization task panicked")?
 }
 
 pub async fn import_backup_json(
@@ -212,7 +213,10 @@ pub async fn import_backup_json(
     profile_mgr: &ProfileManager,
     data_dir: &Path,
 ) -> Result<BackupArchive> {
-    let mut archive = parse_backup_archive(raw_json)?;
+    let raw_owned = raw_json.to_string();
+    let mut archive = tokio::task::spawn_blocking(move || parse_backup_archive(&raw_owned))
+        .await
+        .context("Backup parse task panicked")??;
     if archive.format != "qzyrium-backup" || archive.version != 1 {
         bail!("Unsupported backup format or version");
     }

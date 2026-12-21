@@ -47,6 +47,7 @@ struct RunningCore {
 pub(super) struct CoreManager {
     root_dir: PathBuf,
     running: Option<RunningCore>,
+    api_client: MihomoApiClient,
     logs: Arc<Mutex<VecDeque<String>>>,
     status_snapshot: Arc<RwLock<ServiceStatus>>,
     mihomo_sha256: String,
@@ -63,6 +64,7 @@ impl CoreManager {
         let mgr = Self {
             root_dir,
             running: None,
+            api_client: MihomoApiClient::new(0, None),
             logs,
             status_snapshot,
             mihomo_sha256,
@@ -127,9 +129,10 @@ impl CoreManager {
             self.publish_snapshot();
             return;
         };
-        let api = MihomoApiClient::new(core.controller_port, Some(core.secret.clone()));
+        self.api_client
+            .reconfigure(core.controller_port, Some(core.secret.clone()));
         // Gracefully disable TUN and flush connections so Wintun tears down routes/DNS cleanly
-        api.graceful_teardown_tun().await;
+        self.api_client.graceful_teardown_tun().await;
         let _ = core.child.kill().await;
         let _ = tokio::time::timeout(Duration::from_secs(3), core.child.wait()).await;
         self.publish_snapshot();
@@ -172,9 +175,14 @@ impl CoreManager {
             res.remove("geo-update-interval");
         }
 
-        let builder = ActiveConfigBuilder::from_settings(settings).with_strict_service_mode(true);
-        let (rendered, effective) =
-            builder.render_with_rules_and_effective(profile_yaml, custom_rules)?;
+        let profile_yaml_owned = profile_yaml.to_string();
+        let custom_rules_owned = custom_rules.to_vec();
+        let (rendered, effective) = tokio::task::spawn_blocking(move || {
+            let builder = ActiveConfigBuilder::from_settings(settings).with_strict_service_mode(true);
+            builder.render_with_rules_and_effective(&profile_yaml_owned, &custom_rules_owned)
+        })
+        .await
+        .context("Config render worker panicked")??;
 
         if let Some(expected_port) = required_ctrl_port {
             if effective.controller_port != expected_port {
@@ -224,7 +232,10 @@ impl CoreManager {
 
         self.stop_core().await;
         let had_backup = if !already_promoted {
-            prepared.stager.promote()?
+            let stager_p = prepared.stager.clone();
+            tokio::task::spawn_blocking(move || stager_p.promote())
+                .await
+                .context("Config promote worker panicked")??
         } else {
             prepared.stager.backup_path().exists()
         };
@@ -266,10 +277,11 @@ impl CoreManager {
         }
 
         // Wait up to 10s for Mihomo controller API to respond with our runtime secret
-        let api = MihomoApiClient::new(
+        self.api_client.reconfigure(
             prepared.effective.controller_port,
             Some(runtime_secret.clone()),
         );
+        let api = &self.api_client;
         let mut exit_status = None;
         let mut abandoned_during_wait = false;
         let ready = api
@@ -382,10 +394,15 @@ impl CoreManager {
         runtime_secret: &str,
         new_mixed_port: u16,
     ) -> Result<Option<CoreHandleInfo>> {
-        let had_backup = stager.promote()?;
+        let stager_p = stager.clone();
+        let had_backup = tokio::task::spawn_blocking(move || stager_p.promote())
+            .await
+            .context("Config promote worker panicked")??;
 
-        let api = MihomoApiClient::new(ctrl_port, Some(runtime_secret.to_string()));
-        match api
+        self.api_client
+            .reconfigure(ctrl_port, Some(runtime_secret.to_string()));
+        match self
+            .api_client
             .reload_config(&stager.active_path().to_string_lossy())
             .await
         {

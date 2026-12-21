@@ -382,11 +382,71 @@ impl ProfileManager {
             .filter(|p| p.profile_type == "remote")
             .map(|p| p.id)
             .collect();
+        self.update_profiles_concurrent(remote_ids, opts).await
+    }
 
+    /// Update only remote profiles eligible for background auto-update (`auto_update != Some(false)`
+    /// and stale relative to their per-profile interval or `global_interval_mins`).
+    pub async fn update_stale_auto_remote_profiles(
+        &self,
+        global_interval_mins: Option<u32>,
+        opts: ProfileFetchOptions,
+    ) -> Vec<(String, Result<ProfileItem>)> {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let stale_ids: Vec<String> = self
+            .get_profiles()
+            .await
+            .into_iter()
+            .filter(|p| is_profile_due_for_auto_update(p, global_interval_mins, now_unix))
+            .map(|p| p.id)
+            .collect();
+        self.update_profiles_concurrent(stale_ids, opts).await
+    }
+
+    async fn update_profiles_concurrent(
+        &self,
+        remote_ids: Vec<String>,
+        opts: ProfileFetchOptions,
+    ) -> Vec<(String, Result<ProfileItem>)> {
+        use tokio::sync::Semaphore;
+
+        if remote_ids.is_empty() {
+            return Vec::new();
+        }
+        let sem = Arc::new(Semaphore::new(4));
         let mut results = Vec::with_capacity(remote_ids.len());
+        let mut futs = Vec::with_capacity(remote_ids.len());
         for id in remote_ids {
-            let res = self.update_profile_with_options(&id, opts.clone()).await;
-            results.push((id, res));
+            let sem_c = sem.clone();
+            let opts_c = opts.clone();
+            futs.push(async move {
+                let _permit = sem_c.acquire().await.ok();
+                let res = self.update_profile_with_options(&id, opts_c).await;
+                (id, res)
+            });
+        }
+        // Run up to 4 subscription refreshes concurrently per wave without requiring extra crates.
+        let mut iter = futs.into_iter();
+        while let Some(f1) = iter.next() {
+            match (iter.next(), iter.next(), iter.next()) {
+                (Some(f2), Some(f3), Some(f4)) => {
+                    let (r1, r2, r3, r4) = tokio::join!(f1, f2, f3, f4);
+                    results.extend([r1, r2, r3, r4]);
+                }
+                (Some(f2), Some(f3), None) => {
+                    let (r1, r2, r3) = tokio::join!(f1, f2, f3);
+                    results.extend([r1, r2, r3]);
+                }
+                (Some(f2), None, None) => {
+                    let (r1, r2) = tokio::join!(f1, f2);
+                    results.extend([r1, r2]);
+                }
+                (None, None, None) => results.push(f1.await),
+                _ => unreachable!(),
+            }
         }
         results
     }
@@ -731,6 +791,35 @@ pub(crate) fn validate_yaml(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Returns true if a remote profile is eligible for automatic background refresh at `now_unix`.
+pub fn is_profile_due_for_auto_update(
+    profile: &ProfileItem,
+    global_interval_mins: Option<u32>,
+    now_unix: i64,
+) -> bool {
+    if profile.profile_type != "remote" {
+        return false;
+    }
+    if profile.url.as_deref().is_none_or(|u| u.trim().is_empty()) {
+        return false;
+    }
+    if profile.auto_update == Some(false) {
+        return false;
+    }
+    let interval_mins = profile
+        .update_interval
+        .filter(|&m| m > 0)
+        .or_else(|| profile.server_interval.filter(|&m| m > 0))
+        .or_else(|| global_interval_mins.filter(|&m| m > 0))
+        .unwrap_or(1440);
+    let updated_secs = if profile.updated_at > 10_000_000_000 {
+        profile.updated_at / 1000
+    } else {
+        profile.updated_at
+    };
+    updated_secs <= 0 || now_unix.saturating_sub(updated_secs) >= i64::from(interval_mins) * 60
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +873,42 @@ mod tests {
         );
         assert_eq!(manual.name, "My Custom Name");
         assert_eq!(manual.name_source.as_deref(), Some("manual"));
+    }
+
+    #[test]
+    fn auto_update_eligibility_respects_flag_and_per_profile_interval() {
+        let now = 1_700_000_000i64;
+        let disabled = ProfileItem {
+            profile_type: "remote".into(),
+            url: Some("https://example.com/sub".into()),
+            auto_update: Some(false),
+            updated_at: 0,
+            ..Default::default()
+        };
+        assert!(!is_profile_due_for_auto_update(&disabled, Some(60), now));
+
+        let fresh = ProfileItem {
+            profile_type: "remote".into(),
+            url: Some("https://example.com/sub".into()),
+            auto_update: Some(true),
+            update_interval: Some(120),
+            updated_at: now - 60 * 60, // 60m old < 120m
+            ..Default::default()
+        };
+        assert!(!is_profile_due_for_auto_update(&fresh, Some(30), now));
+
+        let stale = ProfileItem {
+            updated_at: now - 121 * 60, // 121m old >= 120m
+            ..fresh.clone()
+        };
+        assert!(is_profile_due_for_auto_update(&stale, Some(30), now));
+
+        let local = ProfileItem {
+            profile_type: "local".into(),
+            url: Some("https://example.com/sub".into()),
+            updated_at: 0,
+            ..Default::default()
+        };
+        assert!(!is_profile_due_for_auto_update(&local, Some(30), now));
     }
 }

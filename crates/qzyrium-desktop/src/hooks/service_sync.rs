@@ -8,6 +8,34 @@ use std::time::Duration;
 #[cfg(windows)]
 use tracing::info;
 
+#[cfg(windows)]
+fn cached_sha256_file(path: &Path) -> Result<String> {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    type CacheKey = (PathBuf, Option<SystemTime>, u64);
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, String>>> = OnceLock::new();
+
+    let meta = std::fs::metadata(path)?;
+    let key = (path.to_path_buf(), meta.modified().ok(), meta.len());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(sha) = guard.get(&key) {
+            return Ok(sha.clone());
+        }
+    }
+    let sha = qzyrium_core::atomic::sha256_file(path)?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(key, sha.clone());
+    }
+    Ok(sha)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ServiceSyncMode {
     /// Ensure `QzyriumTunService` is installed, matches the app version, and is pinned to `binary_path`.
@@ -77,10 +105,9 @@ impl DesktopBridgeHooks {
             }
 
             let bin_for_hash = binary_path.to_path_buf();
-            let local_sha =
-                tokio::task::spawn_blocking(move || qzyrium_core::atomic::sha256_file(&bin_for_hash))
-                    .await
-                    .map_err(|e| anyhow::anyhow!("SHA-256 task panicked: {e}"))??;
+            let local_sha = tokio::task::spawn_blocking(move || cached_sha256_file(&bin_for_hash))
+                .await
+                .map_err(|e| anyhow::anyhow!("SHA-256 task panicked: {e}"))??;
 
             let ping_timeout = if ensure_installed {
                 Duration::from_secs(2)

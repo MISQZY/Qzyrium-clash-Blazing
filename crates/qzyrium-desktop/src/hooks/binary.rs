@@ -312,15 +312,15 @@ impl DesktopBridgeHooks {
         let src_clone = source_path.clone();
         let cand_clone = candidate.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
-            use std::io::Read;
-            let file = std::fs::File::open(&src_clone)?;
-            let mut bytes = Vec::new();
-            file.take(MAX_LOCAL_CORE_BYTES + 1).read_to_end(&mut bytes)?;
-            anyhow::ensure!(
-                !bytes.is_empty() && (bytes.len() as u64) <= MAX_LOCAL_CORE_BYTES,
-                "Selected core binary size is invalid (max 200 MiB)"
-            );
-            qzyrium_core::atomic::write_atomic_executable(&cand_clone, &bytes, false)
+            let copied = qzyrium_core::atomic::copy_file_atomic_with_limit(
+                &src_clone,
+                &cand_clone,
+                MAX_LOCAL_CORE_BYTES,
+                None,
+                true,
+            )?;
+            anyhow::ensure!(copied > 0, "Selected core binary size is invalid (max 200 MiB)");
+            Ok(())
         })
         .await??;
         self.install_staged_core_binary(&dir, candidate).await

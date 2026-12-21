@@ -55,8 +55,8 @@ pub fn sync_geo_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
         LocalGeoIp::clear_cache();
     }
 
-    let bytes = std::fs::read(src)?;
-    crate::atomic::write_atomic(dst, &bytes, false).map_err(std::io::Error::other)?;
+    crate::atomic::copy_file_atomic_with_limit(src, dst, u64::MAX, None, false)
+        .map_err(std::io::Error::other)?;
     if let Some(mtime) = src_mtime {
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(dst) {
             let _ = file.set_modified(mtime);
