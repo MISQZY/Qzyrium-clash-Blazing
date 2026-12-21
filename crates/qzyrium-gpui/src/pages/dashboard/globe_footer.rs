@@ -73,6 +73,7 @@ fn render_globe_routes_footer(
                     let path = crate::components::globe::route_path(&route, cx.locale());
                     let title = format!("{path}\n{}", route.name);
                     let p_h = p.clone();
+                    let p_a = p.clone();
                     let active_bg = mix_hsla(p.primary, 0.06, p.card);
                     let active_border = mix_hsla(p.primary, 0.55, p.border);
 
@@ -82,9 +83,9 @@ fn render_globe_routes_footer(
                         .flex_shrink_0()
                         .w_full()
                         .min_h(px(32.0))
-                        .px(px(8.0))
+                        .px(px(10.0))
                         .py(px(6.0))
-                        .rounded(px(4.0))
+                        .rounded(px(8.0))
                         .bg(if is_pinned || is_hovered {
                             active_bg
                         } else {
@@ -104,6 +105,10 @@ fn render_globe_routes_footer(
                         .hover(move |st| {
                             st.border_color(mix_hsla(p_h.primary, 0.55, p_h.border))
                                 .bg(mix_hsla(p_h.primary, 0.06, p_h.card))
+                        })
+                        .active(move |st| {
+                            st.border_color(mix_hsla(p_a.primary, 0.65, p_a.border))
+                                .bg(mix_hsla(p_a.primary, 0.12, p_a.card))
                         })
                         .on_hover(move |hovered, _, cx| {
                             st_hover.update(cx, |s, cx| {
