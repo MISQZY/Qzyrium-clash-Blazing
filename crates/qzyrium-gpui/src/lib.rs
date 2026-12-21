@@ -429,8 +429,9 @@ impl Render for QzyriumRootView {
                 }
             })
             .child(workspace_header)
-            .child(
-                div()
+            .child({
+                let page_el = div()
+                    .relative()
                     .flex_1()
                     .min_h(px(0.0))
                     .min_w(px(0.0))
@@ -449,8 +450,20 @@ impl Render for QzyriumRootView {
                         ActivePage::Rules(view) => view.clone().into_any_element(),
                         ActivePage::ProfileConfig(view) => view.clone().into_any_element(),
                         ActivePage::Settings(view) => view.clone().into_any_element(),
-                    }),
-            )
+                    });
+                if components::reduced_motion() {
+                    page_el.into_any_element()
+                } else {
+                    page_el
+                        .with_animation(
+                            gpui::SharedString::from(format!("page-enter-{}", active_tab.id())),
+                            gpui::Animation::new(std::time::Duration::from_millis(110))
+                                .with_easing(components::ease_ui),
+                            |el, t| el.top(px(4.0 * (1.0 - t))).opacity(0.84 + 0.16 * t),
+                        )
+                        .into_any_element()
+                }
+            })
             .child(clipboard_el);
 
         let workspace = match position {

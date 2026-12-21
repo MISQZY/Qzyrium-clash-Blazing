@@ -202,50 +202,60 @@ impl ProfilesPageView {
                             }),
                         ))
                         .when(adv, |col| {
-                            col.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(8.0))
-                                    .when(is_remote, |row| {
-                                        row.child(checkbox_chip(
-                                            &p,
-                                            "info-hwid",
-                                            cx.t("profiles", "sendHwid"),
-                                            send_hwid,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.info_send_hwid = !this.info_send_hwid;
-                                                cx.notify();
-                                            }),
-                                        ))
+                            let adv_body = div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(8.0))
+                                        .when(is_remote, |row| {
+                                            row.child(checkbox_chip(
+                                                &p,
+                                                "info-hwid",
+                                                cx.t("profiles", "sendHwid"),
+                                                send_hwid,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.info_send_hwid = !this.info_send_hwid;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .child(checkbox_chip(
+                                                &p,
+                                                "info-via-proxy",
+                                                cx.t("profiles", "updateViaProxy"),
+                                                via_proxy,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.info_update_via_proxy =
+                                                        !this.info_update_via_proxy;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                        })
                                         .child(checkbox_chip(
                                             &p,
-                                            "info-via-proxy",
-                                            cx.t("profiles", "updateViaProxy"),
-                                            via_proxy,
+                                            "info-hide-proto",
+                                            cx.t("profiles", "protocolsHidden"),
+                                            hide_proto,
                                             cx.listener(|this, _, _, cx| {
-                                                this.info_update_via_proxy =
-                                                    !this.info_update_via_proxy;
+                                                this.info_protocols_hidden =
+                                                    !this.info_protocols_hidden;
                                                 cx.notify();
                                             }),
-                                        ))
-                                    })
-                                    .child(checkbox_chip(
-                                        &p,
-                                        "info-hide-proto",
-                                        cx.t("profiles", "protocolsHidden"),
-                                        hide_proto,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.info_protocols_hidden =
-                                                !this.info_protocols_hidden;
-                                            cx.notify();
-                                        }),
-                                    )),
-                            )
-                            .child(field_block(
-                                &p,
-                                cx.t("profiles", "customUA"),
-                                &self.info_ua_input,
+                                        )),
+                                )
+                                .child(field_block(
+                                    &p,
+                                    cx.t("profiles", "customUA"),
+                                    &self.info_ua_input,
+                                ));
+                            col.child(crate::components::animate_enter(
+                                "info-adv-in",
+                                -2.0,
+                                120,
+                                adv_body,
                             ))
                         })
                         .overflow_y_scrollbar(),

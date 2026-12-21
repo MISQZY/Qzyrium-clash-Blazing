@@ -27,7 +27,7 @@ struct CardSubscriptionSummary {
     dl_opt: Option<u64>,
     ul_opt: Option<u64>,
     device_banner: Option<Div>,
-    announce_banner: Option<Div>,
+    announce_banner: Option<gpui::AnyElement>,
 }
 
 impl ProfilesPageView {
@@ -212,7 +212,7 @@ impl ProfilesPageView {
         let announce_open = self.open_announce_id.as_deref() == Some(prof.id.as_str());
         let announce_banner = if announce_open {
             prof.announce.clone().map(|ann| {
-                div()
+                let banner = div()
                     .px(px(10.0))
                     .py(px(7.0))
                     .rounded(px(8.0))
@@ -230,7 +230,13 @@ impl ProfilesPageView {
                             .pt(px(1.0))
                             .child(lucide_icon("megaphone", px(12.0), p.primary)),
                     )
-                    .child(div().flex_1().min_w(px(0.0)).whitespace_normal().child(ann))
+                    .child(div().flex_1().min_w(px(0.0)).whitespace_normal().child(ann));
+                crate::components::animate_enter(
+                    SharedString::from(format!("prof-ann-in-{}", prof.id)),
+                    -2.0,
+                    120,
+                    banner,
+                )
             })
         } else {
             None

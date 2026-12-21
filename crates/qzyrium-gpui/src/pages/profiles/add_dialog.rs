@@ -4,7 +4,7 @@ use crate::components::dialog::{
     dialog_footer, dialog_header, dialog_title_block,
 };
 use crate::components::form::{checkbox_chip, disclosure_toggle, field_block, mode_card};
-use crate::components::{info_tooltip_icon, modal_backdrop, stable_label};
+use crate::components::{animate_enter, info_tooltip_icon, modal_backdrop, stable_label};
 use crate::components::toolbar::segmented_tabs_full;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
@@ -123,49 +123,52 @@ impl ProfilesPageView {
                     &self.add_name_input,
                 ))
                 .when(!local, |col| {
-                    col.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.muted_foreground)
-                                            .child(cx.t("profiles", "subscriptionURL")),
-                                    )
-                                    .child(info_tooltip_icon(
-                                        &p,
-                                        "add-prof-url-hint",
-                                        cx.t("profiles", "clashUrlSupportHint"),
-                                    )),
-                            )
-                            .child(Input::new(&self.add_url_input)),
-                    )
-                    // Collapsible Advanced
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(disclosure_toggle(
-                                &p,
-                                "add-adv-toggle",
-                                cx.t("profiles", "advanced"),
-                                adv,
-                                cx.listener(|this, _, _, cx| {
-                                    this.add_advanced_open = !this.add_advanced_open;
-                                    cx.notify();
-                                }),
-                            ))
-                            .when(adv, |a| {
-                                a.child(
+                    let remote_body = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(cx.t("profiles", "subscriptionURL")),
+                                        )
+                                        .child(info_tooltip_icon(
+                                            &p,
+                                            "add-prof-url-hint",
+                                            cx.t("profiles", "clashUrlSupportHint"),
+                                        )),
+                                )
+                                .child(Input::new(&self.add_url_input)),
+                        )
+                        // Collapsible Advanced
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .child(disclosure_toggle(
+                                    &p,
+                                    "add-adv-toggle",
+                                    cx.t("profiles", "advanced"),
+                                    adv,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.add_advanced_open = !this.add_advanced_open;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .when(adv, |a| {
+                                    let chips = div()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
@@ -190,29 +193,29 @@ impl ProfilesPageView {
                                                     !this.add_update_via_proxy;
                                                 cx.notify();
                                             }),
-                                        )),
-                                )
-                            }),
-                    )
+                                        ));
+                                    a.child(animate_enter("add-adv-in", -2.0, 120, chips))
+                                }),
+                        );
+                    col.child(remote_body)
                 })
                 .when(local, |col| {
-                    col.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("profiles", "yAMLContent")),
-                            )
-                            .child(
-                                div()
-                                    .h(px(220.0))
-                                    .child(Editor::new(&self.add_yaml_input).h_full()),
-                            ),
-                    )
+                    let local_body = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child(cx.t("profiles", "yAMLContent")),
+                        )
+                        .child(
+                            div()
+                                .h(px(220.0))
+                                .child(Editor::new(&self.add_yaml_input).h_full()),
+                        );
+                    col.child(local_body)
                 })
                 .when_some(err, |col, msg| {
                     col.child(

@@ -170,88 +170,99 @@ pub fn render_smart_clipboard_banner(
     let st_import = state_entity.clone();
     let st_dismiss = state_entity.clone();
 
-    div()
-        .id("smart-clipboard-banner")
-        .when_some(Some(url), |el, url| {
-            let short = if url.chars().count() > 48 {
-                format!("{}...", url.chars().take(45).collect::<String>())
-            } else {
-                url.clone()
-            };
-            let title_lbl = cx.t("profiles", "subscriptionDetected");
-            let import_lbl = cx.t("profiles", "importSubscription");
+    let url_key = url.clone();
+    let short = if url.chars().count() > 48 {
+        format!("{}...", url.chars().take(45).collect::<String>())
+    } else {
+        url
+    };
+    let title_lbl = cx.t("profiles", "subscriptionDetected");
+    let import_lbl = cx.t("profiles", "importSubscription");
 
-            el.absolute()
-                .top(px(52.0))
-                .right(px(20.0))
-                .w(px(360.0))
-                .px(px(14.0))
-                .py(px(11.0))
-                .rounded(px(10.0))
-                .bg(p.popover)
-                .border_1()
-                .border_color(p.primary.opacity(0.45))
-                .shadow_lg()
+    let banner = div()
+        .id("smart-clipboard-banner")
+        .absolute()
+        .top(px(52.0))
+        .right(px(20.0))
+        .w(px(360.0))
+        .px(px(14.0))
+        .py(px(11.0))
+        .rounded(px(10.0))
+        .bg(p.popover)
+        .border_1()
+        .border_color(p.primary.opacity(0.45))
+        .shadow_lg()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(lucide_icon("sparkles", px(16.0), p.primary))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(lucide_icon("sparkles", px(16.0), p.primary))
+                .flex_col()
+                .gap(px(2.0))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(p.foreground)
-                                .child(title_lbl),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_family(crate::theme::mono_font(cx))
-                                .text_color(p.muted_foreground)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(short),
-                        ),
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(p.foreground)
+                        .child(title_lbl),
                 )
                 .child(
                     div()
-                        .id("clipboard-import-btn")
-                        .flex_shrink_0()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(6.0))
-                        .bg(p.primary)
-                        .text_size(px(11.0))
-                        .font_medium()
+                        .text_size(px(10.5))
+                        .font_family(crate::theme::mono_font(cx))
+                        .text_color(p.muted_foreground)
+                        .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_color(p.primary_foreground)
-                        .cursor_pointer()
-                        .on_click(move |_, _, cx| {
-                            st_import.update(cx, |s, cx| s.import_from_clipboard_banner(cx));
-                        })
-                        .child(import_lbl),
-                )
-                .child(
-                    div()
-                        .id("clipboard-dismiss-btn")
-                        .flex_shrink_0()
-                        .p(px(4.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .tooltip(app_tooltip(cx.t("profiles", "dismiss")))
-                        .hover(move |s| s.bg(p.muted))
-                        .on_click(move |_, _, cx| {
-                            st_dismiss.update(cx, |s, cx| s.dismiss_clipboard(cx));
-                        })
-                        .child(lucide_icon("x", px(14.0), p.muted_foreground)),
-                )
-        })
-        .into_any_element()
+                        .child(short),
+                ),
+        )
+        .child(
+            div()
+                .id("clipboard-import-btn")
+                .flex_shrink_0()
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(p.primary)
+                .text_size(px(11.0))
+                .font_medium()
+                .whitespace_nowrap()
+                .text_color(p.primary_foreground)
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    st_import.update(cx, |s, cx| s.import_from_clipboard_banner(cx));
+                })
+                .child(import_lbl),
+        )
+        .child(
+            div()
+                .id("clipboard-dismiss-btn")
+                .flex_shrink_0()
+                .p(px(4.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .tooltip(app_tooltip(cx.t("profiles", "dismiss")))
+                .hover(move |s| s.bg(p.muted))
+                .on_click(move |_, _, cx| {
+                    st_dismiss.update(cx, |s, cx| s.dismiss_clipboard(cx));
+                })
+                .child(lucide_icon("x", px(14.0), p.muted_foreground)),
+        );
+    if crate::components::reduced_motion() {
+        banner.into_any_element()
+    } else {
+        use gpui::AnimationExt as _;
+        banner
+            .with_animation(
+                gpui::SharedString::from(format!("clipboard-banner-in-{}", url_key)),
+                gpui::Animation::new(std::time::Duration::from_millis(150))
+                    .with_easing(crate::components::ease_ui),
+                |el, t| el.top(px(52.0 - 8.0 * (1.0 - t))),
+            )
+            .into_any_element()
+    }
 }

@@ -173,12 +173,18 @@ pub fn render_toasts(
                             .font_family(crate::theme::mono_font(cx))
                             .text_color(p.foreground)
                             .child(crate::components::flag_text(det));
-                        card.child(maybe_scroll_box(
+                        let det_box = maybe_scroll_box(
                             ("toast-details-wrap", tid as usize),
                             ("toast-details", tid as usize),
                             est_lines > 7,
                             px(160.0),
                             content,
+                        );
+                        card.child(super::animate_enter(
+                            ("toast-det-in", tid as usize),
+                            -2.0,
+                            120,
+                            div().w_full().child(det_box),
                         ))
                     } else {
                         card

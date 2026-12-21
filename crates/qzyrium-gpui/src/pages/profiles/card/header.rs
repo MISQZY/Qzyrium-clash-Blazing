@@ -5,8 +5,8 @@ use crate::components::{app_tooltip, lucide_icon, render_emoji_text, spinning_ic
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Context, Div, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, deferred, div, img,
+    AnimationExt as _, Context, Div, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, deferred, div, img,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
@@ -216,98 +216,108 @@ impl ProfilesPageView {
         let id_diff = pid.clone();
         let id_del = pid.clone();
 
-        deferred(
-            div()
-                .id(SharedString::from(format!("prof-menu-{}", pid)))
-                .absolute()
-                .top(px(34.0))
-                .right_0()
-                .min_w(px(236.0))
-                .p(px(5.0))
-                .rounded(px(9.0))
-                .bg(p.popover)
-                .border_1()
-                .border_color(p.border)
-                .shadow_lg()
-                .occlude()
-                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(popover_menu_item(
-                    p,
-                    SharedString::from(format!("prof-settings-{}", id_info)),
-                    "sliders-horizontal",
-                    cx.t("profiles", "profileSettings"),
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_id = None;
-                        st_info.update(cx, |s, cx| {
-                            s.profiles_ui.info_dialog_id = Some(id_info.clone());
-                            cx.notify();
-                        });
-                    }),
-                ))
-                .child(popover_menu_item(
-                    p,
-                    SharedString::from(format!("prof-file-{}", id_file)),
-                    "file-code",
-                    cx.t("profiles", "editProfileFile"),
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_id = None;
-                        st_file.update(cx, |s, cx| s.open_profile_editor(id_file.clone(), cx));
-                    }),
-                ))
-                .child(popover_menu_item(
-                    p,
-                    SharedString::from(format!("prof-diff-{}", id_diff)),
-                    "git-compare",
-                    cx.t("networksettings", "configPreviewDiff"),
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_id = None;
-                        st_diff.update(cx, |s, cx| s.open_profile_diff(id_diff.clone(), cx));
-                    }),
-                ))
-                .child(popover_menu_item(
-                    p,
-                    SharedString::from(format!("prof-toggle-mode-{}", pid)),
-                    "layout-grid",
-                    if disp_mode == "single" {
-                        cx.t("profiles", "switchToFullMode")
+        let menu = div()
+            .id(SharedString::from(format!("prof-menu-{}", pid)))
+            .absolute()
+            .top(px(34.0))
+            .right_0()
+            .min_w(px(236.0))
+            .p(px(5.0))
+            .rounded(px(9.0))
+            .bg(p.popover)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(popover_menu_item(
+                p,
+                SharedString::from(format!("prof-settings-{}", id_info)),
+                "sliders-horizontal",
+                cx.t("profiles", "profileSettings"),
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_id = None;
+                    st_info.update(cx, |s, cx| {
+                        s.profiles_ui.info_dialog_id = Some(id_info.clone());
+                        cx.notify();
+                    });
+                }),
+            ))
+            .child(popover_menu_item(
+                p,
+                SharedString::from(format!("prof-file-{}", id_file)),
+                "file-code",
+                cx.t("profiles", "editProfileFile"),
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_id = None;
+                    st_file.update(cx, |s, cx| s.open_profile_editor(id_file.clone(), cx));
+                }),
+            ))
+            .child(popover_menu_item(
+                p,
+                SharedString::from(format!("prof-diff-{}", id_diff)),
+                "git-compare",
+                cx.t("networksettings", "configPreviewDiff"),
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_id = None;
+                    st_diff.update(cx, |s, cx| s.open_profile_diff(id_diff.clone(), cx));
+                }),
+            ))
+            .child(popover_menu_item(
+                p,
+                SharedString::from(format!("prof-toggle-mode-{}", pid)),
+                "layout-grid",
+                if disp_mode == "single" {
+                    cx.t("profiles", "switchToFullMode")
+                } else {
+                    cx.t("profiles", "switchToSingleMode")
+                },
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_id = None;
+                    let mut next = prof_for_mode.clone();
+                    next.display_mode = Some(if dm == "single" {
+                        "full".into()
                     } else {
-                        cx.t("profiles", "switchToSingleMode")
-                    },
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_id = None;
-                        let mut next = prof_for_mode.clone();
-                        next.display_mode = Some(if dm == "single" {
-                            "full".into()
-                        } else {
-                            "single".into()
-                        });
-                        st_mode.update(cx, |s, cx| s.save_profile_item(next, cx));
-                    }),
-                ))
-                .child(div().h(px(1.0)).my(px(2.0)).bg(p.border))
-                .child(popover_menu_item(
-                    p,
-                    SharedString::from(format!("prof-del-{}", id_del)),
-                    "trash",
-                    cx.t("profiles", "delete"),
-                    true,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_id = None;
-                        st_del.update(cx, |s, cx| {
-                            s.profiles_ui.delete_confirm_id = Some(id_del.clone());
-                            cx.notify();
-                        });
-                    }),
-                )),
-        )
-        .with_priority(20)
+                        "single".into()
+                    });
+                    st_mode.update(cx, |s, cx| s.save_profile_item(next, cx));
+                }),
+            ))
+            .child(div().h(px(1.0)).my(px(2.0)).bg(p.border))
+            .child(popover_menu_item(
+                p,
+                SharedString::from(format!("prof-del-{}", id_del)),
+                "trash",
+                cx.t("profiles", "delete"),
+                true,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_id = None;
+                    st_del.update(cx, |s, cx| {
+                        s.profiles_ui.delete_confirm_id = Some(id_del.clone());
+                        cx.notify();
+                    });
+                }),
+            ));
+        let menu_el = if crate::components::reduced_motion() {
+            menu.into_any_element()
+        } else {
+            menu.with_animation(
+                SharedString::from(format!("prof-menu-in-{}", pid)),
+                gpui::Animation::new(std::time::Duration::from_millis(110))
+                    .with_easing(crate::components::ease_ui),
+                |el, t| el.top(px(34.0 - 5.0 * (1.0 - t))),
+            )
+            .into_any_element()
+        };
+
+        deferred(menu_el).with_priority(20)
     }
 }
