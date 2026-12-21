@@ -2,7 +2,9 @@
 
 use super::ConnectionsPageView;
 use super::list_rows::{render_flat_connection_row, render_process_group_row};
-use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
+use super::traffic_value::{
+    ActivePulseMap, PulseTarget, TrafficDirection, TrafficPulse, render_traffic_value,
+};
 use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::process_icon::process_icon;
 use crate::components::toolbar::{
@@ -610,7 +612,7 @@ impl ConnectionsPageView {
         filtered_rc: Rc<Vec<usize>>,
         all_items: Arc<Vec<ConnectionItem>>,
         emoji_paths: Arc<HashMap<String, PathBuf>>,
-        active_pulses: Rc<HashMap<String, TrafficPulse>>,
+        active_pulses: Rc<ActivePulseMap>,
         animate_pulse: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -674,12 +676,10 @@ impl ConnectionsPageView {
                                     else {
                                         continue;
                                     };
-                                    let dl_pulse = pulses_proc
-                                        .get(&format!("proc:{proc_name}:dl"))
-                                        .copied();
-                                    let ul_pulse = pulses_proc
-                                        .get(&format!("proc:{proc_name}:ul"))
-                                        .copied();
+                                    let (dl_pulse, ul_pulse) = pulses_proc
+                                        .get(&PulseTarget::Proc(proc_name.clone()))
+                                        .copied()
+                                        .unwrap_or((None, None));
                                     rows.push(render_process_group_row(
                                         idx,
                                         proc_name,
@@ -724,12 +724,10 @@ impl ConnectionsPageView {
                                     else {
                                         continue;
                                     };
-                                    let dl_pulse = pulses_flat
-                                        .get(&format!("conn:{}:dl", conn.id))
-                                        .copied();
-                                    let ul_pulse = pulses_flat
-                                        .get(&format!("conn:{}:ul", conn.id))
-                                        .copied();
+                                    let (dl_pulse, ul_pulse) = pulses_flat
+                                        .get(&PulseTarget::Conn(conn.id.clone()))
+                                        .copied()
+                                        .unwrap_or((None, None));
                                     rows.push(render_flat_connection_row(
                                         idx,
                                         conn,

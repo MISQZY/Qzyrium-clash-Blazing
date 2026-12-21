@@ -83,7 +83,8 @@ pub struct TrafficAccounting {
     pub total_down: u64,
     pub vpn_up: u64,
     pub vpn_down: u64,
-    prev_conns: HashMap<String, (u64, u64)>,
+    prev_conns: HashMap<String, (u64, u64, u64)>,
+    epoch: u64,
     last_snap_up: u64,
     last_snap_down: u64,
 }
@@ -115,6 +116,7 @@ impl TrafficAccounting {
         self.vpn_up = 0;
         self.vpn_down = 0;
         self.prev_conns = HashMap::new();
+        self.epoch = 0;
         self.last_snap_up = 0;
         self.last_snap_down = 0;
     }
@@ -177,9 +179,10 @@ impl TrafficAccounting {
         &mut self,
         rows: impl ExactSizeIterator<Item = (&'a str, u64, u64, &'a [String], &'a str)>,
     ) {
-        let mut active_ids = std::collections::HashSet::with_capacity(rows.len());
+        self.epoch = self.epoch.wrapping_add(1);
+        let epoch = self.epoch;
+        let row_count = rows.len();
         for (id, upload, download, chains, rule) in rows {
-            active_ids.insert(id);
             let is_vpn = !chains.is_empty()
                 && !is_non_vpn_outbound(rule)
                 && !chains.iter().any(|ch| is_non_vpn_outbound(ch));
@@ -189,7 +192,7 @@ impl TrafficAccounting {
             };
             let du = upload.saturating_sub(prev.0);
             let dd = download.saturating_sub(prev.1);
-            *prev = (upload, download);
+            *prev = (upload, download, epoch);
             self.total_up = self.total_up.saturating_add(du);
             self.total_down = self.total_down.saturating_add(dd);
             if is_vpn {
@@ -197,8 +200,8 @@ impl TrafficAccounting {
                 self.vpn_down = self.vpn_down.saturating_add(dd);
             }
         }
-        self.prev_conns.retain(|id, _| active_ids.contains(id.as_str()));
-        if self.prev_conns.capacity() > 4 * active_ids.len().max(256) {
+        self.prev_conns.retain(|_, v| v.2 == epoch);
+        if self.prev_conns.capacity() > 4 * row_count.max(256) {
             self.prev_conns.shrink_to_fit();
         }
     }
@@ -710,4 +713,38 @@ pub struct KernelFailure {
     pub kind: KernelFailureKind,
     pub message: String,
     pub details: Option<String>,
+}
+
+#[cfg(test)]
+mod accounting_tests {
+    use super::*;
+
+    #[test]
+    fn traffic_accounting_epoch_handles_disappearing_and_reappearing_ids() {
+        let mut acc = TrafficAccounting::default();
+        let vpn_chain = vec!["PROXY".to_string(), "US-Node".to_string()];
+
+        acc.update_from_usage(&[ConnectionUsage {
+            id: "c1".into(),
+            upload: 100,
+            download: 200,
+            chains: Some(vpn_chain.clone()),
+            rule: Some("MATCH".into()),
+        }]);
+        assert_eq!((acc.total_up, acc.total_down, acc.vpn_up, acc.vpn_down), (100, 200, 100, 200));
+
+        // Disappear
+        acc.update_from_usage(&[]);
+        assert!(acc.prev_conns.is_empty());
+
+        // Reappear with smaller counter -> treated as fresh connection (full delta counted)
+        acc.update_from_usage(&[ConnectionUsage {
+            id: "c1".into(),
+            upload: 30,
+            download: 40,
+            chains: Some(vpn_chain),
+            rule: Some("MATCH".into()),
+        }]);
+        assert_eq!((acc.total_up, acc.total_down, acc.vpn_up, acc.vpn_down), (130, 240, 130, 240));
+    }
 }

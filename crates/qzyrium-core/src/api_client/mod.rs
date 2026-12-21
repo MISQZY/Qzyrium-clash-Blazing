@@ -366,6 +366,21 @@ impl MihomoApiClient {
         .await
     }
 
+    /// Close a single connection, treating HTTP 404 (already closed) as success.
+    pub async fn close_connection_or_gone(&self, id: &str) -> Result<()> {
+        let encoded_id = Self::encode_path_segment(id)?;
+        let resp = self
+            .request_for(reqwest::Method::DELETE, &format!("/connections/{}", encoded_id))
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            Ok(())
+        } else {
+            anyhow::bail!("HTTP {}", status)
+        }
+    }
+
     pub async fn close_all_connections(&self) -> Result<()> {
         self.send_ok(self.request_for(reqwest::Method::DELETE, "/connections"))
             .await

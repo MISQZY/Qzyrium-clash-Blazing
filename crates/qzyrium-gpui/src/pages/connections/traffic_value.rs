@@ -30,12 +30,28 @@ pub(super) struct TrafficPulse {
     pub started_at: Instant,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum PulseTarget {
+    Hero,
+    Proc(String),
+    Conn(String),
+    Detail(String),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct TrafficEntry {
     last_value: u64,
     pulse: Option<TrafficPulse>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TrafficPairEntry {
+    dl: TrafficEntry,
+    ul: TrafficEntry,
     seen_epoch: u64,
 }
+
+pub(super) type ActivePulseMap = HashMap<PulseTarget, (Option<TrafficPulse>, Option<TrafficPulse>)>;
 
 /// Computes the `primary` color blend weight (1.0 -> 0.0) for a normalized progress in `0.0..=1.0`.
 /// Holds at 1.0 until 0.35, then eases out quadratically to 0.0 at 1.0.
@@ -52,54 +68,66 @@ pub(super) fn pulse_primary_weight(progress: f32) -> f32 {
 
 #[derive(Default)]
 pub(super) struct TrafficPulseTracker {
-    entries: HashMap<String, TrafficEntry>,
+    entries: HashMap<PulseTarget, TrafficPairEntry>,
     next_gen: u64,
     epoch: u64,
 }
 
+fn update_single_entry(
+    entry: &mut TrafficEntry,
+    value: u64,
+    now: Instant,
+    next_gen: &mut u64,
+) {
+    if value > entry.last_value {
+        entry.last_value = value;
+        *next_gen = next_gen.wrapping_add(1);
+        entry.pulse = Some(TrafficPulse {
+            gen: *next_gen,
+            started_at: now,
+        });
+    } else if value < entry.last_value {
+        entry.last_value = value;
+        entry.pulse = None;
+    } else if entry
+        .pulse
+        .is_some_and(|p| now.saturating_duration_since(p.started_at) >= TRAFFIC_PULSE_DURATION)
+    {
+        entry.pulse = None;
+    }
+}
+
 impl TrafficPulseTracker {
-    pub(super) fn begin_sync(&mut self, low_memory: bool) {
-        self.epoch = self.epoch.wrapping_add(1);
-        if low_memory {
-            for entry in self.entries.values_mut() {
-                entry.pulse = None;
-            }
+    pub(super) fn clear_and_shrink(&mut self) {
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            self.entries.shrink_to_fit();
         }
     }
 
-    pub(super) fn observe(&mut self, key: &str, value: u64, low_memory: bool) {
-        self.observe_at(key, value, low_memory, Instant::now());
+    pub(super) fn begin_sync(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
-    fn observe_at(&mut self, key: &str, value: u64, low_memory: bool, now: Instant) {
-        if let Some(entry) = self.entries.get_mut(key) {
-            if low_memory {
-                entry.last_value = value;
-                entry.pulse = None;
-            } else if value > entry.last_value {
-                entry.last_value = value;
-                self.next_gen = self.next_gen.wrapping_add(1);
-                entry.pulse = Some(TrafficPulse {
-                    gen: self.next_gen,
-                    started_at: now,
-                });
-            } else if value < entry.last_value {
-                entry.last_value = value;
-                entry.pulse = None;
-            } else if entry
-                .pulse
-                .is_some_and(|p| now.saturating_duration_since(p.started_at) >= TRAFFIC_PULSE_DURATION)
-            {
-                entry.pulse = None;
-            }
-            entry.seen_epoch = self.epoch;
+    pub(super) fn observe_pair_at(&mut self, target: PulseTarget, dl: u64, ul: u64, now: Instant) {
+        let epoch = self.epoch;
+        if let Some(pair) = self.entries.get_mut(&target) {
+            update_single_entry(&mut pair.dl, dl, now, &mut self.next_gen);
+            update_single_entry(&mut pair.ul, ul, now, &mut self.next_gen);
+            pair.seen_epoch = epoch;
         } else {
             self.entries.insert(
-                key.to_string(),
-                TrafficEntry {
-                    last_value: value,
-                    pulse: None,
-                    seen_epoch: self.epoch,
+                target,
+                TrafficPairEntry {
+                    dl: TrafficEntry {
+                        last_value: dl,
+                        pulse: None,
+                    },
+                    ul: TrafficEntry {
+                        last_value: ul,
+                        pulse: None,
+                    },
+                    seen_epoch: epoch,
                 },
             );
         }
@@ -110,14 +138,20 @@ impl TrafficPulseTracker {
         self.entries.retain(|_, entry| entry.seen_epoch == epoch);
     }
 
-    pub(super) fn active_pulses(&self) -> HashMap<String, TrafficPulse> {
-        let now = Instant::now();
+    pub(super) fn active_pulses(&self, now: Instant) -> ActivePulseMap {
         self.entries
             .iter()
-            .filter_map(|(key, entry)| {
-                let pulse = entry.pulse?;
-                if now.saturating_duration_since(pulse.started_at) < TRAFFIC_PULSE_DURATION {
-                    Some((key.clone(), pulse))
+            .filter_map(|(target, pair)| {
+                let dl = pair
+                    .dl
+                    .pulse
+                    .filter(|p| now.saturating_duration_since(p.started_at) < TRAFFIC_PULSE_DURATION);
+                let ul = pair
+                    .ul
+                    .pulse
+                    .filter(|p| now.saturating_duration_since(p.started_at) < TRAFFIC_PULSE_DURATION);
+                if dl.is_some() || ul.is_some() {
+                    Some((target.clone(), (dl, ul)))
                 } else {
                     None
                 }
@@ -202,44 +236,49 @@ mod tests {
     fn tracker_lifecycle_and_low_memory() {
         let t0 = Instant::now();
         let mut tracker = TrafficPulseTracker::default();
+        let key = PulseTarget::Conn("k".to_string());
 
         // First sight does not pulse.
-        tracker.begin_sync(false);
-        tracker.observe_at("k", 100, false, t0);
+        tracker.begin_sync();
+        tracker.observe_pair_at(key.clone(), 100, 50, t0);
         tracker.finish_sync();
-        assert!(tracker.entries["k"].pulse.is_none());
+        assert!(tracker.entries[&key].dl.pulse.is_none());
 
         // Increase triggers pulse.
-        tracker.begin_sync(false);
-        tracker.observe_at("k", 200, false, t0 + Duration::from_millis(100));
+        tracker.begin_sync();
+        tracker.observe_pair_at(key.clone(), 200, 50, t0 + Duration::from_millis(100));
         tracker.finish_sync();
-        let pulse_gen = tracker.entries["k"].pulse.expect("pulse").gen;
+        let pulse_gen = tracker.entries[&key].dl.pulse.expect("pulse").gen;
 
         // Equal value preserves existing pulse.
-        tracker.begin_sync(false);
-        tracker.observe_at("k", 200, false, t0 + Duration::from_millis(200));
+        tracker.begin_sync();
+        tracker.observe_pair_at(key.clone(), 200, 50, t0 + Duration::from_millis(200));
         tracker.finish_sync();
-        assert_eq!(tracker.entries["k"].pulse.expect("pulse").gen, pulse_gen);
+        assert_eq!(tracker.entries[&key].dl.pulse.expect("pulse").gen, pulse_gen);
 
         // Decrease cancels pulse.
-        tracker.begin_sync(false);
-        tracker.observe_at("k", 150, false, t0 + Duration::from_millis(300));
+        tracker.begin_sync();
+        tracker.observe_pair_at(key.clone(), 150, 50, t0 + Duration::from_millis(300));
         tracker.finish_sync();
-        assert!(tracker.entries["k"].pulse.is_none());
+        assert!(tracker.entries[&key].dl.pulse.is_none());
 
-        // Another increase pulses, then low_memory clears it.
-        tracker.begin_sync(false);
-        tracker.observe_at("k", 300, false, t0 + Duration::from_millis(400));
+        // Another increase pulses, then clear_and_shrink frees tracker.
+        tracker.begin_sync();
+        tracker.observe_pair_at(key.clone(), 300, 50, t0 + Duration::from_millis(400));
         tracker.finish_sync();
-        assert!(tracker.entries["k"].pulse.is_some());
+        assert!(tracker.entries[&key].dl.pulse.is_some());
 
-        tracker.begin_sync(true);
-        tracker.observe_at("k", 400, true, t0 + Duration::from_millis(500));
+        tracker.clear_and_shrink();
+        assert!(tracker.entries.is_empty());
+
+        // Re-observing after clear baselines without pulsing.
+        tracker.begin_sync();
+        tracker.observe_pair_at(key.clone(), 400, 50, t0 + Duration::from_millis(500));
         tracker.finish_sync();
-        assert!(tracker.entries["k"].pulse.is_none());
+        assert!(tracker.entries[&key].dl.pulse.is_none());
 
         // Missing keys are pruned on finish_sync.
-        tracker.begin_sync(false);
+        tracker.begin_sync();
         tracker.finish_sync();
         assert!(tracker.entries.is_empty());
     }

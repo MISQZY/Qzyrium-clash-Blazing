@@ -34,6 +34,16 @@ struct ConnectionsCacheKey {
     selected_process: Option<String>,
 }
 
+fn contains_ascii_ci(hay: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    hay.as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
 #[derive(PartialEq, Eq)]
 struct PulseSyncKey {
     connections_version: u64,
@@ -45,6 +55,7 @@ struct PulseSyncKey {
     query: String,
     proto: String,
     low_memory: bool,
+    animate_pulse: bool,
 }
 
 pub struct ConnectionsPageView {
@@ -64,6 +75,7 @@ pub struct ConnectionsPageView {
     cached_proc_groups: Rc<Vec<list::ProcGroupSummary>>,
     traffic_pulses: traffic_value::TrafficPulseTracker,
     pulse_sync_key: Option<PulseSyncKey>,
+    cached_active_pulses: Rc<traffic_value::ActivePulseMap>,
     _subs: Vec<Subscription>,
 }
 
@@ -105,6 +117,7 @@ impl ConnectionsPageView {
             cached_proc_groups: Rc::default(),
             traffic_pulses: traffic_value::TrafficPulseTracker::default(),
             pulse_sync_key: None,
+            cached_active_pulses: Rc::default(),
             _subs: vec![sub1, sub2, sub3],
         }
     }
@@ -225,18 +238,16 @@ impl Render for ConnectionsPageView {
                         return false;
                     }
                     if !query.is_empty() {
-                        let hay = format!(
-                            "{} {} {} {} {} {} {}",
-                            c.host,
-                            c.sniff_host,
-                            c.destination,
-                            c.process,
-                            c.process_path,
-                            c.rule,
-                            c.chains.join(" ")
-                        )
-                        .to_ascii_lowercase();
-                        if !hay.contains(&query) {
+                        let matched = query.split_whitespace().all(|tok| {
+                            contains_ascii_ci(&c.host, tok)
+                                || contains_ascii_ci(&c.sniff_host, tok)
+                                || contains_ascii_ci(&c.destination, tok)
+                                || contains_ascii_ci(&c.process, tok)
+                                || contains_ascii_ci(&c.process_path, tok)
+                                || contains_ascii_ci(&c.rule, tok)
+                                || c.chains.iter().any(|ch| contains_ascii_ci(ch, tok))
+                        });
+                        if !matched {
                             return false;
                         }
                     }
@@ -244,17 +255,20 @@ impl Render for ConnectionsPageView {
                 })
                 .collect();
 
-            match sort_mode {
-                ConnectionSortMode::Traffic => {
-                    filtered.sort_by_key(|&i| {
-                        std::cmp::Reverse(all_items[i].download + all_items[i].upload)
-                    });
-                }
-                ConnectionSortMode::Time => {
-                    filtered.sort_by(|&a, &b| all_items[b].start.cmp(&all_items[a].start));
-                }
-                ConnectionSortMode::Process => {
-                    filtered.sort_by_cached_key(|&i| all_items[i].display_process().to_lowercase());
+            // Skip sorting discarded flat rows when rendering top-level process groups.
+            if !(group_by_process && selected_process.is_none()) {
+                match sort_mode {
+                    ConnectionSortMode::Traffic => {
+                        filtered.sort_by_key(|&i| {
+                            std::cmp::Reverse(all_items[i].download + all_items[i].upload)
+                        });
+                    }
+                    ConnectionSortMode::Time => {
+                        filtered.sort_by(|&a, &b| all_items[b].start.cmp(&all_items[a].start));
+                    }
+                    ConnectionSortMode::Process => {
+                        filtered.sort_by_cached_key(|&i| all_items[i].display_process().to_lowercase());
+                    }
                 }
             }
 
@@ -316,40 +330,59 @@ impl Render for ConnectionsPageView {
             query: query.clone(),
             proto: proto.clone(),
             low_memory,
+            animate_pulse,
         };
         if self.pulse_sync_key.as_ref() != Some(&pulse_sync_key) {
-            self.traffic_pulses.begin_sync(low_memory);
-            for (proc_name, _, _, dl, ul) in proc_groups_rc.iter() {
-                self.traffic_pulses
-                    .observe(&format!("proc:{proc_name}:dl"), *dl, low_memory);
-                self.traffic_pulses
-                    .observe(&format!("proc:{proc_name}:ul"), *ul, low_memory);
+            if low_memory || !animate_pulse {
+                self.traffic_pulses.clear_and_shrink();
+                self.cached_active_pulses = Rc::default();
+            } else {
+                let now = std::time::Instant::now();
+                self.traffic_pulses.begin_sync();
+                if group_by_process && selected_process.is_none() {
+                    for (proc_name, _, _, dl, ul) in proc_groups_rc.iter() {
+                        self.traffic_pulses.observe_pair_at(
+                            traffic_value::PulseTarget::Proc(proc_name.clone()),
+                            *dl,
+                            *ul,
+                            now,
+                        );
+                    }
+                } else {
+                    for &idx in filtered_rc.iter() {
+                        let conn = &all_items[idx];
+                        self.traffic_pulses.observe_pair_at(
+                            traffic_value::PulseTarget::Conn(conn.id.clone()),
+                            conn.download,
+                            conn.upload,
+                            now,
+                        );
+                    }
+                }
+                if selected_process.is_some() {
+                    let total_dl: u64 = filtered_rc.iter().map(|&i| all_items[i].download).sum();
+                    let total_ul: u64 = filtered_rc.iter().map(|&i| all_items[i].upload).sum();
+                    self.traffic_pulses.observe_pair_at(
+                        traffic_value::PulseTarget::Hero,
+                        total_dl,
+                        total_ul,
+                        now,
+                    );
+                }
+                if let Some(ref conn) = selected_conn {
+                    self.traffic_pulses.observe_pair_at(
+                        traffic_value::PulseTarget::Detail(conn.id.clone()),
+                        conn.download,
+                        conn.upload,
+                        now,
+                    );
+                }
+                self.traffic_pulses.finish_sync();
+                self.cached_active_pulses = Rc::new(self.traffic_pulses.active_pulses(now));
             }
-            for conn in all_items.iter() {
-                self.traffic_pulses
-                    .observe(&format!("conn:{}:dl", conn.id), conn.download, low_memory);
-                self.traffic_pulses
-                    .observe(&format!("conn:{}:ul", conn.id), conn.upload, low_memory);
-            }
-            if let Some(ref proc_name) = selected_process {
-                let total_dl: u64 = filtered_rc.iter().map(|&i| all_items[i].download).sum();
-                let total_ul: u64 = filtered_rc.iter().map(|&i| all_items[i].upload).sum();
-                let hero_prefix = format!("hero:{proc_name}:{query}:{proto}");
-                self.traffic_pulses
-                    .observe(&format!("{hero_prefix}:dl"), total_dl, low_memory);
-                self.traffic_pulses
-                    .observe(&format!("{hero_prefix}:ul"), total_ul, low_memory);
-            }
-            if let Some(ref conn) = selected_conn {
-                self.traffic_pulses
-                    .observe(&format!("detail:{}:dl", conn.id), conn.download, low_memory);
-                self.traffic_pulses
-                    .observe(&format!("detail:{}:ul", conn.id), conn.upload, low_memory);
-            }
-            self.traffic_pulses.finish_sync();
             self.pulse_sync_key = Some(pulse_sync_key);
         }
-        let active_pulses = Rc::new(self.traffic_pulses.active_pulses());
+        let active_pulses = self.cached_active_pulses.clone();
         let hero_key_prefix = selected_process
             .as_ref()
             .map(|proc_name| format!("hero:{proc_name}:{query}:{proto}"));
@@ -378,8 +411,10 @@ impl Render for ConnectionsPageView {
             // Level-2 ProcessGroupHero when drilled down into a process
             .when_some(selected_process.clone(), |el, proc_name| {
                 let hero_prefix = hero_key_prefix.as_deref().unwrap_or("");
-                let dl_pulse = active_pulses.get(&format!("{hero_prefix}:dl")).copied();
-                let ul_pulse = active_pulses.get(&format!("{hero_prefix}:ul")).copied();
+                let (dl_pulse, ul_pulse) = active_pulses
+                    .get(&traffic_value::PulseTarget::Hero)
+                    .copied()
+                    .unwrap_or((None, None));
                 el.child(self.render_process_hero(
                     &p,
                     proc_name,
@@ -411,8 +446,10 @@ impl Render for ConnectionsPageView {
             ))
             // 5-Section ConnectionDetailsDialog
             .when_some(selected_conn, |el, conn| {
-                let dl_pulse = active_pulses.get(&format!("detail:{}:dl", conn.id)).copied();
-                let ul_pulse = active_pulses.get(&format!("detail:{}:ul", conn.id)).copied();
+                let (dl_pulse, ul_pulse) = active_pulses
+                    .get(&traffic_value::PulseTarget::Detail(conn.id.clone()))
+                    .copied()
+                    .unwrap_or((None, None));
                 el.child(render_connection_details_dialog(
                     self.state.clone(),
                     conn,

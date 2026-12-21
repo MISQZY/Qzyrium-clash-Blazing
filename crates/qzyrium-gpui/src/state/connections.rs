@@ -142,6 +142,9 @@ impl AppState {
     }
 
     pub fn close_process_connections(&mut self, process: String, cx: &mut Context<Self>) {
+        use futures_util::stream::{self, StreamExt};
+        use std::collections::HashSet;
+
         let ids: Vec<String> = self
             .connections_ui
             .items
@@ -152,17 +155,58 @@ impl AppState {
         if ids.is_empty() {
             return;
         }
+        let session_gen = self.session_gen;
         self.spawn_tokio_default(
             cx,
             move |services| async move {
-                for id in ids {
-                    let _ = services.api_client.close_connection(&id).await;
+                let api = services.api_client.clone();
+                let outcomes: Vec<(String, bool)> = stream::iter(ids)
+                    .map(|id| {
+                        let api = api.clone();
+                        async move {
+                            let ok = api.close_connection_or_gone(&id).await.is_ok();
+                            (id, ok)
+                        }
+                    })
+                    .buffer_unordered(8)
+                    .collect()
+                    .await;
+                let mut closed = HashSet::new();
+                let mut failed = 0usize;
+                for (id, ok) in outcomes {
+                    if ok {
+                        closed.insert(id);
+                    } else {
+                        failed += 1;
+                    }
                 }
+                (closed, failed)
             },
-            move |(), s, cx| {
-                Arc::make_mut(&mut s.connections_ui.items)
-                    .retain(|c| c.display_process() != process);
-                s.connections_version = s.connections_version.wrapping_add(1);
+            move |(closed_ids, failed), s, cx| {
+                if s.session_gen != session_gen {
+                    return;
+                }
+                if !closed_ids.is_empty() {
+                    Arc::make_mut(&mut s.connections_ui.items)
+                        .retain(|c| !closed_ids.contains(&c.id));
+                    s.connections_version = s.connections_version.wrapping_add(1);
+                    if s.connections_ui
+                        .selected_id
+                        .as_ref()
+                        .is_some_and(|sel| closed_ids.contains(sel))
+                    {
+                        s.connections_ui.selected_id = None;
+                        s.connections_ui.selected_snapshot = None;
+                    }
+                }
+                if failed > 0 {
+                    s.push_toast(
+                        format!("{process}: failed to close {failed} connection(s)"),
+                        super::ToastKind::Warning,
+                        cx,
+                    );
+                    s.fetch_connections(cx);
+                }
                 cx.notify();
             },
         );
