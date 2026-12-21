@@ -24,8 +24,11 @@ use gpui::{
 use gpui_component::StyledExt;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
+use qzyrium_core::RuleItem;
+use qzyrium_core::rule_editor::RuleProviderIndex;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct RulesPageView {
     state: Entity<AppState>,
@@ -34,8 +37,12 @@ pub struct RulesPageView {
     matcher_open: bool,
     matcher_target_input: Entity<InputState>,
     matcher_port_input: Entity<InputState>,
+    matcher_process_input: Entity<InputState>,
     matcher_network: String,
     highlighted_rule_idx: Option<usize>,
+    provider_index: Option<Arc<RuleProviderIndex>>,
+    offline_rules: Arc<Vec<RuleItem>>,
+    provider_load_key: Option<(u64, Option<String>)>,
     split_entries: Vec<(String, String, String)>, // (PROCESS-NAME|PROCESS-PATH, payload, route)
     split_route_idx: usize,
     rows: ListState,
@@ -65,6 +72,9 @@ impl RulesPageView {
         let matcher_port_ph = cx.t("rules", "matcherPortPlaceholder");
         let matcher_port_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(matcher_port_ph));
+        let matcher_proc_ph = cx.t("rules", "matcherProcessPlaceholder");
+        let matcher_process_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(matcher_proc_ph));
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
         let sub3 = cx.subscribe_in(
             &split_app_input,
@@ -87,6 +97,11 @@ impl RulesPageView {
                 cx.notify();
             }
         });
+        let sub6 = cx.subscribe(&matcher_process_input, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         Self {
             state,
             search_input,
@@ -94,15 +109,19 @@ impl RulesPageView {
             matcher_open: false,
             matcher_target_input,
             matcher_port_input,
+            matcher_process_input,
             matcher_network: "any".to_string(),
             highlighted_rule_idx: None,
+            provider_index: None,
+            offline_rules: Arc::default(),
+            provider_load_key: None,
             split_entries: Vec::new(),
             split_route_idx: 0,
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
             filter_key: None,
             indices: Rc::default(),
             unique_types: Vec::new(),
-            _subs: vec![sub1, sub2, sub3, sub4, sub5],
+            _subs: vec![sub1, sub2, sub3, sub4, sub5, sub6],
         }
     }
 

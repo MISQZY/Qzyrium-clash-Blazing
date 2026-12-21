@@ -37,6 +37,7 @@
   "testRule": "Test rule",
   "matcherTargetPlaceholder": "example.com, https://..., 1.1.1.1:443",
   "matcherPortPlaceholder": "443",
+  "matcherProcessPlaceholder": "Process (e.g. discord.exe)",
   "matcherNetworkAny": "Any",
   "matcherEnterTarget": "Enter a domain, URL, IP address, or port to see which rule matches first.",
   "matcherNoMatch": "No rule matched locally.",

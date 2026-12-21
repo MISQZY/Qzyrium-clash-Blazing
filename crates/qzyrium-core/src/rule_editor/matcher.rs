@@ -1,9 +1,31 @@
+use super::mrs::RuleProviderIndex;
 use super::parser::{get_logical_rule_clauses, split_rule_line};
 use crate::models::RuleItem;
 use regex::Regex;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const MAX_LOGICAL_DEPTH: usize = 8;
+
+/// Normalize both YAML kebab-case (`DOMAIN-SUFFIX`, `PROCESS-NAME-REGEX`, `RULE-SET`) and
+/// Mihomo `/rules` PascalCase (`DomainSuffix`, `ProcessNameRegex`, `RuleSet`, `IPCIDR`) into
+/// a canonical uppercase token without `-` or `_`.
+pub(super) fn normalize_rule_type(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| *c != '-' && *c != '_' && !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+fn split_payload_and_no_resolve(raw: &str) -> (&str, bool) {
+    let trimmed = raw.trim();
+    if let Some((left, right)) = trimmed.rsplit_once(',') {
+        let opt = right.trim().to_ascii_lowercase();
+        if opt == "no-resolve" || opt == "noresolve" {
+            return (left.trim(), true);
+        }
+    }
+    (trimmed, false)
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleMatchQuery {
@@ -22,12 +44,12 @@ pub struct RuleMatchResult {
     pub skipped_dynamic_rules: usize,
 }
 
-struct NormalizedQuery<'a> {
-    domain: String,
-    target_ip: Option<IpAddr>,
-    port: Option<u16>,
-    network: Option<&'a str>,
-    process: Option<&'a str>,
+pub(super) struct NormalizedQuery<'a> {
+    pub(super) domain: String,
+    pub(super) target_ip: Option<IpAddr>,
+    pub(super) port: Option<u16>,
+    pub(super) network: Option<&'a str>,
+    pub(super) process: Option<&'a str>,
 }
 
 impl<'a> NormalizedQuery<'a> {
@@ -132,63 +154,74 @@ pub fn parse_match_target(raw: &str) -> RuleMatchQuery {
     }
 }
 
-/// Evaluate `rules` top-to-bottom in Mihomo order and return the first matching rule.
+/// Evaluate `rules` top-to-bottom in Mihomo order without external rule-providers.
 ///
 /// Dynamic rule types (`RULE-SET`, `GEOSITE`, `GEOIP`, `IP-ASN`, `SUB-RULE`, `SRC-IP-ASN`)
 /// cannot be resolved offline and are counted in `RuleMatchResult::skipped_dynamic_rules`.
 pub fn match_rules(rules: &[RuleItem], query: &RuleMatchQuery) -> Option<RuleMatchResult> {
+    match_rules_with_providers(rules, query, None)
+}
+
+/// Evaluate `rules` top-to-bottom in Mihomo order, resolving `RULE-SET` and `GEOIP` rules
+/// against `providers` when available.
+pub fn match_rules_with_providers(
+    rules: &[RuleItem],
+    query: &RuleMatchQuery,
+    providers: Option<&RuleProviderIndex>,
+) -> Option<RuleMatchResult> {
     let norm = NormalizedQuery::from_query(query);
     let mut skipped_dynamic_rules = 0usize;
 
     for (idx, rule) in rules.iter().enumerate() {
-        let rt = rule.rule_type.trim().to_ascii_uppercase();
-        if is_dynamic_rule(&rt) {
-            skipped_dynamic_rules += 1;
-            continue;
-        }
-        if eval_rule(&rt, &rule.payload, &norm, 0) == Some(true) {
-            return Some(RuleMatchResult {
-                rule_index: idx,
-                rule_type: rule.rule_type.clone(),
-                payload: rule.payload.clone(),
-                proxy: rule.proxy.clone(),
-                skipped_dynamic_rules,
-            });
+        let rt = normalize_rule_type(&rule.rule_type);
+        match eval_rule_with_providers(&rt, &rule.payload, &norm, providers, 0) {
+            Some(true) => {
+                return Some(RuleMatchResult {
+                    rule_index: idx,
+                    rule_type: rule.rule_type.clone(),
+                    payload: rule.payload.clone(),
+                    proxy: rule.proxy.clone(),
+                    skipped_dynamic_rules,
+                });
+            }
+            Some(false) => {}
+            None => skipped_dynamic_rules += 1,
         }
     }
 
     None
 }
 
-fn is_dynamic_rule(rule_type: &str) -> bool {
-    matches!(
-        rule_type,
-        "RULE-SET" | "GEOSITE" | "GEOIP" | "IP-ASN" | "SUB-RULE" | "SRC-IP-ASN"
-    )
+fn is_always_dynamic_rule(norm_type: &str) -> bool {
+    matches!(norm_type, "GEOSITE" | "IPASN" | "SUBRULE" | "SRCIPASN")
 }
 
-/// Evaluate a single rule clause using 3-valued logic:
+/// Evaluate a single normalized rule clause using 3-valued logic:
 /// - `Some(true)`: matched
 /// - `Some(false)`: did not match
-/// - `None`: dynamic/unknown locally (e.g. `RULE-SET`, `GEOSITE`, `GEOIP`)
-fn eval_rule(
-    rule_type: &str,
+/// - `None`: dynamic/unknown locally (e.g. unloaded `RULE-SET`, `GEOSITE`, `GEOIP` without MMDB)
+pub(super) fn eval_rule_with_providers(
+    norm_type: &str,
     payload: &str,
     q: &NormalizedQuery<'_>,
+    providers: Option<&RuleProviderIndex>,
     depth: usize,
 ) -> Option<bool> {
-    if is_dynamic_rule(rule_type) {
+    if depth >= MAX_LOGICAL_DEPTH {
+        return Some(false);
+    }
+    if is_always_dynamic_rule(norm_type) {
         return None;
     }
 
     let p = payload.trim();
-    match rule_type {
+    match norm_type {
         "MATCH" => Some(true),
         "DOMAIN" => {
             let pat = p.trim_end_matches('.').to_ascii_lowercase();
             Some(!pat.is_empty() && !q.domain.is_empty() && q.domain == pat)
         }
-        "DOMAIN-SUFFIX" => {
+        "DOMAINSUFFIX" => {
             let pat = p
                 .trim_start_matches('.')
                 .trim_end_matches('.')
@@ -202,56 +235,100 @@ fn eval_rule(
                             .is_some_and(|prefix| prefix.ends_with('.'))),
             )
         }
-        "DOMAIN-KEYWORD" => {
+        "DOMAINKEYWORD" => {
             let pat = p.to_ascii_lowercase();
             Some(!pat.is_empty() && !q.domain.is_empty() && q.domain.contains(&pat))
         }
-        "DOMAIN-WILDCARD" => {
+        "DOMAINWILDCARD" => {
             let pat = p.trim_end_matches('.').to_ascii_lowercase();
             Some(!pat.is_empty() && !q.domain.is_empty() && wildcard_match(&pat, &q.domain))
         }
-        "DOMAIN-REGEX" => Some(
+        "DOMAINREGEX" => Some(
             !p.is_empty()
                 && !q.domain.is_empty()
                 && Regex::new(p).is_ok_and(|re| re.is_match(&q.domain)),
         ),
-        "IP-CIDR" => Some(q.target_ip.is_some_and(|ip| match_ipv4_cidr(ip, p))),
-        "IP-CIDR6" => Some(q.target_ip.is_some_and(|ip| match_ipv6_cidr(ip, p))),
-        "DST-PORT" => Some(q.port.is_some_and(|port| match_port_spec(port, p))),
+        "IPCIDR" => {
+            let (cidr, no_resolve) = split_payload_and_no_resolve(p);
+            match q.target_ip {
+                Some(ip) => Some(match_ipv4_cidr(ip, cidr)),
+                None => if no_resolve { Some(false) } else { None },
+            }
+        }
+        "IPCIDR6" => {
+            let (cidr, no_resolve) = split_payload_and_no_resolve(p);
+            match q.target_ip {
+                Some(ip) => Some(match_ipv6_cidr(ip, cidr)),
+                None => if no_resolve { Some(false) } else { None },
+            }
+        }
+        "RULESET" => {
+            let (name, no_resolve) = split_payload_and_no_resolve(p);
+            providers.and_then(|idx| idx.eval_rule_set(name, no_resolve, q, depth))
+        }
+        "GEOIP" => {
+            let (code, no_resolve) = split_payload_and_no_resolve(p);
+            providers.and_then(|idx| idx.eval_geoip(code, no_resolve, q))
+        }
+        "DSTPORT" => Some(q.port.is_some_and(|port| match_port_spec(port, p))),
         "NETWORK" => Some(q.network.is_some_and(|net| net.eq_ignore_ascii_case(p))),
-        "PROCESS-NAME" => Some(
+        "PROCESSNAME" => Some(
             q.process
                 .is_some_and(|proc| process_basename(proc).eq_ignore_ascii_case(p)),
         ),
-        "PROCESS-PATH" => Some(q.process.is_some_and(|proc| proc.eq_ignore_ascii_case(p))),
-        "PROCESS-PATH-REGEX" => Some(
+        "PROCESSNAMEREGEX" => Some(
+            !p.is_empty()
+                && q.process.is_some_and(|proc| {
+                    let base = process_basename(proc);
+                    Regex::new(p).is_ok_and(|re| re.is_match(base))
+                }),
+        ),
+        "PROCESSPATH" => Some(q.process.is_some_and(|proc| proc.eq_ignore_ascii_case(p))),
+        "PROCESSPATHREGEX" => Some(
             !p.is_empty()
                 && q.process
                     .is_some_and(|proc| Regex::new(p).is_ok_and(|re| re.is_match(proc))),
         ),
-        "AND" => eval_logical_and(p, q, depth),
-        "OR" => eval_logical_or(p, q, depth),
-        "NOT" => eval_logical_not(p, q, depth),
+        "AND" => eval_logical_and(p, q, providers, depth),
+        "OR" => eval_logical_or(p, q, providers, depth),
+        "NOT" => eval_logical_not(p, q, providers, depth),
         _ => Some(false),
     }
 }
 
-fn eval_logical_clause(clause: &str, q: &NormalizedQuery<'_>, depth: usize) -> Option<bool> {
+fn eval_logical_clause(
+    clause: &str,
+    q: &NormalizedQuery<'_>,
+    providers: Option<&RuleProviderIndex>,
+    depth: usize,
+) -> Option<bool> {
     if depth >= MAX_LOGICAL_DEPTH {
         return Some(false);
     }
     let parts = split_rule_line(clause.trim());
-    let clause_type = parts.first()?.trim().to_ascii_uppercase();
+    let clause_type = normalize_rule_type(parts.first()?);
     if clause_type == "MATCH" {
         return Some(true);
     }
     if parts.len() < 2 {
         return Some(false);
     }
-    eval_rule(&clause_type, parts[1].trim(), q, depth + 1)
+    // Preserve optional trailing `,no-resolve` inside logical clauses like
+    // `(RULE-SET,discord_voiceips,no-resolve)`.
+    let payload = if parts.len() >= 3 {
+        parts[1..].join(",")
+    } else {
+        parts[1].trim().to_string()
+    };
+    eval_rule_with_providers(&clause_type, &payload, q, providers, depth + 1)
 }
 
-fn eval_logical_and(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Option<bool> {
+fn eval_logical_and(
+    payload: &str,
+    q: &NormalizedQuery<'_>,
+    providers: Option<&RuleProviderIndex>,
+    depth: usize,
+) -> Option<bool> {
     if depth >= MAX_LOGICAL_DEPTH {
         return Some(false);
     }
@@ -261,7 +338,7 @@ fn eval_logical_and(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Opt
     }
     let mut has_unknown = false;
     for clause in &clauses {
-        match eval_logical_clause(clause, q, depth) {
+        match eval_logical_clause(clause, q, providers, depth) {
             Some(true) => {}
             Some(false) => return Some(false),
             None => has_unknown = true,
@@ -274,7 +351,12 @@ fn eval_logical_and(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Opt
     }
 }
 
-fn eval_logical_or(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Option<bool> {
+fn eval_logical_or(
+    payload: &str,
+    q: &NormalizedQuery<'_>,
+    providers: Option<&RuleProviderIndex>,
+    depth: usize,
+) -> Option<bool> {
     if depth >= MAX_LOGICAL_DEPTH {
         return Some(false);
     }
@@ -284,7 +366,7 @@ fn eval_logical_or(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Opti
     }
     let mut has_unknown = false;
     for clause in &clauses {
-        match eval_logical_clause(clause, q, depth) {
+        match eval_logical_clause(clause, q, providers, depth) {
             Some(true) => return Some(true),
             Some(false) => {}
             None => has_unknown = true,
@@ -297,7 +379,12 @@ fn eval_logical_or(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Opti
     }
 }
 
-fn eval_logical_not(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Option<bool> {
+fn eval_logical_not(
+    payload: &str,
+    q: &NormalizedQuery<'_>,
+    providers: Option<&RuleProviderIndex>,
+    depth: usize,
+) -> Option<bool> {
     if depth >= MAX_LOGICAL_DEPTH {
         return Some(false);
     }
@@ -305,7 +392,7 @@ fn eval_logical_not(payload: &str, q: &NormalizedQuery<'_>, depth: usize) -> Opt
     if clauses.len() != 1 {
         return Some(false);
     }
-    eval_logical_clause(&clauses[0], q, depth).map(|matched| !matched)
+    eval_logical_clause(&clauses[0], q, providers, depth).map(|matched| !matched)
 }
 
 /// Glob matching supporting `*` (0+ characters, crossing dots per Mihomo `DOMAIN-WILDCARD`)
@@ -693,5 +780,106 @@ mod tests {
         assert_eq!(res.rule_index, 6);
         assert_eq!(res.proxy, "PROXY");
         assert_eq!(res.skipped_dynamic_rules, 6);
+    }
+
+    #[test]
+    fn matches_mihomo_pascal_case_types_process_regex_and_providers() {
+        let mut idx = RuleProviderIndex::default();
+        idx.insert_inline_domain("youtube", vec!["+.youtube.com".into()]);
+        idx.insert_inline_ipcidr("private-ips", vec!["10.0.0.0/8".into()]);
+        idx.insert_inline_ipcidr("discord-voice", vec!["35.213.129.0/24".into()]);
+        idx.insert_inline_classical(
+            "torrent-clients",
+            vec![("PROCESSNAME".into(), "qbittorrent.exe".into())],
+        );
+
+        let rules = vec![
+            rule("RuleSet", "torrent-clients", "REJECT"),
+            rule("RuleSet", "private-ips", "DIRECT"),
+            rule("DomainSuffix", "ls.apple.com", "DIRECT"),
+            rule("RuleSet", "youtube", "YouTube"),
+            rule("ProcessNameRegex", r"(?i).*discord.*", "Discord"),
+            rule("IPCIDR", "192.168.0.0/16,no-resolve", "LAN"),
+            rule(
+                "And",
+                "((NETWORK,udp),(RULE-SET,discord-voice,no-resolve))",
+                "DiscordVoice",
+            ),
+            rule("Match", "", "Прочие сервисы"),
+        ];
+
+        assert_eq!(
+            match_rules_with_providers(
+                &rules,
+                &parse_match_target("www.youtube.com"),
+                Some(&idx)
+            )
+            .map(|r| (r.proxy, r.skipped_dynamic_rules)),
+            Some(("YouTube".into(), 1)) // private-ips without no-resolve is skipped on domain query
+        );
+        assert_eq!(
+            match_rules_with_providers(
+                &rules,
+                &parse_match_target("10.1.2.3"),
+                Some(&idx)
+            )
+            .map(|r| (r.proxy, r.skipped_dynamic_rules)),
+            Some(("DIRECT".into(), 0))
+        );
+        assert_eq!(
+            match_rules_with_providers(
+                &rules,
+                &RuleMatchQuery {
+                    target: "35.213.129.10".into(),
+                    network: Some("udp".into()),
+                    ..Default::default()
+                },
+                Some(&idx)
+            )
+            .map(|r| r.proxy),
+            Some("DiscordVoice".into())
+        );
+        assert_eq!(
+            match_rules_with_providers(
+                &rules,
+                &RuleMatchQuery {
+                    process: Some("qBittorrent.exe".into()),
+                    ..Default::default()
+                },
+                Some(&idx)
+            )
+            .map(|r| r.proxy),
+            Some("REJECT".into())
+        );
+        assert_eq!(
+            match_rules_with_providers(
+                &rules,
+                &RuleMatchQuery {
+                    process: Some(r"C:\Apps\Discord.exe".into()),
+                    ..Default::default()
+                },
+                Some(&idx)
+            )
+            .map(|r| r.proxy),
+            Some("Discord".into())
+        );
+        assert_eq!(
+            match_rules_with_providers(
+                &rules,
+                &parse_match_target("ls.apple.com"),
+                Some(&idx)
+            )
+            .map(|r| r.proxy),
+            Some("DIRECT".into())
+        );
+        assert_eq!(
+            match_rules_with_providers(
+                &rules,
+                &parse_match_target("example.com"),
+                Some(&idx)
+            )
+            .map(|r| r.proxy),
+            Some("Прочие сервисы".into())
+        );
     }
 }

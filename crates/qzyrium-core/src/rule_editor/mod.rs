@@ -1,12 +1,16 @@
 pub mod matcher;
 mod merge;
+pub mod mrs;
 mod parser;
 mod quarantine;
 mod types;
 mod validator;
 mod yaml;
 
-pub use matcher::{match_rules, parse_match_target, RuleMatchQuery, RuleMatchResult};
+pub use matcher::{
+    match_rules, match_rules_with_providers, parse_match_target, RuleMatchQuery, RuleMatchResult,
+};
+pub use mrs::{parse_mrs_bytes, MrsBehavior, MrsDomainSet, MrsIpCidrSet, MrsRuleData, RuleProviderIndex};
 
 pub use merge::{
     merge_rule_overrides, normalize_moved_flags, parse_base_rules_from_yaml,

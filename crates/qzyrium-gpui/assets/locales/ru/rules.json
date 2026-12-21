@@ -37,6 +37,7 @@
   "testRule": "Проверить правило",
   "matcherTargetPlaceholder": "example.com, https://..., 1.1.1.1:443",
   "matcherPortPlaceholder": "443",
+  "matcherProcessPlaceholder": "Процесс (напр. discord.exe)",
   "matcherNetworkAny": "Любая",
   "matcherEnterTarget": "Введите домен, URL, IP-адрес или порт, чтобы узнать, какое правило сработает первым.",
   "matcherNoMatch": "Подходящее правило локально не найдено.",

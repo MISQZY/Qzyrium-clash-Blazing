@@ -1,0 +1,737 @@
+//! Offline Mihomo rule-provider loader supporting `.mrs` v1 (zstd-compressed DomainSet LOUDS trie
+//! and IPCIDR range set), YAML/text classical/domain/ipcidr files, inline `rule-providers:`,
+//! and optional local `Country.mmdb` GeoIP lookup.
+
+use super::matcher::{eval_rule_with_providers, NormalizedQuery};
+use super::parser::split_rule_fields;
+use serde_yaml::Value as YamlValue;
+use std::collections::HashMap;
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Component, Path, PathBuf};
+
+const MRS_MAGIC: &[u8; 4] = b"MRS\x01";
+const MRS_BEHAVIOR_DOMAIN: u8 = 0;
+const MRS_BEHAVIOR_IPCIDR: u8 = 1;
+const MRS_INNER_VERSION: u8 = 1;
+const MAX_MRS_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TEXT_PROVIDER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Succinct LOUDS trie backing a Mihomo `.mrs` domain rule-set (`behavior == 0`).
+#[derive(Debug, Clone)]
+pub struct MrsDomainSet {
+    leaves: Vec<u64>,
+    label_bitmap: Vec<u64>,
+    lb_rank: Vec<u32>,
+    labels: Vec<u8>,
+}
+
+impl MrsDomainSet {
+    fn from_payload(data: &[u8], pos: &mut usize) -> Option<Self> {
+        let ver = *data.get(*pos)?;
+        *pos += 1;
+        if ver != MRS_INNER_VERSION {
+            return None;
+        }
+        let leaves_len = read_i64_be(data, pos)? as usize;
+        let leaves = read_u64_be_vec(data, pos, leaves_len)?;
+        let lb_len = read_i64_be(data, pos)? as usize;
+        let label_bitmap = read_u64_be_vec(data, pos, lb_len)?;
+        let labels_len = read_i64_be(data, pos)? as usize;
+        if labels_len > data.len().saturating_sub(*pos) {
+            return None;
+        }
+        let labels = data[*pos..*pos + labels_len].to_vec();
+        *pos += labels_len;
+
+        let mut lb_rank = Vec::with_capacity(label_bitmap.len() + 1);
+        lb_rank.push(0);
+        let mut acc = 0u32;
+        for &word in &label_bitmap {
+            acc = acc.saturating_add(word.count_ones());
+            lb_rank.push(acc);
+        }
+
+        Some(Self {
+            leaves,
+            label_bitmap,
+            lb_rank,
+            labels,
+        })
+    }
+
+    #[inline]
+    fn get_leaf(&self, node_id: usize) -> bool {
+        let w = node_id >> 6;
+        self.leaves
+            .get(w)
+            .is_some_and(|word| (word & (1u64 << (node_id & 63))) != 0)
+    }
+
+    fn select1_lb(&self, k: usize) -> Option<usize> {
+        let target = u32::try_from(k.checked_add(1)?).ok()?;
+        let (mut lo, mut hi) = (0usize, self.label_bitmap.len().checked_sub(1)?);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.lb_rank[mid + 1] < target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut rem = target.checked_sub(self.lb_rank[lo])?;
+        if rem == 0 {
+            return None;
+        }
+        let word = self.label_bitmap[lo];
+        for bit in 0..64usize {
+            if (word & (1u64 << bit)) != 0 {
+                rem -= 1;
+                if rem == 0 {
+                    return Some((lo << 6) + bit);
+                }
+            }
+        }
+        None
+    }
+
+    fn children_range(&self, node_id: usize) -> Option<(usize, usize)> {
+        let start = if node_id == 0 {
+            0
+        } else {
+            self.select1_lb(node_id - 1)?
+                .checked_add(1)?
+                .checked_sub(node_id)?
+        };
+        let end = self.select1_lb(node_id)?.checked_sub(node_id)?;
+        if start > end || end > self.labels.len() {
+            return None;
+        }
+        Some((start, end))
+    }
+
+    fn find_child(&self, node_id: usize, byte_val: u8) -> Option<usize> {
+        let (mut lo, mut hi) = self.children_range(node_id)?;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let c = self.labels[mid];
+            if c < byte_val {
+                lo = mid + 1;
+            } else if c > byte_val {
+                hi = mid;
+            } else {
+                return Some(mid + 1);
+            }
+        }
+        None
+    }
+
+    fn match_rev(&self, nid: usize, rev: &[u8], pos: usize) -> bool {
+        if pos == rev.len() {
+            if self.get_leaf(nid) {
+                return true;
+            }
+            if let Some(dot) = self.find_child(nid, b'.') {
+                if let Some(plus) = self.find_child(dot, b'+') {
+                    if self.get_leaf(plus) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        let ch = rev[pos];
+        if ch == b'.' {
+            if let Some(dot) = self.find_child(nid, b'.') {
+                if let Some(plus) = self.find_child(dot, b'+') {
+                    if self.get_leaf(plus) {
+                        return true;
+                    }
+                }
+                if let Some(star) = self.find_child(dot, b'*') {
+                    match rev[pos + 1..].iter().position(|&b| b == b'.') {
+                        None => {
+                            if self.get_leaf(star) {
+                                return true;
+                            }
+                        }
+                        Some(rel) => {
+                            if self.match_rev(star, rev, pos + 1 + rel) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if self.match_rev(dot, rev, pos + 1) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        self.find_child(nid, ch)
+            .is_some_and(|nxt| self.match_rev(nxt, rev, pos + 1))
+    }
+
+    /// Returns true if `domain` (case-insensitive, trailing `.` ignored) matches this trie.
+    pub fn matches(&self, domain: &str) -> bool {
+        let trimmed = domain.trim().trim_end_matches('.');
+        if trimmed.is_empty() || !trimmed.is_ascii() {
+            return false;
+        }
+        let mut rev = trimmed.as_bytes().to_vec();
+        rev.reverse();
+        for b in &mut rev {
+            *b = b.to_ascii_lowercase();
+        }
+        self.match_rev(0, &rev, 0)
+    }
+}
+
+/// Sorted inclusive 128-bit IPv6-mapped range set backing a Mihomo `.mrs` IPCIDR rule-set (`behavior == 1`).
+#[derive(Debug, Clone)]
+pub struct MrsIpCidrSet {
+    ranges: Vec<(u128, u128)>,
+}
+
+impl MrsIpCidrSet {
+    fn from_payload(data: &[u8], pos: &mut usize) -> Option<Self> {
+        let ver = *data.get(*pos)?;
+        *pos += 1;
+        if ver != MRS_INNER_VERSION {
+            return None;
+        }
+        let len = read_i64_be(data, pos)? as usize;
+        let bytes_needed = len.checked_mul(32)?;
+        if bytes_needed > data.len().saturating_sub(*pos) {
+            return None;
+        }
+        let mut ranges = Vec::with_capacity(len);
+        for _ in 0..len {
+            let from = u128::from_be_bytes(data[*pos..*pos + 16].try_into().ok()?);
+            let to = u128::from_be_bytes(data[*pos + 16..*pos + 32].try_into().ok()?);
+            *pos += 32;
+            ranges.push((from, to));
+        }
+        ranges.sort_unstable_by_key(|r| r.0);
+        Some(Self { ranges })
+    }
+
+    fn from_cidrs(cidrs: &[String]) -> Self {
+        let mut ranges = Vec::with_capacity(cidrs.len());
+        for raw in cidrs {
+            if let Some(pair) = parse_cidr_to_u128_range(raw) {
+                ranges.push(pair);
+            }
+        }
+        ranges.sort_unstable_by_key(|r| r.0);
+        Self { ranges }
+    }
+
+    pub fn matches(&self, ip: IpAddr) -> bool {
+        let key = ip_to_u128_mapped(ip);
+        let idx = self.ranges.partition_point(|r| r.0 <= key);
+        if idx == 0 {
+            return false;
+        }
+        let prev = self.ranges[idx - 1];
+        if key <= prev.1 {
+            return true;
+        }
+        // Handle overlapping ranges defensively (rare in normalized MRS).
+        for &(from, to) in self.ranges[..idx - 1].iter().rev() {
+            if key <= to {
+                return true;
+            }
+            if from < key.saturating_sub(1 << 48) {
+                break;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone)]
+enum DomainProvider {
+    Mrs(MrsDomainSet),
+    Patterns(Vec<String>),
+}
+
+impl DomainProvider {
+    fn matches(&self, domain: &str) -> bool {
+        match self {
+            Self::Mrs(trie) => trie.matches(domain),
+            Self::Patterns(list) => list.iter().any(|pat| match_domain_pattern(domain, pat)),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RuleProviderSet {
+    Domain(DomainProvider),
+    IpCidr(MrsIpCidrSet),
+    Classical(Vec<(String, String)>),
+}
+
+/// Index of loaded Mihomo rule-providers (`.mrs`, `.yaml`, `.txt`, and `inline`) plus optional
+/// local `Country.mmdb` for offline `GEOIP` matching.
+#[derive(Default)]
+pub struct RuleProviderIndex {
+    providers: HashMap<String, RuleProviderSet>,
+    #[cfg(feature = "geo-mmdb")]
+    geoip: Option<std::sync::Arc<crate::geo::LocalGeoIp>>,
+}
+
+impl RuleProviderIndex {
+    /// Load all `rule-providers:` referenced by `run_dir/config.yaml` (or `fallback_profile_yaml`
+    /// if `config.yaml` does not exist yet), plus optional `Country.mmdb` in `run_dir`.
+    pub fn load_from_run_dir(run_dir: &Path, fallback_profile_yaml: Option<&str>) -> Self {
+        let mut index = Self::default();
+
+        #[cfg(feature = "geo-mmdb")]
+        {
+            let mmdb = run_dir.join("Country.mmdb");
+            let alt = run_dir.join("country.mmdb");
+            let path = if mmdb.is_file() {
+                Some(mmdb)
+            } else if alt.is_file() {
+                Some(alt)
+            } else {
+                None
+            };
+            if let Some(p) = path {
+                let geo = crate::geo::LocalGeoIp::open_cached(&p);
+                if geo.is_available() {
+                    index.geoip = Some(geo);
+                }
+            }
+        }
+
+        let cfg_path = run_dir.join("config.yaml");
+        let yaml_text = std::fs::read_to_string(&cfg_path)
+            .ok()
+            .or_else(|| fallback_profile_yaml.map(ToOwned::to_owned));
+        let Some(yaml) = yaml_text else {
+            return index;
+        };
+        index.load_providers_from_yaml(&yaml, run_dir);
+        index
+    }
+
+    /// Parse `rule-providers:` from `yaml` and load referenced local files relative to `base_dir`.
+    pub fn load_providers_from_yaml(&mut self, yaml: &str, base_dir: &Path) {
+        let Ok(doc) = serde_yaml::from_str::<YamlValue>(yaml) else {
+            return;
+        };
+        let Some(map) = doc.get("rule-providers").and_then(|v| v.as_mapping()) else {
+            return;
+        };
+        for (k, spec) in map {
+            let Some(name) = k.as_str() else {
+                continue;
+            };
+            let Some(spec_map) = spec.as_mapping() else {
+                continue;
+            };
+            if let Some(provider) = load_single_provider(spec_map, base_dir) {
+                self.providers.insert(name.to_string(), provider);
+            }
+        }
+    }
+
+    /// Number of successfully loaded rule-providers.
+    pub fn provider_count(&self) -> usize {
+        self.providers.len()
+    }
+
+    /// Test-friendly helper to register an inline provider directly without touching disk.
+    #[cfg(test)]
+    pub(crate) fn insert_inline_domain(&mut self, name: impl Into<String>, patterns: Vec<String>) {
+        self.providers.insert(
+            name.into(),
+            RuleProviderSet::Domain(DomainProvider::Patterns(patterns)),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_inline_ipcidr(&mut self, name: impl Into<String>, cidrs: Vec<String>) {
+        self.providers
+            .insert(name.into(), RuleProviderSet::IpCidr(MrsIpCidrSet::from_cidrs(&cidrs)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_inline_classical(
+        &mut self,
+        name: impl Into<String>,
+        entries: Vec<(String, String)>,
+    ) {
+        self.providers
+            .insert(name.into(), RuleProviderSet::Classical(entries));
+    }
+
+    /// Evaluate a `RULE-SET` against `query`.
+    /// Returns `Some(true|false)` when the provider is loaded, or `None` if unavailable.
+    pub(super) fn eval_rule_set(
+        &self,
+        name: &str,
+        no_resolve: bool,
+        query: &NormalizedQuery<'_>,
+        depth: usize,
+    ) -> Option<bool> {
+        let provider = self.providers.get(name.trim())?;
+        match provider {
+            RuleProviderSet::Domain(dom) => {
+                if query.domain.is_empty() {
+                    Some(false)
+                } else {
+                    Some(dom.matches(&query.domain))
+                }
+            }
+            RuleProviderSet::IpCidr(set) => match query.target_ip {
+                Some(ip) => Some(set.matches(ip)),
+                None => {
+                    if no_resolve {
+                        Some(false)
+                    } else {
+                        // Without DNS resolution, an IP-CIDR set cannot confirm a domain match.
+                        // Treat as non-matching if we have a domain? Wait: returning `None` would
+                        // count it in `skipped_dynamic_rules`, while returning `Some(false)` matches
+                        // offline evaluation when user didn't pass an IP. Return `None` only when
+                        // not `no-resolve` so users see the note on domain-only queries.
+                        None
+                    }
+                }
+            },
+            RuleProviderSet::Classical(entries) => {
+                let mut has_unknown = false;
+                for (rt, payload) in entries {
+                    match eval_rule_with_providers(rt, payload, query, Some(self), depth + 1) {
+                        Some(true) => return Some(true),
+                        Some(false) => {}
+                        None => has_unknown = true,
+                    }
+                }
+                if has_unknown {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+        }
+    }
+
+    /// Evaluate a `GEOIP` rule against `query.target_ip` using local `Country.mmdb` if available.
+    pub(super) fn eval_geoip(&self, code: &str, no_resolve: bool, query: &NormalizedQuery<'_>) -> Option<bool> {
+        let target_code = code.trim();
+        if target_code.is_empty() {
+            return Some(false);
+        }
+        let Some(ip) = query.target_ip else {
+            return if no_resolve { Some(false) } else { None };
+        };
+        if target_code.eq_ignore_ascii_case("LAN") || target_code.eq_ignore_ascii_case("PRIVATE") {
+            return Some(crate::net::is_blocked_ip(ip));
+        }
+        #[cfg(feature = "geo-mmdb")]
+        {
+            if let Some(ref geo) = self.geoip {
+                let pt = geo.lookup_ip(&ip.to_string())?;
+                let cc = pt.country_code?;
+                return Some(cc.eq_ignore_ascii_case(target_code));
+            }
+        }
+        None
+    }
+}
+
+/// Parse a raw zstd-compressed Mihomo `.mrs` v1 rule-set from bytes.
+pub fn parse_mrs_bytes(compressed: &[u8]) -> Option<(MrsBehavior, MrsRuleData)> {
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(compressed).ok()?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        let n = decoder.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        if raw.len().saturating_add(n) > MAX_MRS_DECOMPRESSED_BYTES {
+            return None;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    if raw.len() < 22 || &raw[..4] != MRS_MAGIC {
+        return None;
+    }
+    let mut pos = 4usize;
+    let behavior_byte = raw[pos];
+    pos += 1;
+    let _count = read_i64_be(&raw, &mut pos)?;
+    let extra_len = read_i64_be(&raw, &mut pos)? as usize;
+    if extra_len > raw.len().saturating_sub(pos) {
+        return None;
+    }
+    pos += extra_len;
+
+    match behavior_byte {
+        MRS_BEHAVIOR_DOMAIN => {
+            let trie = MrsDomainSet::from_payload(&raw, &mut pos)?;
+            Some((MrsBehavior::Domain, MrsRuleData::Domain(trie)))
+        }
+        MRS_BEHAVIOR_IPCIDR => {
+            let set = MrsIpCidrSet::from_payload(&raw, &mut pos)?;
+            Some((MrsBehavior::IpCidr, MrsRuleData::IpCidr(set)))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MrsBehavior {
+    Domain,
+    IpCidr,
+}
+
+#[derive(Debug, Clone)]
+pub enum MrsRuleData {
+    Domain(MrsDomainSet),
+    IpCidr(MrsIpCidrSet),
+}
+
+fn load_single_provider(
+    spec: &serde_yaml::Mapping,
+    base_dir: &Path,
+) -> Option<RuleProviderSet> {
+    let ptype = spec
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let behavior = spec
+        .get("behavior")
+        .and_then(|v| v.as_str())
+        .unwrap_or("classical")
+        .to_ascii_lowercase();
+
+    if ptype == "inline" {
+        let items: Vec<String> = spec
+            .get("payload")
+            .and_then(|v| v.as_sequence())
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Some(build_text_provider(&behavior, items));
+    }
+
+    let raw_path = spec.get("path").and_then(|v| v.as_str())?;
+    let resolved = resolve_safe_provider_path(base_dir, raw_path)?;
+    if !resolved.is_file() {
+        return None;
+    }
+
+    let format = spec
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_mrs = format == "mrs"
+        || resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mrs"));
+
+    if is_mrs {
+        let meta = std::fs::metadata(&resolved).ok()?;
+        if meta.len() as usize > MAX_MRS_DECOMPRESSED_BYTES {
+            return None;
+        }
+        let bytes = std::fs::read(&resolved).ok()?;
+        let (_, parsed) = parse_mrs_bytes(&bytes)?;
+        return match parsed {
+            MrsRuleData::Domain(trie) => Some(RuleProviderSet::Domain(DomainProvider::Mrs(trie))),
+            MrsRuleData::IpCidr(set) => Some(RuleProviderSet::IpCidr(set)),
+        };
+    }
+
+    let meta = std::fs::metadata(&resolved).ok()?;
+    if meta.len() as usize > MAX_TEXT_PROVIDER_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(&resolved).ok()?;
+    let is_text_fmt = format == "text"
+        || resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+    let items = if is_text_fmt {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(ToOwned::to_owned)
+            .collect()
+    } else if let Ok(YamlValue::Mapping(m)) = serde_yaml::from_str::<YamlValue>(&text) {
+        m.get("payload")
+            .and_then(|v| v.as_sequence())
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    Some(build_text_provider(&behavior, items))
+}
+
+fn build_text_provider(behavior: &str, items: Vec<String>) -> RuleProviderSet {
+    match behavior {
+        "domain" => RuleProviderSet::Domain(DomainProvider::Patterns(items)),
+        "ipcidr" => RuleProviderSet::IpCidr(MrsIpCidrSet::from_cidrs(&items)),
+        _ => {
+            let parsed = items
+                .into_iter()
+                .filter_map(|line| {
+                    let parts = split_rule_fields(&line);
+                    if parts.len() < 2 {
+                        return None;
+                    }
+                    let rt = super::matcher::normalize_rule_type(parts[0].trim());
+                    let payload = parts[1].trim().to_string();
+                    Some((rt, payload))
+                })
+                .collect();
+            RuleProviderSet::Classical(parsed)
+        }
+    }
+}
+
+fn resolve_safe_provider_path(base_dir: &Path, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return None;
+    }
+    let mut clean = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(part) => clean.push(part),
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return None;
+    }
+    Some(base_dir.join(clean))
+}
+
+fn match_domain_pattern(domain: &str, raw_pattern: &str) -> bool {
+    let pat = raw_pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+    if pat.is_empty() || domain.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = pat.strip_prefix("+.") {
+        return domain == suffix
+            || domain
+                .strip_suffix(suffix)
+                .is_some_and(|pre| pre.ends_with('.'));
+    }
+    if let Some(rest) = pat.strip_prefix("*.") {
+        if let Some(pre) = domain.strip_suffix(rest).and_then(|s| s.strip_suffix('.')) {
+            return !pre.is_empty() && !pre.contains('.');
+        }
+        return false;
+    }
+    if let Some(suffix) = pat.strip_prefix('.') {
+        return domain
+            .strip_suffix(suffix)
+            .is_some_and(|pre| !pre.is_empty() && pre.ends_with('.'));
+    }
+    domain == pat
+}
+
+#[inline]
+fn ip_to_u128_mapped(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(v4) => u128::from(v4.to_ipv6_mapped()),
+        IpAddr::V6(v6) => u128::from(v6),
+    }
+}
+
+fn parse_cidr_to_u128_range(raw: &str) -> Option<(u128, u128)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (addr_s, prefix_opt) = match trimmed.split_once('/') {
+        Some((a, p)) => (a.trim(), Some(p.trim())),
+        None => (trimmed, None),
+    };
+    if let Ok(v4) = addr_s.parse::<Ipv4Addr>() {
+        let bits = match prefix_opt {
+            Some(p) => p.parse::<u8>().ok()?,
+            None => 32,
+        };
+        if bits > 32 {
+            return None;
+        }
+        let mask = if bits == 0 {
+            0u32
+        } else {
+            u32::MAX << (32 - bits)
+        };
+        let start = u32::from(v4) & mask;
+        let end = start | !mask;
+        return Some((
+            ip_to_u128_mapped(IpAddr::V4(Ipv4Addr::from(start))),
+            ip_to_u128_mapped(IpAddr::V4(Ipv4Addr::from(end))),
+        ));
+    }
+    if let Ok(v6) = addr_s.parse::<Ipv6Addr>() {
+        let bits = match prefix_opt {
+            Some(p) => p.parse::<u8>().ok()?,
+            None => 128,
+        };
+        if bits > 128 {
+            return None;
+        }
+        let mask = if bits == 0 {
+            0u128
+        } else {
+            u128::MAX << (128 - bits)
+        };
+        let start = u128::from(v6) & mask;
+        let end = start | !mask;
+        return Some((start, end));
+    }
+    None
+}
+
+fn read_i64_be(data: &[u8], pos: &mut usize) -> Option<i64> {
+    let bytes: [u8; 8] = data.get(*pos..*pos + 8)?.try_into().ok()?;
+    *pos += 8;
+    let v = i64::from_be_bytes(bytes);
+    (v >= 0).then_some(v)
+}
+
+fn read_u64_be_vec(data: &[u8], pos: &mut usize, count: usize) -> Option<Vec<u64>> {
+    let bytes_needed = count.checked_mul(8)?;
+    if bytes_needed > data.len().saturating_sub(*pos) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let word = u64::from_be_bytes(data[*pos..*pos + 8].try_into().ok()?);
+        *pos += 8;
+        out.push(word);
+    }
+    Some(out)
+}
