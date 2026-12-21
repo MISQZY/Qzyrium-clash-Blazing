@@ -137,20 +137,42 @@ impl ProfilesPageView {
                         )
                     })
                     .when(is_remote, |bar| {
+                        let is_just_updated = self
+                            .state
+                            .read(cx)
+                            .profiles_ui
+                            .recently_updated_ids
+                            .contains_key(&prof.id);
+                        let p_act = p.clone();
                         bar.child(
                             div()
                                 .id(SharedString::from(format!("prof-refresh-{}", id_upd)))
                                 .size(px(28.0))
                                 .rounded(px(7.0))
-                                .bg(p.card.opacity(0.88))
+                                .bg(if is_just_updated && !is_updating {
+                                    crate::theme::mix_hsla(p.success, 0.14, p.card)
+                                } else {
+                                    p.card.opacity(0.88)
+                                })
                                 .border_1()
-                                .border_color(p.border)
+                                .border_color(if is_just_updated && !is_updating {
+                                    p.success.opacity(0.45)
+                                } else {
+                                    p.border
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
                                 .tooltip(app_tooltip(cx.t("profiles", "updateSubscription")))
                                 .hover(move |st| st.bg(p.muted))
+                                .active(move |st| {
+                                    st.bg(crate::theme::mix_hsla(
+                                        p_act.muted,
+                                        0.85,
+                                        p_act.background,
+                                    ))
+                                })
                                 .when(!is_updating, |button| {
                                     button.on_click(move |_, _, cx| {
                                         st_upd.update(cx, |s, cx| {
@@ -158,14 +180,18 @@ impl ProfilesPageView {
                                         });
                                     })
                                 })
-                                .child(spinning_icon(
-                                    SharedString::from(format!("refresh-spin-{}", prof.id)),
-                                    "refresh-cw",
-                                    is_updating,
-                                    px(14.0),
-                                    p.muted_foreground,
-                                    animate,
-                                )),
+                                .child(if is_just_updated && !is_updating {
+                                    lucide_icon("check", px(14.0), p.success).into_any_element()
+                                } else {
+                                    spinning_icon(
+                                        SharedString::from(format!("refresh-spin-{}", prof.id)),
+                                        "refresh-cw",
+                                        is_updating,
+                                        px(14.0),
+                                        p.muted_foreground,
+                                        animate,
+                                    )
+                                }),
                         )
                     })
                     .child(

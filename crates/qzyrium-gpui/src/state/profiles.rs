@@ -239,6 +239,20 @@ impl AppState {
         );
     }
 
+    fn mark_profile_updated(&mut self, id: String, cx: &mut Context<Self>) {
+        self.profile_updated_gen = self.profile_updated_gen.wrapping_add(1);
+        let gen = self.profile_updated_gen;
+        self.profiles_ui
+            .recently_updated_ids
+            .insert(id.clone(), gen);
+        self.spawn_after(cx, std::time::Duration::from_millis(1500), move |s, cx| {
+            if s.profiles_ui.recently_updated_ids.get(&id).copied() == Some(gen) {
+                s.profiles_ui.recently_updated_ids.remove(&id);
+                cx.notify();
+            }
+        });
+    }
+
     pub fn update_all_profiles(&mut self, cx: &mut Context<Self>) {
         if self.profiles_ui.updating_all {
             return;
@@ -271,6 +285,7 @@ impl AppState {
                                 active_updated = true;
                             }
                             s.upsert_profile_item(updated);
+                            s.mark_profile_updated(id, cx);
                         }
                         Err(_) => err_count += 1,
                     }
@@ -488,6 +503,7 @@ impl AppState {
                     let is_active = s.profiles_ui.active_id.as_deref() == Some(id.as_str());
                     let updated_name = updated.name.clone();
                     s.upsert_profile_item(updated);
+                    s.mark_profile_updated(id.clone(), cx);
                     s.ensure_profile_logos_cached(cx);
                     s.ensure_backgrounds_cached(cx);
                     let msg = cx.t_args("profiles", "profileUpdated", &[("name", &updated_name)]);

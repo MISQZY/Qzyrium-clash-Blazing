@@ -323,7 +323,14 @@ impl Render for QzyriumRootView {
                         &self.state.read(cx).emoji_paths,
                         13.,
                     ))
-                    .child(
+                    .child({
+                        let is_just_updated_active = refresh_id.as_deref().is_some_and(|id| {
+                            self.state
+                                .read(cx)
+                                .profiles_ui
+                                .recently_updated_ids
+                                .contains_key(id)
+                        });
                         div()
                             .id("ws-header-refresh-sub")
                             .size(px(28.))
@@ -344,15 +351,19 @@ impl Render for QzyriumRootView {
                                             .update(cx, |s, cx| s.update_profile(id.clone(), cx))
                                     })
                             })
-                            .child(components::spinning_icon(
-                                "ws-refresh",
-                                "refresh-cw",
-                                is_updating_active,
-                                px(14.),
-                                p.muted_foreground,
-                                window.is_window_active(),
-                            )),
-                    ),
+                            .child(if is_just_updated_active && !is_updating_active {
+                                lucide_icon("check", px(14.), p.success).into_any_element()
+                            } else {
+                                components::spinning_icon(
+                                    "ws-refresh",
+                                    "refresh-cw",
+                                    is_updating_active,
+                                    px(14.),
+                                    p.muted_foreground,
+                                    window.is_window_active(),
+                                )
+                            })
+                    }),
             )
             .when(page_modal_open, |hdr| {
                 hdr.child(components::dialog::modal_guard("header-modal-guard", closing))
