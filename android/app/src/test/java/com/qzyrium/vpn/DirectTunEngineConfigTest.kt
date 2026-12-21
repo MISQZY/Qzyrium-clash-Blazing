@@ -1,6 +1,7 @@
 package com.qzyrium.vpn
 
 import com.qzyrium.vpn.core.JsonFormats
+import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.TunEngine
@@ -76,5 +77,12 @@ class DirectTunEngineConfigTest {
         )
         assertEquals("direct-tun", snap.diagnostics.activeTunEngine)
         assertEquals("diag_tun_engine", VpnIpcContract.KEY_DIAG_TUN_ENGINE)
+    }
+
+    @Test
+    fun parseTunEnabledJsonDetectsActiveAndDisabledConfigs() {
+        assertTrue(MihomoApiClient.parseTunEnabledJson("""{"tun":{"enable":true,"stack":"gVisor"}}"""))
+        assertFalse(MihomoApiClient.parseTunEnabledJson("""{"tun":{"enable":false,"stack":"gVisor"}}"""))
+        assertFalse(MihomoApiClient.parseTunEnabledJson("""{}"""))
     }
 }

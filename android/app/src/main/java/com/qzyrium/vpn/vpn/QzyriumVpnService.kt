@@ -834,14 +834,27 @@ class QzyriumVpnService : VpnService() {
         if (pfd == null) {
             return Result.failure(IllegalStateException("Failed to establish Android TUN interface"))
         }
+        val tunStartError = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val started = startMihomoAndAwaitControllerLocked(
             yaml = yaml,
             settings = settings,
             customRules = customRules,
             expectedGen = expectedGen,
             directTunFd = pfd.fd,
+            onTunStartError = { errLine -> tunStartError.compareAndSet(null, errLine) },
         )
-        if (started.isFailure) {
+        val verifiedErr = if (started.isSuccess) {
+            val reportedErr = tunStartError.get()
+            val tunActive = apiClient.isTunEnabled() == true
+            when {
+                reportedErr != null -> reportedErr
+                !tunActive -> "Mihomo reported tun.enable=false after startup"
+                else -> null
+            }
+        } else {
+            null
+        }
+        if (started.isFailure || verifiedErr != null) {
             val err = started.exceptionOrNull()
             processManager.stop()
             synchronized(tunLock) {
@@ -855,7 +868,11 @@ class QzyriumVpnService : VpnService() {
             if (err is CancellationException) {
                 return Result.failure(err)
             }
-            return Result.failure(err ?: IllegalStateException("Direct Mihomo TUN core failed to start"))
+            return Result.failure(
+                verifiedErr?.let { IllegalStateException(it) }
+                    ?: err
+                    ?: IllegalStateException("Direct Mihomo TUN core failed to start"),
+            )
         }
         synchronized(tunLock) {
             activeTunIpv6 = settings.ipv6
@@ -874,6 +891,7 @@ class QzyriumVpnService : VpnService() {
         customRules: List<CustomRuleItem>,
         expectedGen: Long,
         directTunFd: Int? = null,
+        onTunStartError: ((String) -> Unit)? = null,
     ): Result<Unit> {
         coreStartCount.incrementAndGet()
         val started = processManager.start(
@@ -883,6 +901,9 @@ class QzyriumVpnService : VpnService() {
             customRules = customRules,
             directTunFd = directTunFd,
             onLogLine = { lvl, line ->
+                if (directTunFd != null && line.contains("Start TUN listening error:", ignoreCase = true)) {
+                    onTunStartError?.invoke(line)
+                }
                 val verboseAllowed = (isScreenInteractive && !isDeviceIdle) || logSubscribers.isNotEmpty()
                 if (verboseAllowed || MihomoProcessManager.isHighSeverityLogLevel(lvl)) {
                     appendLog(lvl, line, "mihomo")
@@ -1125,14 +1146,31 @@ class QzyriumVpnService : VpnService() {
                     }
                     val restartResult: Result<Unit> = if (wantDirectTun) {
                         val directRes = if (existingDirectPfd != null) {
-                            startMihomoAndAwaitControllerLocked(
+                            val tunStartError = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                            val restartDirect = startMihomoAndAwaitControllerLocked(
                                 yaml = yaml,
                                 settings = settings,
                                 customRules = profile.customRules,
                                 expectedGen = expectedGen,
                                 directTunFd = existingDirectPfd.fd,
-                            ).onSuccess {
-                                activeTunEngineName = "direct-tun"
+                                onTunStartError = { errLine -> tunStartError.compareAndSet(null, errLine) },
+                            )
+                            if (restartDirect.isSuccess) {
+                                val reportedErr = tunStartError.get()
+                                val tunActive = apiClient.isTunEnabled() == true
+                                if (reportedErr != null || !tunActive) {
+                                    processManager.stop()
+                                    Result.failure(
+                                        IllegalStateException(
+                                            reportedErr ?: "Mihomo reported tun.enable=false after restart",
+                                        ),
+                                    )
+                                } else {
+                                    activeTunEngineName = "direct-tun"
+                                    restartDirect
+                                }
+                            } else {
+                                restartDirect
                             }
                         } else {
                             startDirectMihomoTunLocked(

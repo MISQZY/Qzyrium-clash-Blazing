@@ -124,6 +124,19 @@ class MihomoApiClient(
             return extractNonEmptyChains(envelope.connections)
         }
 
+        @Serializable
+        private data class TunConfigStateWire(val enable: Boolean = false)
+
+        @Serializable
+        private data class ConfigsTunEnvelope(val tun: TunConfigStateWire? = null)
+
+        @OptIn(ExperimentalSerializationApi::class)
+        internal fun parseTunEnabledStream(input: InputStream): Boolean =
+            JsonFormats.Default.decodeFromStream<ConfigsTunEnvelope>(input).tun?.enable == true
+
+        internal fun parseTunEnabledJson(body: String): Boolean =
+            JsonFormats.Default.decodeFromString<ConfigsTunEnvelope>(body).tun?.enable == true
+
         @OptIn(ExperimentalSerializationApi::class)
         internal fun parseConnectionsSnapshotStream(
             input: InputStream,
@@ -182,6 +195,19 @@ class MihomoApiClient(
         .readTimeout(35, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS)
         .build()
+
+    suspend fun isTunEnabled(): Boolean? {
+        val req = requestBuilder("configs").get().build()
+        return executeRequest(req, null) { resp ->
+            if (!resp.isSuccessful) {
+                null
+            } else {
+                resp.body?.byteStream()?.let { stream ->
+                    runCatching { parseTunEnabledStream(stream) }.getOrNull()
+                }
+            }
+        }
+    }
 
     fun evictIdleConnections() {
         runCatching { loopbackPool.evictAll() }

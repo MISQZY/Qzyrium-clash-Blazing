@@ -228,8 +228,8 @@ internal fun SettingsMihomoCoreCard(
         DesktopSelectSettingRow(
             title = tr("Движок TUN", "TUN Engine"),
             hint = tr(
-                "Direct Mihomo TUN обходит hev-socks5-tunnel, его таймер 250 мс и loopback-копирование (с автооткатом на HEV при ошибке).",
-                "Direct Mihomo TUN bypasses hev-socks5-tunnel, its 250ms timer, and loopback copies (auto-falls back to HEV if unsupported).",
+                "Direct Mihomo TUN требует сборку ядра с поддержкой tun.file-descriptor без /data/system/packages.xml; при несовместимости (например, стоковый v1.19.35) автоматически включается HEV.",
+                "Direct Mihomo TUN requires a Mihomo build supporting non-root tun.file-descriptor without /data/system/packages.xml; automatically falls back to HEV when unsupported (e.g. stock v1.19.35).",
             ),
             selectedId = if (s.tunEngine == TunEngine.MIHOMO_DIRECT) "direct" else "hev",
             options = tunEngineOptions,
