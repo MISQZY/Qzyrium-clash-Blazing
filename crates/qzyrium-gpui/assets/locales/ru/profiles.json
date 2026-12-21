@@ -125,5 +125,7 @@
   "errEmptyUrl": "URL не может быть пустым.",
   "enableRule": "Включить правило",
   "disableRule": "Отключить правило",
-  "inlineEditShortcutsHint": "Enter — сохранить, Esc — отменить"
+  "inlineEditShortcutsHint": "Enter — сохранить, Esc — отменить",
+  "expiresSoon": "Подписка скоро истечёт",
+  "quotaLow": "Трафик подписки почти исчерпан"
 }

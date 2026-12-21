@@ -283,6 +283,36 @@ fn run_app() -> Result<()> {
 
     let data_dir = get_app_data_dir();
     std::fs::create_dir_all(&data_dir)?;
+    #[cfg(unix)]
+    {
+        let sig_dir = data_dir.clone();
+        tokio_handle.spawn(async move {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            let mut sigint = signal(SignalKind::interrupt()).ok();
+            tokio::select! {
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+                _ = async {
+                    if let Some(ref mut s) = sigint {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+            let _ = qzyrium_desktop::DesktopSysProxy::restore_if_owned_by(
+                std::process::id(),
+                Some(&sig_dir),
+            );
+            std::process::exit(0);
+        });
+    }
     {
         let cleanup_dir = data_dir.clone();
         let startup_time = std::time::SystemTime::now();
@@ -479,12 +509,11 @@ fn run_app() -> Result<()> {
     };
     let has_tray_pre = pre_run_tray.is_some();
     let monitor = hooks.clone();
-    let hidden = cfg!(windows)
-        && (start_hidden(
-            has_tray_pre,
-            startup_deep_link.is_some(),
-            std::env::args().skip(1),
-        ) || (has_tray_pre && startup_deep_link.is_none() && silent_setting));
+    let hidden = start_hidden(
+        has_tray_pre,
+        startup_deep_link.is_some(),
+        std::env::args().skip(1),
+    ) || (has_tray_pre && startup_deep_link.is_none() && silent_setting);
 
     let popup_visible = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let initial_traffic_active = !hidden || (!tray_hover_window_init && has_tray_pre);

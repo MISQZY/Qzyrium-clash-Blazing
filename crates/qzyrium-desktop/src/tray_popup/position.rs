@@ -125,6 +125,45 @@ pub mod win_hover {
         }
     }
 
+    pub fn work_area_for_point_physical(px: i32, py: i32) -> Option<LogicalRect> {
+        #[repr(C)]
+        struct MonitorInfo {
+            cb_size: u32,
+            rc_monitor: RECT,
+            rc_work: RECT,
+            dw_flags: u32,
+        }
+        const MONITOR_DEFAULTTONEAREST: u32 = 2;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
+            fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfo) -> i32;
+        }
+
+        let mon = unsafe { MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTONEAREST) };
+        if mon == 0 {
+            return primary_work_area_physical();
+        }
+        let mut info = MonitorInfo {
+            cb_size: core::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: RECT::default(),
+            rc_work: RECT::default(),
+            dw_flags: 0,
+        };
+        if unsafe { GetMonitorInfoW(mon, &mut info) } != 0 {
+            let r = info.rc_work;
+            Some(LogicalRect {
+                x: r.left as f32,
+                y: r.top as f32,
+                width: (r.right - r.left).max(1) as f32,
+                height: (r.bottom - r.top).max(1) as f32,
+            })
+        } else {
+            primary_work_area_physical()
+        }
+    }
+
     pub fn window_rect_physical(window: &gpui::Window) -> Option<(f64, f64, f64, f64)> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -151,5 +190,77 @@ pub mod win_hover {
             && px <= rx + rw + pad
             && py >= ry - pad
             && py <= ry + rh + pad
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_tray_popup_position_handles_all_edges_and_negative_monitors() {
+        let wa = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1032.0,
+        };
+        // Bottom taskbar
+        let (x, y) = compute_tray_popup_position(
+            LogicalRect { x: 1700.0, y: 1040.0, width: 24.0, height: 24.0 },
+            wa,
+            320.0,
+            400.0,
+        );
+        assert_eq!((x, y), (1552.0, 624.0));
+
+        // Top taskbar
+        let wa_top = LogicalRect { x: 0.0, y: 40.0, width: 1920.0, height: 1040.0 };
+        let (_, y_top) = compute_tray_popup_position(
+            LogicalRect { x: 1700.0, y: 8.0, width: 24.0, height: 24.0 },
+            wa_top,
+            320.0,
+            400.0,
+        );
+        assert_eq!(y_top, 48.0);
+
+        // Left taskbar
+        let wa_left = LogicalRect { x: 64.0, y: 0.0, width: 1856.0, height: 1080.0 };
+        let (x_left, _) = compute_tray_popup_position(
+            LogicalRect { x: 16.0, y: 900.0, width: 24.0, height: 24.0 },
+            wa_left,
+            320.0,
+            400.0,
+        );
+        assert_eq!(x_left, 72.0);
+
+        // Right taskbar
+        let wa_right = LogicalRect { x: 0.0, y: 0.0, width: 1856.0, height: 1080.0 };
+        let (x_right, _) = compute_tray_popup_position(
+            LogicalRect { x: 1872.0, y: 900.0, width: 24.0, height: 24.0 },
+            wa_right,
+            320.0,
+            400.0,
+        );
+        assert_eq!(x_right, 1528.0);
+
+        // Secondary monitor with negative X coordinates
+        let wa_neg = LogicalRect { x: -1920.0, y: 0.0, width: 1920.0, height: 1032.0 };
+        let (x_neg, y_neg) = compute_tray_popup_position(
+            LogicalRect { x: -100.0, y: 1040.0, width: 24.0, height: 24.0 },
+            wa_neg,
+            320.0,
+            400.0,
+        );
+        assert_eq!((x_neg, y_neg), (-328.0, 624.0));
+
+        // Overflow flyout inside work area places popup above icon
+        let (_, y_fly) = compute_tray_popup_position(
+            LogicalRect { x: 1700.0, y: 900.0, width: 24.0, height: 24.0 },
+            wa,
+            320.0,
+            400.0,
+        );
+        assert_eq!(y_fly, 492.0);
     }
 }

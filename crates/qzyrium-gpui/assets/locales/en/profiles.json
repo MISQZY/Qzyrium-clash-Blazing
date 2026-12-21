@@ -125,5 +125,7 @@
   "errEmptyUrl": "URL cannot be empty.",
   "enableRule": "Enable rule",
   "disableRule": "Disable rule",
-  "inlineEditShortcutsHint": "Enter to save, Esc to cancel"
+  "inlineEditShortcutsHint": "Enter to save, Esc to cancel",
+  "expiresSoon": "Subscription expires soon",
+  "quotaLow": "Subscription traffic is almost exhausted"
 }

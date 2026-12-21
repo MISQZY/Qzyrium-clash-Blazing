@@ -446,24 +446,27 @@ fn spawn_profile_auto_updater(
                 .saturating_mul(3600) as i64;
             let now_unix = chrono::Utc::now().timestamp();
             s.profiles_ui.items.iter().any(|p| {
-                let updated_secs = if p.updated_at > 10_000_000_000 {
-                    p.updated_at / 1000
-                } else {
-                    p.updated_at
-                };
-                p.url.as_deref().is_some_and(|u| !u.is_empty())
-                    && (updated_secs <= 0 || now_unix - updated_secs >= max_age_secs)
+                p.auto_update != Some(false)
+                    && p.url.as_deref().is_some_and(|u| !u.is_empty())
+                    && {
+                        let updated_secs = if p.updated_at > 10_000_000_000 {
+                            p.updated_at / 1000
+                        } else {
+                            p.updated_at
+                        };
+                        updated_secs <= 0 || now_unix - updated_secs >= max_age_secs
+                    }
             })
         });
         if should_startup {
-            state_entity.update(cx, |s, cx| s.update_all_profiles(cx));
+            state_entity.update(cx, |s, cx| s.update_stale_auto_profiles(cx));
         }
         let _ = startup_done_tx.send(Instant::now());
 
         while due_rx.recv().await.is_some() {
             state_entity.update(cx, |s, cx| {
                 if compute_profile_auto_update_secs(s).is_some() {
-                    s.update_all_profiles(cx);
+                    s.update_stale_auto_profiles(cx);
                 }
             });
         }

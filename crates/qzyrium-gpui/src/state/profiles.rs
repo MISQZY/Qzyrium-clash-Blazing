@@ -253,6 +253,100 @@ impl AppState {
         });
     }
 
+    pub fn update_stale_auto_profiles(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_ui.updating_all {
+            return;
+        }
+        let global_interval_mins = self.settings["general"]["profileUpdateInterval"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&m| m > 0);
+        self.profiles_ui.updating_all = true;
+        let opts = self.build_fetch_options();
+        cx.notify();
+
+        self.spawn_tokio_default(
+            cx,
+            move |services| async move {
+                let res = services
+                    .profiles
+                    .update_stale_auto_remote_profiles(global_interval_mins, opts)
+                    .await;
+                let yaml = services
+                    .profiles
+                    .get_active_profile_content()
+                    .await
+                    .unwrap_or_default();
+                (res, yaml)
+            },
+            |(results, active_yaml), s, cx| {
+                s.profiles_ui.updating_all = false;
+                let mut ok_count = 0usize;
+                let mut active_updated = false;
+                for (id, res) in results {
+                    if let Ok(updated) = res {
+                        ok_count += 1;
+                        if s.profiles_ui.active_id.as_deref() == Some(id.as_str()) {
+                            active_updated = true;
+                        }
+                        s.upsert_profile_item(updated);
+                        s.mark_profile_updated(id, cx);
+                    }
+                }
+                if ok_count > 0 {
+                    s.ensure_profile_logos_cached(cx);
+                    s.ensure_backgrounds_cached(cx);
+                    s.ensure_proxy_icons_and_emojis_cached(cx);
+                    if active_updated {
+                        s.apply_active_profile_yaml(active_yaml, cx);
+                    }
+                    if s.settings["general"]["subscriptionNotifications"]
+                        .as_bool()
+                        .unwrap_or(true)
+                    {
+                        let msg = cx.t_args(
+                            "profiles",
+                            "updatedSubscriptionsCount",
+                            &[("count", &ok_count.to_string())],
+                        );
+                        s.push_toast(msg, ToastKind::Info, cx);
+                    }
+                    s.maybe_notify_subscription_health(cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn maybe_notify_subscription_health(&mut self, cx: &mut Context<Self>) {
+        if !self.settings["general"]["subscriptionNotifications"]
+            .as_bool()
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let Some(active) = self.active_profile().cloned() else {
+            return;
+        };
+        let Some(extra) = active.extra.as_ref() else {
+            return;
+        };
+        let health = qzyrium_core::compute_subscription_health(extra, 0);
+        if health.is_expired {
+            let msg = format!("{}: {}", active.name, cx.t("profiles", "expired"));
+            self.push_toast(msg, ToastKind::Warning, cx);
+        } else if health.is_expiring_soon {
+            let msg = format!("{}: {}", active.name, cx.t("profiles", "expiresSoon"));
+            self.push_toast(msg, ToastKind::Warning, cx);
+        } else if matches!(
+            health.quota_state,
+            Some(qzyrium_core::QuotaHealth::Exhausted | qzyrium_core::QuotaHealth::Near)
+        ) {
+            let msg = format!("{}: {}", active.name, cx.t("profiles", "quotaLow"));
+            self.push_toast(msg, ToastKind::Warning, cx);
+        }
+    }
+
     pub fn update_all_profiles(&mut self, cx: &mut Context<Self>) {
         if self.profiles_ui.updating_all {
             return;
@@ -486,6 +580,7 @@ impl AppState {
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
+                let prev_yaml = services.profiles.get_profile_content(&id_c).await.ok();
                 let updated = services
                     .profiles
                     .update_profile_with_options(&id_c, opts)
@@ -495,6 +590,18 @@ impl AppState {
                     .get_profile_content(&id_c)
                     .await
                     .unwrap_or_default();
+                // Validate updated YAML semantically against Mihomo (`mihomo -t`) when supported;
+                // roll back the saved YAML if the remote subscription pushed a broken config.
+                if let Err(err) = services
+                    .hooks
+                    .validate_profile_yaml(yaml.clone(), updated.custom_rules.clone())
+                    .await
+                {
+                    if let Some(ref prev) = prev_yaml {
+                        let _ = services.profiles.save_profile_content(&id_c, prev).await;
+                    }
+                    return Err(err);
+                }
                 Ok((updated, yaml))
             },
             move |res, s, cx| {

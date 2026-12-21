@@ -283,18 +283,28 @@ fn fallback_scale_factor() -> f32 {
     }
 }
 
-fn resolve_logical_work_area(scale: f32, cx: &gpui::App) -> tray_popup::LogicalRect {
+fn resolve_logical_work_area(
+    scale: f32,
+    tray_physical: Option<(i32, i32)>,
+    cx: &gpui::App,
+) -> tray_popup::LogicalRect {
     #[cfg(windows)]
-    if let Some(wa) = tray_popup::win_hover::primary_work_area_physical() {
-        return tray_popup::LogicalRect {
-            x: wa.x / scale,
-            y: wa.y / scale,
-            width: wa.width / scale,
-            height: wa.height / scale,
+    {
+        let wa_opt = match tray_physical {
+            Some((px, py)) => tray_popup::win_hover::work_area_for_point_physical(px, py),
+            None => tray_popup::win_hover::primary_work_area_physical(),
         };
+        if let Some(wa) = wa_opt {
+            return tray_popup::LogicalRect {
+                x: wa.x / scale,
+                y: wa.y / scale,
+                width: wa.width / scale,
+                height: wa.height / scale,
+            };
+        }
     }
     #[cfg(not(windows))]
-    let _ = scale;
+    let _ = (scale, tray_physical);
 
     if let Some(d) = cx.primary_display() {
         let b = d.bounds();
@@ -341,7 +351,11 @@ fn open_tray_popup(
         width: (rect.width as f32) / scale,
         height: (rect.height as f32) / scale,
     };
-    let work_area = resolve_logical_work_area(scale, cx);
+    let tray_center_phys = (rect.width > 0.0 && rect.height > 0.0).then_some((
+        (rect.x + rect.width / 2.0).round() as i32,
+        (rect.y + rect.height / 2.0).round() as i32,
+    ));
+    let work_area = resolve_logical_work_area(scale, tray_center_phys, cx);
     let (pos_x, pos_y) =
         tray_popup::compute_tray_popup_position(tray_logical, work_area, popup_w, popup_h);
 
