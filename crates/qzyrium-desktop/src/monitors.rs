@@ -507,23 +507,58 @@ fn compute_profile_auto_update_secs(s: &qzyrium_gpui::AppState) -> Option<u64> {
     Some(interval_mins * 60)
 }
 
+fn compute_profile_schedule_key(s: &qzyrium_gpui::AppState) -> (bool, Option<u32>, Vec<(String, Option<u32>, Option<u32>, Option<bool>, i64)>) {
+    let loaded = s.initial_profiles_loaded;
+    let global_mins = compute_profile_auto_update_secs(s).map(|secs| (secs / 60) as u32);
+    let profiles = s
+        .profiles_ui
+        .items
+        .iter()
+        .filter(|p| p.profile_type == "remote")
+        .map(|p| {
+            (
+                p.id.clone(),
+                p.update_interval,
+                p.server_interval,
+                p.auto_update,
+                p.updated_at,
+            )
+        })
+        .collect();
+    (loaded, global_mins, profiles)
+}
+
 fn spawn_profile_auto_updater(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
     tokio_handle: tokio::runtime::Handle,
     cx: &mut gpui::App,
 ) {
     // Startup & periodic remote profile updates (`updateProfilesOnStart` + `autoUpdateProfiles`).
-    // Parks with 0 wakeups when `autoUpdateProfiles` is disabled; checks at most every 5 min when enabled.
-    let initial_secs = compute_profile_auto_update_secs(state_entity.read(cx));
-    let (interval_tx, mut interval_rx) = tokio::sync::watch::channel(initial_secs);
+    // Waits until initial profiles are loaded before checking startup staleness, parks with 0 wakeups
+    // when `autoUpdateProfiles` is disabled or no eligible remote profiles exist, and wakes at the
+    // soonest profile's effective due time (respecting a 60s retry gap on failures).
+    let initial_key = compute_profile_schedule_key(state_entity.read(cx));
+    let (sched_tx, mut sched_rx) = tokio::sync::watch::channel(initial_key);
     let (due_tx, mut due_rx) = tokio::sync::mpsc::channel::<()>(1);
     let (startup_done_tx, startup_done_rx) = tokio::sync::oneshot::channel::<Instant>();
+    let (loaded_tx, mut loaded_rx) = tokio::sync::watch::channel(state_entity.read(cx).initial_profiles_loaded);
+    let state_for_poll = state_entity.clone();
 
     cx.observe(&state_entity, move |entity, cx| {
-        let next = compute_profile_auto_update_secs(entity.read(cx));
-        interval_tx.send_if_modified(|cur| {
+        let s = entity.read(cx);
+        let next = compute_profile_schedule_key(s);
+        let loaded = s.initial_profiles_loaded;
+        sched_tx.send_if_modified(|cur| {
             if *cur != next {
                 *cur = next;
+                true
+            } else {
+                false
+            }
+        });
+        loaded_tx.send_if_modified(|cur| {
+            if *cur != loaded {
+                *cur = loaded;
                 true
             } else {
                 false
@@ -533,70 +568,95 @@ fn spawn_profile_auto_updater(
     .detach();
 
     tokio_handle.spawn(async move {
-        let mut last_auto = startup_done_rx.await.unwrap_or_else(|_| Instant::now());
+        const MIN_RETRY_GAP: Duration = Duration::from_secs(60);
+        let mut last_attempt = startup_done_rx.await.unwrap_or_else(|_| Instant::now());
         loop {
-            let Some(interval_secs) = *interval_rx.borrow_and_update() else {
-                if interval_rx.changed().await.is_err() {
+            let (_loaded, global_mins_opt, _profiles) = sched_rx.borrow_and_update().clone();
+            let Some(global_mins) = global_mins_opt else {
+                if sched_rx.changed().await.is_err() {
                     return;
                 }
                 continue;
             };
-            let interval = Duration::from_secs(interval_secs);
-            let elapsed = last_auto.elapsed();
-            if elapsed >= interval {
-                last_auto = Instant::now();
+            let now_unix = chrono::Utc::now().timestamp();
+            let snapshot_delay = _profiles
+                .iter()
+                .filter(|(_, _, _, auto_upd, _)| *auto_upd != Some(false))
+                .map(|(_, user_int, srv_int, _, updated_at)| {
+                    let eff_mins = user_int
+                        .filter(|&m| m > 0)
+                        .or_else(|| srv_int.filter(|&m| m > 0))
+                        .unwrap_or(global_mins);
+                    let updated_secs = if *updated_at > 10_000_000_000 {
+                        *updated_at / 1000
+                    } else {
+                        *updated_at
+                    };
+                    if updated_secs <= 0 {
+                        0u64
+                    } else {
+                        let elapsed = now_unix.saturating_sub(updated_secs);
+                        (i64::from(eff_mins) * 60).saturating_sub(elapsed).max(0) as u64
+                    }
+                })
+                .min();
+            let Some(delay_secs) = snapshot_delay else {
+                if sched_rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            let mut wait = Duration::from_secs(delay_secs);
+            let since_attempt = last_attempt.elapsed();
+            if since_attempt < MIN_RETRY_GAP {
+                wait = wait.max(MIN_RETRY_GAP.saturating_sub(since_attempt));
+            }
+            if wait.is_zero() {
+                last_attempt = Instant::now();
                 if due_tx.send(()).await.is_err() {
                     return;
                 }
                 continue;
             }
-            let remaining = interval.saturating_sub(elapsed);
-            let wait = remaining.min(Duration::from_secs(300));
+            let capped_wait = wait.min(Duration::from_secs(300));
             tokio::select! {
-                res = interval_rx.changed() => {
+                res = sched_rx.changed() => {
                     if res.is_err() {
                         return;
                     }
                 }
-                _ = tokio::time::sleep(wait) => {}
+                _ = tokio::time::sleep(capped_wait) => {
+                    if wait <= Duration::from_secs(300) {
+                        last_attempt = Instant::now();
+                        if due_tx.send(()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
             }
         }
     });
 
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_secs(3)).await;
-        let should_startup = state_entity.update(cx, |s, _| {
-            if !s.settings["general"]["updateProfilesOnStart"]
+        // Wait until initial profiles have actually loaded before running startup staleness check.
+        while !*loaded_rx.borrow_and_update() {
+            if loaded_rx.changed().await.is_err() {
+                return;
+            }
+        }
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        let run_startup = state_for_poll.read_with(cx, |s, _| {
+            s.settings["general"]["updateProfilesOnStart"]
                 .as_bool()
                 .unwrap_or(false)
-            {
-                return false;
-            }
-            let max_age_secs = s.settings["general"]["profileStartupMaxAgeHours"]
-                .as_u64()
-                .unwrap_or(24)
-                .saturating_mul(3600) as i64;
-            let now_unix = chrono::Utc::now().timestamp();
-            s.profiles_ui.items.iter().any(|p| {
-                p.auto_update != Some(false)
-                    && p.url.as_deref().is_some_and(|u| !u.is_empty())
-                    && {
-                        let updated_secs = if p.updated_at > 10_000_000_000 {
-                            p.updated_at / 1000
-                        } else {
-                            p.updated_at
-                        };
-                        updated_secs <= 0 || now_unix - updated_secs >= max_age_secs
-                    }
-            })
         });
-        if should_startup {
-            state_entity.update(cx, |s, cx| s.update_stale_auto_profiles(cx));
+        if run_startup {
+            state_for_poll.update(cx, |s, cx| s.update_startup_stale_profiles(cx));
         }
         let _ = startup_done_tx.send(Instant::now());
 
         while due_rx.recv().await.is_some() {
-            state_entity.update(cx, |s, cx| {
+            state_for_poll.update(cx, |s, cx| {
                 if compute_profile_auto_update_secs(s).is_some() {
                     s.update_stale_auto_profiles(cx);
                 }

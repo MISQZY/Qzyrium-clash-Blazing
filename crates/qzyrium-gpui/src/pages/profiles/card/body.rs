@@ -22,10 +22,12 @@ impl ProfilesPageView {
     ) -> impl IntoElement {
         let is_remote = prof.profile_type == "remote";
         let disp_mode = prof.display_mode.as_deref().unwrap_or("full");
-        let interval_val = prof
-            .update_interval
-            .or(prof.server_interval)
-            .unwrap_or(1440);
+        let global_interval_mins = self.state.read(cx).settings["general"]["profileUpdateInterval"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&m| m > 0);
+        let interval_val =
+            qzyrium_core::profile_manager::effective_profile_interval_mins(prof, global_interval_mins);
         let auto_upd_val = if is_remote {
             if prof.auto_update.unwrap_or(true) {
                 cx.t_args(

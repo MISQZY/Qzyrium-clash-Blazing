@@ -242,7 +242,7 @@ impl ProfileManager {
             updated_at: now,
             extra: meta.user_info,
             home_url: None,
-            update_interval: meta.server_interval.or(Some(1440)),
+            update_interval: None,
             server_interval: meta.server_interval,
             send_hwid: Some(opts.send_hwid),
             update_via_proxy: Some(opts.update_via_proxy),
@@ -490,6 +490,32 @@ impl ProfileManager {
             .await
     }
 
+    /// Update only remote profiles eligible for startup refresh whose age meets `max_age_secs`.
+    pub async fn update_startup_stale_remote_profiles_with_validator<V, Fut>(
+        &self,
+        max_age_secs: i64,
+        opts: ProfileFetchOptions,
+        validate: V,
+    ) -> Vec<(String, Result<ProfileItem>)>
+    where
+        V: Fn(String, Vec<CustomRuleItem>) -> Fut + Clone,
+        Fut: Future<Output = Result<()>>,
+    {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let stale_ids: Vec<String> = self
+            .get_profiles()
+            .await
+            .into_iter()
+            .filter(|p| is_profile_stale_for_startup(p, max_age_secs, now_unix))
+            .map(|p| p.id)
+            .collect();
+        self.update_profiles_concurrent_with_validator(stale_ids, opts, validate)
+            .await
+    }
+
     async fn update_profiles_concurrent_with_validator<V, Fut>(
         &self,
         remote_ids: Vec<String>,
@@ -587,7 +613,10 @@ impl ProfileManager {
             })
             .await;
 
-            if active_lock.as_deref() == Some(id) {
+            let active_dangling = active_lock
+                .as_deref()
+                .is_some_and(|aid| !lock.iter().any(|p| p.id == aid));
+            if active_lock.as_deref() == Some(id) || active_dangling {
                 *active_lock = lock.first().map(|p| p.id.clone());
             }
         }
@@ -905,33 +934,90 @@ pub(crate) fn validate_yaml(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Effective auto-update interval in minutes: explicit per-profile override ->
+/// server hint (`profile-update-interval` header) -> global default -> 1440 (24h).
+pub fn effective_profile_interval_mins(
+    profile: &ProfileItem,
+    global_interval_mins: Option<u32>,
+) -> u32 {
+    profile
+        .update_interval
+        .filter(|&m| m > 0)
+        .or_else(|| profile.server_interval.filter(|&m| m > 0))
+        .or_else(|| global_interval_mins.filter(|&m| m > 0))
+        .unwrap_or(1440)
+}
+
+fn normalized_updated_secs(updated_at: i64) -> i64 {
+    if updated_at > 10_000_000_000 {
+        updated_at / 1000
+    } else {
+        updated_at
+    }
+}
+
+fn is_auto_update_eligible_remote(profile: &ProfileItem) -> bool {
+    profile.profile_type == "remote"
+        && profile
+            .url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+        && profile.auto_update != Some(false)
+}
+
+/// Returns true if a remote profile is eligible for startup refresh under `max_age_secs`.
+pub fn is_profile_stale_for_startup(
+    profile: &ProfileItem,
+    max_age_secs: i64,
+    now_unix: i64,
+) -> bool {
+    if !is_auto_update_eligible_remote(profile) {
+        return false;
+    }
+    let updated_secs = normalized_updated_secs(profile.updated_at);
+    updated_secs <= 0 || now_unix.saturating_sub(updated_secs) >= max_age_secs.max(0)
+}
+
 /// Returns true if a remote profile is eligible for automatic background refresh at `now_unix`.
 pub fn is_profile_due_for_auto_update(
     profile: &ProfileItem,
     global_interval_mins: Option<u32>,
     now_unix: i64,
 ) -> bool {
-    if profile.profile_type != "remote" {
+    if !is_auto_update_eligible_remote(profile) {
         return false;
     }
-    if profile.url.as_deref().is_none_or(|u| u.trim().is_empty()) {
-        return false;
-    }
-    if profile.auto_update == Some(false) {
-        return false;
-    }
-    let interval_mins = profile
-        .update_interval
-        .filter(|&m| m > 0)
-        .or_else(|| profile.server_interval.filter(|&m| m > 0))
-        .or_else(|| global_interval_mins.filter(|&m| m > 0))
-        .unwrap_or(1440);
-    let updated_secs = if profile.updated_at > 10_000_000_000 {
-        profile.updated_at / 1000
-    } else {
-        profile.updated_at
-    };
+    let interval_mins = effective_profile_interval_mins(profile, global_interval_mins);
+    let updated_secs = normalized_updated_secs(profile.updated_at);
     updated_secs <= 0 || now_unix.saturating_sub(updated_secs) >= i64::from(interval_mins) * 60
+}
+
+/// Computes seconds until the soonest eligible remote profile becomes due for auto-update.
+/// Returns `None` when there are no eligible remote profiles.
+pub fn next_auto_update_delay_secs(
+    profiles: &[ProfileItem],
+    global_interval_mins: Option<u32>,
+    now_unix: i64,
+) -> Option<u64> {
+    let mut soonest: Option<u64> = None;
+    for profile in profiles {
+        if !is_auto_update_eligible_remote(profile) {
+            continue;
+        }
+        let interval_secs = i64::from(effective_profile_interval_mins(profile, global_interval_mins)) * 60;
+        let updated_secs = normalized_updated_secs(profile.updated_at);
+        let delay = if updated_secs <= 0 {
+            0u64
+        } else {
+            let elapsed = now_unix.saturating_sub(updated_secs);
+            interval_secs.saturating_sub(elapsed).max(0) as u64
+        };
+        soonest = Some(match soonest {
+            Some(cur) => cur.min(delay),
+            None => delay,
+        });
+    }
+    soonest
 }
 
 #[cfg(test)]
@@ -1166,5 +1252,109 @@ mod tests {
 
         assert_eq!(results.len(), 6);
         assert!(max_active.load(Ordering::SeqCst) <= 4);
+    }
+
+    #[test]
+    fn startup_staleness_and_scheduler_interval_semantics() {
+        let now = 1_700_000_000i64;
+        let max_age_24h = 24 * 3600;
+
+        // Profile A: 25h old, 48h interval -> stale for startup, NOT due for periodic
+        let a = ProfileItem {
+            id: "a".into(),
+            profile_type: "remote".into(),
+            url: Some("https://example.com/a".into()),
+            auto_update: Some(true),
+            update_interval: Some(48 * 60),
+            updated_at: now - 25 * 3600,
+            ..Default::default()
+        };
+        // Profile B: 2h old, 1h interval -> NOT stale for startup, due for periodic
+        let b = ProfileItem {
+            id: "b".into(),
+            profile_type: "remote".into(),
+            url: Some("https://example.com/b".into()),
+            auto_update: Some(true),
+            update_interval: Some(60),
+            updated_at: now - 2 * 3600,
+            ..Default::default()
+        };
+        // Exact 24h boundary -> stale for startup
+        let boundary = ProfileItem {
+            id: "c".into(),
+            updated_at: now - max_age_24h,
+            ..b.clone()
+        };
+        assert!(is_profile_stale_for_startup(&a, max_age_24h, now));
+        assert!(!is_profile_due_for_auto_update(&a, Some(60), now));
+        assert!(!is_profile_stale_for_startup(&b, max_age_24h, now));
+        assert!(is_profile_due_for_auto_update(&b, Some(60), now));
+        assert!(is_profile_stale_for_startup(&boundary, max_age_24h, now));
+
+        // Inherited interval: None -> server_interval -> global -> 1440
+        let inherited = ProfileItem {
+            id: "d".into(),
+            profile_type: "remote".into(),
+            url: Some("https://example.com/d".into()),
+            auto_update: Some(true),
+            update_interval: None,
+            server_interval: None,
+            updated_at: now - 10 * 60,
+            ..Default::default()
+        };
+        assert_eq!(effective_profile_interval_mins(&inherited, Some(60)), 60);
+        let with_server = ProfileItem {
+            server_interval: Some(15),
+            ..inherited.clone()
+        };
+        assert_eq!(effective_profile_interval_mins(&with_server, Some(60)), 15);
+        // Scheduler wakes in 5m (300s) for 15m profile even though global is 60m
+        assert_eq!(
+            next_auto_update_delay_secs(&[with_server, inherited], Some(60), now),
+            Some(5 * 60)
+        );
+        assert_eq!(next_auto_update_delay_secs(&[], Some(60), now), None);
+    }
+
+    #[tokio::test]
+    async fn delete_profile_heals_dangling_active_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = ProfileManager::new(dir.path());
+        let p_a = mgr
+            .add_profile_with_options(
+                AddProfileDto {
+                    profile_type: "local".into(),
+                    name: Some("A".into()),
+                    url: None,
+                    content: Some("proxies: []\nrules:\n  - MATCH,DIRECT\n".into()),
+                    custom_ua: None,
+                    send_hwid: None,
+                    update_via_proxy: None,
+                },
+                ProfileFetchOptions::default(),
+            )
+            .await
+            .unwrap();
+        let p_b = mgr
+            .add_profile_with_options(
+                AddProfileDto {
+                    profile_type: "local".into(),
+                    name: Some("B".into()),
+                    url: None,
+                    content: Some("proxies: []\nrules:\n  - MATCH,REJECT\n".into()),
+                    custom_ua: None,
+                    send_hwid: None,
+                    update_via_proxy: None,
+                },
+                ProfileFetchOptions::default(),
+            )
+            .await
+            .unwrap();
+        mgr.set_active_profile_id(Some("non-existent".into())).await;
+        mgr.delete_profile(&p_a.id).await.unwrap();
+        assert_eq!(
+            mgr.get_active_profile_id().await.as_deref(),
+            Some(p_b.id.as_str())
+        );
     }
 }

@@ -111,6 +111,7 @@ pub struct AppState {
     pub proxies_ui: ProxiesUiState,
     pub proxies_version: u64,
     pub profiles_ui: ProfilesUiState,
+    pub initial_profiles_loaded: bool,
     pub connections_ui: ConnectionsUiState,
     pub connections_version: u64,
     connections_pending: bool,
@@ -278,6 +279,7 @@ impl AppState {
                 view_mode: "list".to_string(),
                 ..Default::default()
             },
+            initial_profiles_loaded: false,
             connections_ui: ConnectionsUiState::default(),
             connections_version: 0,
             connections_pending: false,

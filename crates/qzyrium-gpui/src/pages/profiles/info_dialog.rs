@@ -48,20 +48,26 @@ impl ProfilesPageView {
             if !u.is_empty() {
                 updated.url = Some(u);
             }
-            let field_lbl = cx.t("profiles", "updateIntervalMinutes");
-            let Some(clamped) = parse_u64_field(
-                &self.info_interval_input,
-                15,
-                43200,
-                &field_lbl,
-                &self.state,
-                cx,
-            ) else {
-                return;
-            };
-            self.info_interval_input
-                .update(cx, |inp, cx| inp.set_value(clamped.to_string(), window, cx));
-            updated.update_interval = Some(clamped as u32);
+            let raw_interval = self.info_interval_input.read(cx).value().trim().to_string();
+            if raw_interval.is_empty() {
+                // Empty means inherit server interval / global default interval
+                updated.update_interval = None;
+            } else {
+                let field_lbl = cx.t("profiles", "updateIntervalMinutes");
+                let Some(clamped) = parse_u64_field(
+                    &self.info_interval_input,
+                    15,
+                    43200,
+                    &field_lbl,
+                    &self.state,
+                    cx,
+                ) else {
+                    return;
+                };
+                self.info_interval_input
+                    .update(cx, |inp, cx| inp.set_value(clamped.to_string(), window, cx));
+                updated.update_interval = Some(clamped as u32);
+            }
         }
         let ua = self.info_ua_input.read(cx).value().trim().to_string();
         updated.custom_ua = if ua.is_empty() { None } else { Some(ua) };

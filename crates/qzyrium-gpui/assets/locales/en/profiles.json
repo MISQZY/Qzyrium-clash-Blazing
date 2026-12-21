@@ -134,5 +134,6 @@
   "qrDialogSubtitle": "Scan on another device to import",
   "qrModeUrl": "Subscription URL",
   "qrModeDeepLink": "clash:// Deep Link",
-  "qrTooLong": "This link is too long to fit in a QR code. Copy it instead."
+  "qrTooLong": "This link is too long to fit in a QR code. Copy it instead.",
+  "activeProfileSaveFailed": "Profile deleted, but failed to save active profile: {error}"
 }

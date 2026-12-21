@@ -253,6 +253,47 @@ impl AppState {
         });
     }
 
+    pub fn update_startup_stale_profiles(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_ui.updating_all {
+            return;
+        }
+        let max_age_secs = self.settings["general"]["profileStartupMaxAgeHours"]
+            .as_u64()
+            .unwrap_or(24)
+            .clamp(1, 720)
+            .saturating_mul(3600) as i64;
+        self.profiles_ui.updating_all = true;
+        let opts = self.build_fetch_options();
+        cx.notify();
+
+        self.spawn_tokio_default(
+            cx,
+            move |services| async move {
+                let hooks = services.hooks.clone();
+                let res = services
+                    .profiles
+                    .update_startup_stale_remote_profiles_with_validator(
+                        max_age_secs,
+                        opts,
+                        move |yaml, rules| {
+                            let hooks = hooks.clone();
+                            async move { hooks.validate_profile_yaml(yaml, rules).await }
+                        },
+                    )
+                    .await;
+                let yaml = services
+                    .profiles
+                    .get_active_profile_content()
+                    .await
+                    .unwrap_or_default();
+                (res, yaml)
+            },
+            |(results, active_yaml), s, cx| {
+                s.finish_auto_profile_updates(results, active_yaml, cx);
+            },
+        );
+    }
+
     pub fn update_stale_auto_profiles(&mut self, cx: &mut Context<Self>) {
         if self.profiles_ui.updating_all {
             return;
@@ -288,42 +329,51 @@ impl AppState {
                 (res, yaml)
             },
             |(results, active_yaml), s, cx| {
-                s.profiles_ui.updating_all = false;
-                let mut ok_count = 0usize;
-                let mut active_updated = false;
-                for (id, res) in results {
-                    if let Ok(updated) = res {
-                        ok_count += 1;
-                        if s.profiles_ui.active_id.as_deref() == Some(id.as_str()) {
-                            active_updated = true;
-                        }
-                        s.upsert_profile_item(updated);
-                        s.mark_profile_updated(id, cx);
-                    }
-                }
-                if ok_count > 0 {
-                    s.ensure_profile_logos_cached(cx);
-                    s.ensure_backgrounds_cached(cx);
-                    s.ensure_proxy_icons_and_emojis_cached(cx);
-                    if active_updated {
-                        s.apply_active_profile_yaml(active_yaml, cx);
-                    }
-                    if s.settings["general"]["subscriptionNotifications"]
-                        .as_bool()
-                        .unwrap_or(true)
-                    {
-                        let msg = cx.t_args(
-                            "profiles",
-                            "updatedSubscriptionsCount",
-                            &[("count", &ok_count.to_string())],
-                        );
-                        s.push_toast(msg, ToastKind::Info, cx);
-                    }
-                    s.maybe_notify_subscription_health(cx);
-                }
-                cx.notify();
+                s.finish_auto_profile_updates(results, active_yaml, cx);
             },
         );
+    }
+
+    fn finish_auto_profile_updates(
+        &mut self,
+        results: Vec<(String, anyhow::Result<ProfileItem>)>,
+        active_yaml: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.profiles_ui.updating_all = false;
+        let mut ok_count = 0usize;
+        let mut active_updated = false;
+        for (id, res) in results {
+            if let Ok(updated) = res {
+                ok_count += 1;
+                if self.profiles_ui.active_id.as_deref() == Some(id.as_str()) {
+                    active_updated = true;
+                }
+                self.upsert_profile_item(updated);
+                self.mark_profile_updated(id, cx);
+            }
+        }
+        if ok_count > 0 {
+            self.ensure_profile_logos_cached(cx);
+            self.ensure_backgrounds_cached(cx);
+            self.ensure_proxy_icons_and_emojis_cached(cx);
+            if active_updated {
+                self.apply_active_profile_yaml(active_yaml, cx);
+            }
+            if self.settings["general"]["subscriptionNotifications"]
+                .as_bool()
+                .unwrap_or(true)
+            {
+                let msg = cx.t_args(
+                    "profiles",
+                    "updatedSubscriptionsCount",
+                    &[("count", &ok_count.to_string())],
+                );
+                self.push_toast(msg, ToastKind::Info, cx);
+            }
+            self.maybe_notify_subscription_health(cx);
+        }
+        cx.notify();
     }
 
     pub fn maybe_notify_subscription_health(&mut self, cx: &mut Context<Self>) {
@@ -637,25 +687,31 @@ impl AppState {
             move |services| async move {
                 services.profiles.delete_profile(&id_c).await?;
                 let active = services.profiles.get_active_profile_id().await;
-                let persisted = super::settings::write_settings_via_queue(
+                let persisted_res = super::settings::write_settings_via_queue(
                     &write_tx,
                     json!({ "activeProfileId": active }),
                 )
-                .await
-                .ok();
+                .await;
                 let active_yaml = services
                     .profiles
                     .get_active_profile_content()
                     .await
                     .unwrap_or_default();
-                Ok((active, active_yaml, persisted))
+                Ok((active, active_yaml, persisted_res))
             },
             move |res, s, cx| {
                 s.profiles_ui.delete_confirm_id = None;
-                if let Some((active, active_yaml, persisted)) = res {
-                    if let Some((seq, val)) = persisted {
-                        s.apply_persisted_settings(seq, val);
-                    }
+                if let Some((active, active_yaml, persisted_res)) = res {
+                    let save_err = match persisted_res {
+                        Ok((seq, val)) => {
+                            s.apply_persisted_settings(seq, val);
+                            None
+                        }
+                        Err(e) => {
+                            s.settings["activeProfileId"] = json!(active);
+                            Some(e)
+                        }
+                    };
                     s.profiles_ui.items.retain(|p| p.id != id);
                     s.profiles_ui.active_id = active;
                     s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
@@ -684,8 +740,17 @@ impl AppState {
                             s.apply_active_profile_yaml(active_yaml, cx);
                         }
                     }
-                    let msg = cx.t("profiles", "profileDeleted");
-                    s.push_toast(msg, ToastKind::Info, cx);
+                    if let Some(err) = save_err {
+                        let msg = cx.t_args(
+                            "profiles",
+                            "activeProfileSaveFailed",
+                            &[("error", &err.to_string())],
+                        );
+                        s.push_toast(msg, ToastKind::Warning, cx);
+                    } else {
+                        let msg = cx.t("profiles", "profileDeleted");
+                        s.push_toast(msg, ToastKind::Info, cx);
+                    }
                 }
                 cx.notify();
             },

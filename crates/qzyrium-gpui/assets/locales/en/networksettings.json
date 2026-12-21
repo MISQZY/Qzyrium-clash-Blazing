@@ -232,7 +232,7 @@
   "autoUpdateProfiles": "Update subscriptions automatically",
   "autoUpdateProfilesDescription": "Periodically update subscription profiles in background.",
   "updateProfilesOnStart": "Update stale subscriptions at startup",
-  "updateProfilesOnStartDescription": "Refresh subscriptions older than 24h on launch.",
+  "updateProfilesOnStartDescription": "Refresh outdated subscriptions on launch.",
   "subscriptionNotifications": "Subscription notifications",
   "subscriptionNotificationsDescription": "Notify when traffic is nearly exhausted or the subscription expires within three days.",
   "onlyVpnTraffic": "Count only VPN traffic",

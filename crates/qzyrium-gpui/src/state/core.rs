@@ -41,27 +41,36 @@ impl AppState {
         appearance: gpui::WindowAppearance,
         cx: &mut Context<Self>,
     ) {
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_tokio_default(
             cx,
-            |services| async move {
+            move |services| async move {
                 let s = services.settings.get_value().await;
-                // Sync activeProfileId from persisted settings into ProfileManager
-                if let Some(aid) = s["activeProfileId"].as_str() {
-                    if !aid.is_empty() {
-                        services
-                            .profiles
-                            .set_active_profile_id(Some(aid.to_string()))
-                            .await;
-                    }
-                }
                 let profs = services.profiles.get_profiles().await;
-                let mut active = services.profiles.get_active_profile_id().await;
-                if active.is_none() {
-                    if let Some(first) = profs.first() {
-                        active = Some(first.id.clone());
-                        services.profiles.set_active_profile_id(active.clone()).await;
-                    }
-                }
+                let saved_aid = s["activeProfileId"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string);
+                let saved_valid = saved_aid
+                    .as_deref()
+                    .is_some_and(|aid| profs.iter().any(|p| p.id == aid));
+                let had_dangling_active = saved_aid.is_some() && !saved_valid;
+                let active = if saved_valid {
+                    saved_aid.clone()
+                } else {
+                    profs.first().map(|p| p.id.clone())
+                };
+                services.profiles.set_active_profile_id(active.clone()).await;
+                let reconciled_settings = if active != saved_aid {
+                    super::settings::write_settings_via_queue(
+                        &write_tx,
+                        json!({ "activeProfileId": active }),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
                 let yaml = services
                     .profiles
                     .get_active_profile_content()
@@ -69,14 +78,28 @@ impl AppState {
                     .unwrap_or_default();
                 let run = services.hooks.is_core_running().await;
                 let ver = services.hooks.get_core_binary_version().await;
-                (s, (profs, active), run, ver, yaml)
+                (
+                    s,
+                    reconciled_settings,
+                    had_dangling_active,
+                    (profs, active),
+                    run,
+                    ver,
+                    yaml,
+                )
             },
-            move |(settings, profiles, running, bin_ver, active_yaml), state, cx| {
+            move |(settings, reconciled, had_dangling_active, profiles, running, bin_ver, active_yaml),
+                  state,
+                  cx| {
                 state.reload_custom_themes();
                 state.reload_custom_localizations();
                 state.apply_settings_snapshot(&settings, appearance, cx);
+                if let Some((seq, val)) = reconciled {
+                    state.apply_persisted_settings(seq, val);
+                }
                 state.profiles_ui.items = profiles.0;
                 state.profiles_ui.active_id = profiles.1;
+                state.initial_profiles_loaded = true;
                 state.set_active_profile_yaml(&active_yaml);
                 state.core_version = bin_ver;
                 state.core_status = if running {
@@ -140,8 +163,12 @@ impl AppState {
                     }
                 }
 
-                // Auto-connect if configured
-                if !running && settings["general"]["autoConnect"].as_bool().unwrap_or(false) {
+                // Auto-connect if configured (skip if we had to recover from a dangling activeProfileId
+                // so we never silently route traffic through an unintended fallback profile).
+                if !running
+                    && !had_dangling_active
+                    && settings["general"]["autoConnect"].as_bool().unwrap_or(false)
+                {
                     state.toggle_kernel(cx);
                 }
 

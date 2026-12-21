@@ -452,7 +452,9 @@ impl Render for ProfilesPageView {
                     });
                     self.info_interval_input.update(cx, |inp, cx| {
                         inp.set_value(
-                            prof.update_interval.unwrap_or(1440).to_string(),
+                            prof.update_interval
+                                .map(|m| m.to_string())
+                                .unwrap_or_default(),
                             window,
                             cx,
                         )

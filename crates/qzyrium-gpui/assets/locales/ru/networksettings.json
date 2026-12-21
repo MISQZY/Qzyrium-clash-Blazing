@@ -232,7 +232,7 @@
   "autoUpdateProfiles": "Автоматически обновлять подписки",
   "autoUpdateProfilesDescription": "Периодически обновлять подписки в фоновом режиме.",
   "updateProfilesOnStart": "Обновлять устаревшие подписки при запуске",
-  "updateProfilesOnStartDescription": "Обновлять подписки старше 24 часов при открытии приложения.",
+  "updateProfilesOnStartDescription": "Обновлять устаревшие подписки при открытии приложения.",
   "subscriptionNotifications": "Уведомления о подписках",
   "subscriptionNotificationsDescription": "Сообщать о низком остатке трафика и окончании подписки в ближайшие три дня.",
   "onlyVpnTraffic": "Учитывать только VPN-трафик",
