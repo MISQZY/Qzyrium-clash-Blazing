@@ -15,6 +15,7 @@ pub mod net;
 pub mod pac;
 pub mod process;
 pub mod profile_manager;
+pub mod qr;
 pub mod rule_editor;
 pub mod service_check;
 pub mod settings;

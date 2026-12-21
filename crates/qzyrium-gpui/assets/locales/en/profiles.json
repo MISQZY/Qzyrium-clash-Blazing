@@ -127,5 +127,11 @@
   "disableRule": "Disable rule",
   "inlineEditShortcutsHint": "Enter to save, Esc to cancel",
   "expiresSoon": "Subscription expires soon",
-  "quotaLow": "Subscription traffic is almost exhausted"
+  "quotaLow": "Subscription traffic is almost exhausted",
+  "showQrCode": "Show QR code",
+  "qrDialogTitle": "Profile QR Code",
+  "qrDialogSubtitle": "Scan on another device to import",
+  "qrModeUrl": "Subscription URL",
+  "qrModeDeepLink": "clash:// Deep Link",
+  "qrTooLong": "This link is too long to fit in a QR code. Copy it instead."
 }

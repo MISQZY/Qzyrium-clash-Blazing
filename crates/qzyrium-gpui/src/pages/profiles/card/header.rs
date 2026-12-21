@@ -281,6 +281,7 @@ impl ProfilesPageView {
             ))
             .when_some(copy_url_opt, |m, sub_url| {
                 let copy_pid = pid.clone();
+                let qr_pid = pid.clone();
                 m.child(popover_menu_item(
                     p,
                     SharedString::from(format!("prof-copy-url-{}", copy_pid)),
@@ -296,6 +297,19 @@ impl ProfilesPageView {
                             copied_lbl,
                             cx,
                         );
+                    }),
+                ))
+                .child(popover_menu_item(
+                    p,
+                    SharedString::from(format!("prof-qr-{}", qr_pid)),
+                    "qr-code",
+                    cx.t("profiles", "showQrCode"),
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_menu_id = None;
+                        this.qr_dialog_id = Some(qr_pid.clone());
+                        this.qr_as_deeplink = false;
+                        cx.notify();
                     }),
                 ))
             })

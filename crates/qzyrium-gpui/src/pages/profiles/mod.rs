@@ -8,6 +8,7 @@ mod card;
 mod diff_dialog;
 mod file_editor;
 mod info_dialog;
+mod qr_dialog;
 mod rule_editor;
 mod rule_editor_form;
 mod rule_editor_ops;
@@ -126,6 +127,9 @@ pub struct ProfilesPageView {
     rule_drag_scroll_speed: f32,
     rule_drag_scroll_running: bool,
     rule_discard_confirm: bool,
+    // QR code export dialog state
+    qr_dialog_id: Option<String>,
+    qr_as_deeplink: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -265,6 +269,8 @@ impl ProfilesPageView {
             rule_drag_scroll_speed: 0.0,
             rule_drag_scroll_running: false,
             rule_discard_confirm: false,
+            qr_dialog_id: None,
+            qr_as_deeplink: false,
             _subs: vec![
                 sub,
                 sub_rule_search,
@@ -282,6 +288,11 @@ impl ProfilesPageView {
     }
 
     pub fn handle_escape_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.qr_dialog_id.is_some() {
+            self.qr_dialog_id = None;
+            cx.notify();
+            return true;
+        }
         let (rule_open, file_open) = {
             let s = self.state.read(cx);
             (
@@ -338,6 +349,7 @@ impl Render for ProfilesPageView {
         let info_id = s.profiles_ui.info_dialog_id.clone();
         let rule_editor_id = s.profiles_ui.rule_editor_profile_id.clone();
         let diff_id = s.profiles_ui.diff_dialog_id.clone();
+        let qr_id = self.qr_dialog_id.clone();
         let tour_open = s.tour_open;
 
         // Apply SmartClipboard prefill into AddProfileDialog; reset all inputs when dialog closes
@@ -653,6 +665,13 @@ impl Render for ProfilesPageView {
             })
             .when_some(diff_id, |el, _id| {
                 el.child(self.render_config_diff_dialog(window, cx))
+            })
+            .when_some(qr_id, |el, id| {
+                if let Some(prof) = items.iter().find(|x| x.id == id).cloned() {
+                    el.child(self.render_qr_dialog(prof, cx))
+                } else {
+                    el
+                }
             })
     }
 }

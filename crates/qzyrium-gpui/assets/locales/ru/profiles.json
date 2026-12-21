@@ -127,5 +127,11 @@
   "disableRule": "Отключить правило",
   "inlineEditShortcutsHint": "Enter — сохранить, Esc — отменить",
   "expiresSoon": "Подписка скоро истечёт",
-  "quotaLow": "Трафик подписки почти исчерпан"
+  "quotaLow": "Трафик подписки почти исчерпан",
+  "showQrCode": "Показать QR-код",
+  "qrDialogTitle": "QR-код профиля",
+  "qrDialogSubtitle": "Отсканируйте на другом устройстве для импорта",
+  "qrModeUrl": "Ссылка подписки",
+  "qrModeDeepLink": "Ссылка clash://",
+  "qrTooLong": "Ссылка слишком длинная для QR-кода. Используйте копирование."
 }

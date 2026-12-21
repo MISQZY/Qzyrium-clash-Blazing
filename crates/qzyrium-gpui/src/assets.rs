@@ -154,6 +154,7 @@ fn ui_lucide_icons_resolve() {
         "icons/folder-open.svg",
         "icons/copy.svg",
         "icons/external-link.svg",
+        "icons/qr-code.svg",
     ] {
         let bytes = QzyriumAssets
             .load(path)
