@@ -135,6 +135,8 @@ impl Render for LogsPageView {
         let p_list = p.clone();
         let levels = ["error", "warning", "debug", "info"]
             .map(|key| SharedString::from(cx.t("common", key).to_uppercase()));
+        let max_lvl_chars = levels.iter().map(|s| s.chars().count()).max().unwrap_or(7);
+        let lvl_col_w = ((max_lvl_chars as f32) * 6.5 + 8.0).clamp(64.0, 108.0);
 
         let st_src_mihomo = self.state.clone();
         let st_src_app = self.state.clone();
@@ -405,11 +407,11 @@ impl Render for LogsPageView {
                                             )
                                             .child(
                                                 div()
-                                                    .w(px(116.0))
+                                                    .w(px(lvl_col_w))
                                                     .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
-                                                    .justify_start()
+                                                    .justify_center()
                                                     .text_size(px(10.5))
                                                     .font_semibold()
                                                     .whitespace_nowrap()
