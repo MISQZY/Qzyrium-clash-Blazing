@@ -26,7 +26,8 @@ use geometry::{
     MIN_GLOBE_SCALE, land_dot_layers,
 };
 use gpui::{
-    BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, Edges, Entity, Hsla,
+    AppContext as _, BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, Edges, Entity,
+    Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled, TouchPhase,
     Window, canvas, div, point, px, quad, size,
@@ -164,6 +165,89 @@ struct StaticOverlayCache {
     hop_dots: Vec<(f32, f32, Hsla)>,
     dest_dots: Vec<(f32, f32, f32, Hsla)>,
     labels: Vec<CachedLabel>,
+}
+
+struct TwinkleSharedState {
+    epoch: Instant,
+    dot_color: Hsla,
+    dot_r: f32,
+    is_dark: bool,
+    strength: f32,
+}
+
+struct GlobeTwinkleLayer {
+    dot_cache: Rc<RefCell<Option<DotProjectionCache>>>,
+    shared: Rc<RefCell<TwinkleSharedState>>,
+}
+
+impl Render for GlobeTwinkleLayer {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let state = {
+            let s = self.shared.borrow();
+            if s.strength <= 0.001 {
+                return div().size_full().into_any_element();
+            }
+            (s.epoch, s.dot_color, s.dot_r, s.is_dark, s.strength)
+        };
+        let dot_cache = Rc::clone(&self.dot_cache);
+        let shared = Rc::clone(&self.shared);
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds: Bounds<Pixels>, _, window, _cx| {
+                let (epoch, dot_color, fallback_r, is_dark, strength) = state;
+                let dot_r = shared.borrow().dot_r.max(fallback_r);
+                let twinkle_time = Instant::now().duration_since(epoch).as_secs_f32();
+                let transparent = Hsla::transparent_black();
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.paint_layer(|window| {
+                        let cache_ref = dot_cache.borrow();
+                        let Some(cached) = cache_ref.as_ref() else {
+                            return;
+                        };
+                        for td in &cached.twinkle_visible {
+                            let wave = 0.5 + 0.5 * (twinkle_time * td.speed + td.phase).sin();
+                            let (col, r, halo) = twinkle_dot_visual(
+                                dot_color,
+                                dot_r,
+                                wave,
+                                td.is_spark,
+                                is_dark,
+                                strength,
+                            );
+                            if let Some((halo_col, halo_r)) = halo {
+                                let hd = halo_r * 2.0;
+                                window.paint_quad(quad(
+                                    Bounds::new(
+                                        point(px(td.sx - halo_r), px(td.sy - halo_r)),
+                                        size(px(hd), px(hd)),
+                                    ),
+                                    Corners::all(px(halo_r)),
+                                    halo_col.opacity(td.ea),
+                                    Edges::default(),
+                                    transparent,
+                                    BorderStyle::default(),
+                                ));
+                            }
+                            let d = r * 2.0;
+                            window.paint_quad(quad(
+                                Bounds::new(
+                                    point(px(td.sx - r), px(td.sy - r)),
+                                    size(px(d), px(d)),
+                                ),
+                                Corners::all(px(r)),
+                                col.opacity(td.ea),
+                                Edges::default(),
+                                transparent,
+                                BorderStyle::default(),
+                            ));
+                        }
+                    });
+                });
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
 }
 
 #[inline(always)]
@@ -521,8 +605,9 @@ pub struct GlobeView {
     low_memory: bool,
     modal_covered: bool,
     window_active: bool,
-    twinkle_epoch: Instant,
     twinkle_ticker: Option<gpui::Task<()>>,
+    twinkle_shared: Rc<RefCell<TwinkleSharedState>>,
+    twinkle_layer: Entity<GlobeTwinkleLayer>,
     last_globe_version: u64,
     globe_reveal: Reveal,
     origin_reveal: Reveal,
@@ -596,6 +681,7 @@ impl GlobeView {
                     this.disconnect_active_age = None;
                     *this.dot_cache.borrow_mut() = None;
                     *this.overlay_cache.borrow_mut() = None;
+                    this.twinkle_shared.borrow_mut().strength = 0.0;
                 }
                 return;
             }
@@ -696,6 +782,19 @@ impl GlobeView {
             .iter()
             .map(|r| (r.id.clone(), Reveal::new(now)))
             .collect();
+        let dot_cache = Rc::new(RefCell::new(None));
+        let twinkle_shared = Rc::new(RefCell::new(TwinkleSharedState {
+            epoch: now,
+            dot_color: Hsla::transparent_black(),
+            dot_r: 1.5,
+            is_dark: true,
+            strength: 0.0,
+        }));
+        let twinkle_layer = {
+            let dot_cache = Rc::clone(&dot_cache);
+            let shared = Rc::clone(&twinkle_shared);
+            cx.new(|_| GlobeTwinkleLayer { dot_cache, shared })
+        };
         Self {
             target_camera: cam,
             rendered_camera: cam,
@@ -709,8 +808,9 @@ impl GlobeView {
             low_memory,
             modal_covered,
             window_active: window.is_window_active(),
-            twinkle_epoch: now,
             twinkle_ticker: None,
+            twinkle_shared,
+            twinkle_layer,
             last_globe_version: globe_version,
             globe_reveal: Reveal::new(now),
             origin_reveal: Reveal::new(now),
@@ -720,7 +820,7 @@ impl GlobeView {
             geom,
             highlight_route_id,
             dragging: None,
-            dot_cache: Rc::new(RefCell::new(None)),
+            dot_cache,
             overlay_cache: Rc::new(RefCell::new(None)),
             _subscription: subscription,
             _activation_subscription: activation_subscription,
@@ -735,11 +835,12 @@ impl GlobeView {
         if self.twinkle_ticker.is_some() {
             return;
         }
-        self.twinkle_ticker = Some(cx.spawn(async move |this, cx| {
+        let layer = self.twinkle_layer.downgrade();
+        self.twinkle_ticker = Some(cx.spawn(async move |_this, cx| {
             loop {
                 let interval = twinkle_frame_interval(super::power_saver_active());
                 cx.background_executor().timer(interval).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                if layer.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
             }
@@ -933,7 +1034,6 @@ impl Render for GlobeView {
         self.sync_twinkle_ticker(need_twinkle_ticker, cx);
         let p = cx.palette();
         let is_dark = p.mode == ThemeModeKind::Dark;
-        let twinkle_time = now.duration_since(self.twinkle_epoch).as_secs_f32();
         let points = land_points();
         let intensity = super::ease_ui(power);
         let twinkle_strength = if twinkle_allowed { intensity } else { 0.0 };
@@ -943,6 +1043,12 @@ impl Render for GlobeView {
             intensity,
             p.globe_inactive.opacity(0.58),
         );
+        {
+            let mut shared = self.twinkle_shared.borrow_mut();
+            shared.dot_color = dot_color;
+            shared.is_dark = is_dark;
+            shared.strength = twinkle_strength;
+        }
         // `background: color-mix(in srgb, var(--globe-surface) 92%, black)`
         let surface_color = mix_hsla(p.globe_surface, 0.92, gpui::black());
         // `box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 18%, transparent)`
@@ -952,13 +1058,14 @@ impl Render for GlobeView {
         let label_fg = p.foreground;
         let globe_routes = Arc::clone(&p.globe_routes);
         let dot_cache = Rc::clone(&self.dot_cache);
+        let twinkle_shared = Rc::clone(&self.twinkle_shared);
         let overlay_cache = Rc::clone(&self.overlay_cache);
         let globe_version = self.last_globe_version;
         let viewport_w = window.viewport_size().width;
 
-        let globe_canvas = canvas(
+        let base_canvas = canvas(
             |_bounds, _window, _cx| {},
-            move |bounds: Bounds<Pixels>, _, window, cx| {
+            move |bounds: Bounds<Pixels>, _, window, _cx| {
                 let w: f32 = bounds.size.width.into();
                 let h: f32 = bounds.size.height.into();
                 if w < 20.0 || h < 20.0 {
@@ -1033,9 +1140,10 @@ impl Render for GlobeView {
                     // Precompute rotation matrix elements once per frame (matches `canvas-globe.ts`)
                     let proj = GlobeProjection::from_camera(camera);
 
-                    // 2. ALL front-hemisphere land dots inside ONE `paint_layer`!
+                    // 2. ALL front-hemisphere static land dots inside ONE `paint_layer`!
                     //    2D projections are cached while camera/viewport/bounds are unchanged.
                     let dot_r = (radius / 160.0).clamp(0.65, 3.0);
+                    twinkle_shared.borrow_mut().dot_r = dot_r;
                     let dot_d = dot_r * 2.0;
                     let dot_corners = Corners::all(px(dot_r));
                     let dot_size = size(px(dot_d), px(dot_d));
@@ -1200,47 +1308,33 @@ impl Render for GlobeView {
                                 BorderStyle::default(),
                             ));
                         }
-                        if twinkle_active {
-                            for td in &cached.twinkle_visible {
-                                let wave = 0.5 + 0.5 * (twinkle_time * td.speed + td.phase).sin();
-                                let (col, r, halo) = twinkle_dot_visual(
-                                    dot_color,
-                                    dot_r,
-                                    wave,
-                                    td.is_spark,
-                                    is_dark,
-                                    twinkle_strength,
-                                );
-                                if let Some((halo_col, halo_r)) = halo {
-                                    let hd = halo_r * 2.0;
-                                    window.paint_quad(quad(
-                                        Bounds::new(
-                                            point(px(td.sx - halo_r), px(td.sy - halo_r)),
-                                            size(px(hd), px(hd)),
-                                        ),
-                                        Corners::all(px(halo_r)),
-                                        halo_col.opacity(td.ea),
-                                        Edges::default(),
-                                        transparent,
-                                        BorderStyle::default(),
-                                    ));
-                                }
-                                let d = r * 2.0;
-                                window.paint_quad(quad(
-                                    Bounds::new(
-                                        point(px(td.sx - r), px(td.sy - r)),
-                                        size(px(d), px(d)),
-                                    ),
-                                    Corners::all(px(r)),
-                                    col.opacity(td.ea),
-                                    Edges::default(),
-                                    transparent,
-                                    BorderStyle::default(),
-                                ));
-                            }
-                        }
                     });
+                });
+            },
+        )
+        .size_full();
 
+        let overlay_canvas = canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds: Bounds<Pixels>, _, window, cx| {
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                if w < 20.0 || h < 20.0 {
+                    return;
+                }
+                let ox: f32 = bounds.origin.x.into();
+                let oy: f32 = bounds.origin.y.into();
+
+                let layout = GlobeLayout::compute(w, h, ox, oy, viewport_w, camera);
+                let GlobeLayout {
+                    available,
+                    radius,
+                    cx_pt,
+                    cy_pt,
+                } = layout;
+                let proj = GlobeProjection::from_camera(camera);
+
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     // 3. Origin, routes, and labels (cached when settled to skip tessellation & text shaping)
                     let label_bounds = if available < w {
                         [ox + 20., oy + 62., ox + available - 8., oy + h - 140.]
@@ -1690,6 +1784,7 @@ impl Render for GlobeView {
 
         div()
             .id("connection-globe-surface")
+            .relative()
             .size_full()
             .cursor_grab()
             .on_mouse_down(
@@ -1761,7 +1856,9 @@ impl Render for GlobeView {
                 }
                 cx.stop_propagation();
             }))
-            .child(globe_canvas)
+            .child(div().absolute().inset_0().child(base_canvas))
+            .child(div().absolute().inset_0().child(self.twinkle_layer.clone()))
+            .child(div().absolute().inset_0().child(overlay_canvas))
     }
 }
 
