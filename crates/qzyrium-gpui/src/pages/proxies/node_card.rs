@@ -35,6 +35,7 @@ pub(super) fn render_proxy_node_card(
     view: &Entity<ProxiesPageView>,
     hovered_node: Option<&str>,
     st_read: &AppState,
+    copy_idx: usize,
     group_name: &str,
     active_node: &str,
     node_name: &str,
@@ -94,14 +95,15 @@ pub(super) fn render_proxy_node_card(
     let p_c = p.clone();
     let p_h = p.clone();
 
-    let node_key = format!("{}:{}", group_name, node_name);
-    let is_hovered = hovered_node == Some(node_key.as_str());
+    let hover_key = format!("{group_name}:{node_name}");
+    let node_key = format!("{copy_idx}:{group_name}:{node_name}");
+    let is_hovered = hovered_node == Some(hover_key.as_str());
     let id = SharedString::from(format!("proxy-node-{}", node_key));
     let mono = crate::theme::mono_font(cx);
     let show_services = running && node_meta.is_some() && !is_builtin && !is_nested_group;
     let show_pin = !is_builtin;
     let view_h = view.clone();
-    let key_h = node_key.clone();
+    let key_h = hover_key;
     div()
         .id(id)
         .w_full()
@@ -214,7 +216,7 @@ pub(super) fn render_proxy_node_card(
                 .items_center()
                 .child(render_delay_badge(
                     &p_c,
-                    format!("{}:{}", group_name, node_name),
+                    node_key.clone(),
                     delay,
                     is_testing,
                     running,
@@ -232,10 +234,7 @@ pub(super) fn render_proxy_node_card(
                 .when(show_services, |row| {
                     let p_sv = p_c.clone();
                     let svc_btn = div()
-                        .id(SharedString::from(format!(
-                            "svc-check-{}:{}",
-                            group_name, nname_svc
-                        )))
+                        .id(SharedString::from(format!("svc-check-{}", node_key)))
                         .w(px(26.0))
                         .h(px(26.0))
                         .flex_shrink_0()
@@ -273,10 +272,7 @@ pub(super) fn render_proxy_node_card(
                     };
                     let pin_tooltip = cx.t("proxies", if is_pinned { "unpinNode" } else { "pinNode" });
                     let pin_btn = div()
-                        .id(SharedString::from(format!(
-                            "pin-node-{}:{}",
-                            group_name, nname_pin
-                        )))
+                        .id(SharedString::from(format!("pin-node-{}", node_key)))
                         .w(px(26.0))
                         .h(px(26.0))
                         .flex_shrink_0()

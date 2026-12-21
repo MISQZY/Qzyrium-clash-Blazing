@@ -1,6 +1,7 @@
 //! Accordion group header and multi-column proxy node grid row rendering for ProxiesPage.
 
 use super::ProxiesPageView;
+use super::carousel::{CYCLE_DIVIDER_HEIGHT, CarouselRowTransform, EMPTY_GROUP_BOX_HEIGHT};
 use super::node_card::render_proxy_node_card;
 use crate::components::{lucide_icon, render_emoji_text, stable_label};
 use crate::i18n::ActiveI18n;
@@ -9,8 +10,8 @@ use crate::theme::QzyriumPalette;
 use gpui::{
     App, Bounds, ContentMask, Entity, Hsla, InteractiveElement, IntoElement, LineCap, LineJoin,
     ObjectFit, ParentElement, PathBuilder, PathStyle, Pixels, SharedString,
-    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, canvas, div, img, point,
-    prelude::FluentBuilder as _, px, size,
+    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, canvas, div, img,
+    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::StyledExt;
 use std::collections::HashMap;
@@ -61,7 +62,9 @@ fn build_group_progress_path(
     pb.build().ok()
 }
 
-fn render_group_progress_canvas(
+pub(super) const GROUP_HEADER_HEIGHT: f32 = 74.0;
+
+pub(super) fn render_group_progress_canvas(
     frac: f32,
     bottom_radius: f32,
     track_color: Hsla,
@@ -98,6 +101,7 @@ fn render_group_progress_canvas(
 
 #[derive(Clone)]
 pub(super) enum ProxyListRow {
+    CycleDivider,
     GroupHeader {
         name: String,
         group_type: String,
@@ -109,7 +113,6 @@ pub(super) enum ProxyListRow {
     },
     NodeRow {
         group_name: String,
-        first: bool,
         last: bool,
         opacity: f32,
         active_node: String,
@@ -137,12 +140,46 @@ pub(super) struct ProxyListRenderCtx {
 
 pub(super) fn render_proxy_list_row(
     idx: usize,
+    copy_idx: usize,
     row: &ProxyListRow,
     ctx: &ProxyListRenderCtx,
+    carousel: CarouselRowTransform,
+    suppress_bottom_pad: bool,
     cx: &App,
 ) -> gpui::AnyElement {
+    if carousel.opacity <= 0.001 {
+        return div()
+            .w_full()
+            .h(px(super::carousel::exact_row_height(
+                row,
+                suppress_bottom_pad,
+            )))
+            .into_any_element();
+    }
     let st_read = ctx.state.read(cx);
     match row {
+        ProxyListRow::CycleDivider => {
+            let p = &ctx.palette;
+            div()
+                .id(("proxy-cycle-div", idx))
+                .w_full()
+                .h(px(CYCLE_DIVIDER_HEIGHT))
+                .px(px(24.0 + carousel.inset_x))
+                .opacity(carousel.opacity)
+                .flex()
+                .items_center()
+                .child(div().flex_1().h(px(1.0)).bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(p.primary.opacity(0.0), 0.0),
+                    linear_color_stop(p.primary.opacity(0.42), 1.0),
+                )))
+                .child(div().flex_1().h(px(1.0)).bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(p.primary.opacity(0.42), 0.0),
+                    linear_color_stop(p.primary.opacity(0.0), 1.0),
+                )))
+                .into_any_element()
+        }
         ProxyListRow::GroupHeader {
             name,
             group_type,
@@ -169,19 +206,32 @@ pub(super) fn render_proxy_list_row(
             div()
                 .id(("proxy-grp-row", idx))
                 .w_full()
-                .when(!*expanded || *empty, |row| row.pb(px(10.0)))
+                .px(px(carousel.inset_x))
+                .opacity(carousel.opacity)
+                .pb(px(if *expanded && !*empty {
+                    6.0
+                } else if suppress_bottom_pad {
+                    0.0
+                } else {
+                    10.0
+                }))
                 .child(
                     div()
-                        .id(SharedString::from(format!("proxy-group-hdr-{}", name)))
+                        .id(SharedString::from(format!(
+                            "proxy-group-hdr-{copy_idx}-{name}"
+                        )))
                         .relative()
                         .overflow_hidden()
                         .w_full()
-                        .h(px(74.0))
+                        .h(px(GROUP_HEADER_HEIGHT))
                         .px(px(16.0))
                         .rounded(px(12.0))
-                        .when(*expanded, |h| h.rounded_bl(px(0.)).rounded_br(px(0.)))
                         .border_1()
-                        .border_color(p_c.border.opacity(0.7))
+                        .border_color(if *expanded && !*empty {
+                            p_c.primary.opacity(0.32)
+                        } else {
+                            p_c.border.opacity(0.7)
+                        })
                         .bg(p_c.card)
                         .flex()
                         .items_center()
@@ -317,8 +367,7 @@ pub(super) fn render_proxy_list_row(
                                     row.child(
                                         div()
                                             .id(SharedString::from(format!(
-                                                "test-group-{}",
-                                                gname_test
+                                                "test-group-{copy_idx}-{gname_test}"
                                             )))
                                             .px(px(10.0))
                                             .h(px(32.0))
@@ -385,7 +434,7 @@ pub(super) fn render_proxy_list_row(
                             } else {
                                 0.0
                             };
-                            let bottom_radius = if *expanded { 0.0 } else { 11.0 };
+                            let bottom_radius = 11.0;
                             hdr.child(
                                 div()
                                     .absolute()
@@ -406,17 +455,18 @@ pub(super) fn render_proxy_list_row(
                     row.child(
                         div()
                             .w_full()
-                            .py(px(24.))
-                            .text_center()
+                            .mt(px(6.0))
+                            .h(px(EMPTY_GROUP_BOX_HEIGHT))
+                            .px(px(12.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .text_xs()
-                            .bg(p_c.card)
+                            .bg(p_c.card.opacity(0.7))
                             .text_color(p_c.muted_foreground)
-                            .border_l_1()
-                            .border_r_1()
-                            .border_b_1()
-                            .border_color(p_c.border.opacity(0.7))
-                            .rounded_bl(px(12.))
-                            .rounded_br(px(12.))
+                            .border_1()
+                            .border_color(p_c.border.opacity(0.55))
+                            .rounded(px(12.0))
                             .child(cx.t(
                                 "proxies",
                                 if running {
@@ -430,7 +480,6 @@ pub(super) fn render_proxy_list_row(
                 .into_any_element()
         }
         ProxyListRow::NodeRow {
-            first,
             last,
             opacity,
             group_name,
@@ -448,6 +497,7 @@ pub(super) fn render_proxy_list_row(
                         &ctx.view,
                         ctx.hovered_node.as_deref(),
                         st_read,
+                        copy_idx,
                         group_name,
                         active_node,
                         nname,
@@ -476,34 +526,15 @@ pub(super) fn render_proxy_list_row(
             div()
                 .id(("proxy-pair-row", idx))
                 .w_full()
-                .when(*last, |row| row.pb(px(10.0)))
-                .child(
-                    div()
-                        .w_full()
-                        .bg(ctx.palette.card)
-                        .border_l_1()
-                        .border_r_1()
-                        .border_color(ctx.palette.border.opacity(0.7))
-                        .when(*last, |row| {
-                            row.border_b_1().rounded_bl(px(12.)).rounded_br(px(12.))
-                        })
-                        .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .opacity(*opacity)
-                                .top(px(4.0 * (1.0 - *opacity)))
-                                .bg(ctx.palette.background.opacity(0.3))
-                                .when(*last, |row| {
-                                    row.rounded_bl(px(11.)).rounded_br(px(11.))
-                                })
-                                .px(px(14.))
-                                .pt(px(if *first { 10. } else { 0. }))
-                                .pb(px(if *last { 12. } else { 6. }))
-                                .flex()
-                                .children(cells),
-                        ),
-                )
+                .px(px(8.0 + carousel.inset_x))
+                .opacity(carousel.opacity * *opacity)
+                .pb(px(if *last {
+                    if suppress_bottom_pad { 0.0 } else { 14.0 }
+                } else {
+                    6.0
+                }))
+                .flex()
+                .children(cells)
                 .into_any_element()
         }
     }

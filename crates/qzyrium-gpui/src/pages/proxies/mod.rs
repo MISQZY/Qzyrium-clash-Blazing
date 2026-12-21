@@ -2,6 +2,7 @@
 //! Includes Global Test All Latency, offline viewing, proper group filtering/ordering,
 //! scoped ProvidersDialog, and 2-tab GeoCheck + Custom Endpoints ServiceCheckDialog.
 
+mod carousel;
 mod group_section;
 mod node_card;
 mod providers_dialog;
@@ -40,7 +41,7 @@ struct ProxiesFilterCacheKey {
     effective_delays_version: u64,
     mode: VpnMode,
     active_display_mode: String,
-    search_query: String,
+    raw_search_query: String,
     sort_mode: ProxySortMode,
     only_available: bool,
     only_pinned: bool,
@@ -59,6 +60,8 @@ struct CachedProxyRows {
     expanded_snapshot: HashSet<String>,
     animating: bool,
     rows: Rc<Vec<ProxyListRow>>,
+    cycle_height: f32,
+    is_looped: bool,
     has_groups: bool,
     all_expanded: bool,
 }
@@ -67,8 +70,11 @@ pub struct ProxiesPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
     list: ListState,
+    scrollbar: carousel::CarouselScrollbarHandle,
     layout: Vec<(bool, bool, usize)>,
     last_columns: usize,
+    is_looped: bool,
+    last_cycle_len: usize,
     expansion_gen: u64,
     anim_start: Instant,
     expansion: HashMap<String, (bool, Instant)>,
@@ -93,12 +99,17 @@ impl ProxiesPageView {
             cx,
         );
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
+        let list = ListState::new(0, ListAlignment::Top, px(320.0));
+        let scrollbar = carousel::CarouselScrollbarHandle::new(list.clone());
         Self {
             state,
             search_input,
-            list: ListState::new(0, ListAlignment::Top, px(160.0)),
+            list,
+            scrollbar,
             layout: Vec::new(),
             last_columns: 0,
+            is_looped: false,
+            last_cycle_len: 0,
             expansion_gen: 0,
             anim_start: Instant::now(),
             expansion: HashMap::new(),
@@ -138,18 +149,19 @@ impl ProxiesPageView {
     fn build_proxy_list_rows(
         &mut self,
         columns: usize,
+        vp_h: f32,
         animate: bool,
         now: Instant,
         window: &mut Window,
         cx: &Context<Self>,
-    ) -> (Rc<Vec<ProxyListRow>>, bool, bool) {
+    ) -> (Rc<Vec<ProxyListRow>>, bool, bool, bool) {
         let s = self.state.read(cx);
         let mode = s.mode;
         let active_display_mode = s
             .active_profile()
-            .and_then(|prof| prof.display_mode.clone())
-            .unwrap_or_else(|| "full".to_string());
-        let search_query = s.proxies_ui.search_query.trim().to_ascii_lowercase();
+            .and_then(|prof| prof.display_mode.as_deref())
+            .unwrap_or("full");
+        let raw_search_query = s.proxies_ui.search_query.as_str();
         let sort_mode = s.proxies_ui.sort_mode;
         let only_available = s.proxies_ui.only_available;
         let only_pinned = s.proxies_ui.only_pinned;
@@ -160,27 +172,49 @@ impl ProxiesPageView {
         } else {
             0
         };
+        if let Some(ref cached) = self.rows_cache {
+            let expected_loop =
+                !cached.rows.is_empty() && vp_h > 1.0 && cached.cycle_height > vp_h + 24.0;
+            let expanded_changed = cached.expanded_snapshot.len()
+                != s.proxies_ui.expanded_groups.len()
+                || cached.expanded_snapshot != s.proxies_ui.expanded_groups;
+            if expanded_changed {
+                self.expansion_gen = self.expansion_gen.wrapping_add(1);
+            } else {
+                let key_matches = cached.filter_key.proxies_version == s.proxies_version
+                    && cached.filter_key.effective_delays_version == effective_delays_version
+                    && cached.filter_key.mode == mode
+                    && cached.filter_key.sort_mode == sort_mode
+                    && cached.filter_key.only_available == only_available
+                    && cached.filter_key.only_pinned == only_pinned
+                    && cached.filter_key.active_display_mode == active_display_mode
+                    && cached.filter_key.raw_search_query == raw_search_query;
+                if !cached.animating
+                    && key_matches
+                    && cached.expansion_gen == self.expansion_gen
+                    && cached.columns == columns
+                    && cached.is_looped == expected_loop
+                {
+                    return (
+                        cached.rows.clone(),
+                        cached.is_looped,
+                        cached.has_groups,
+                        cached.all_expanded,
+                    );
+                }
+            }
+        }
+        let search_query = raw_search_query.trim().to_ascii_lowercase();
         let cache_key = ProxiesFilterCacheKey {
             proxies_version: s.proxies_version,
             effective_delays_version,
             mode,
-            active_display_mode,
-            search_query: search_query.clone(),
+            active_display_mode: active_display_mode.to_string(),
+            raw_search_query: raw_search_query.to_string(),
             sort_mode,
             only_available,
             only_pinned,
         };
-        if let Some(ref cached) = self.rows_cache {
-            if cached.expanded_snapshot != s.proxies_ui.expanded_groups {
-                self.expansion_gen = self.expansion_gen.wrapping_add(1);
-            } else if !cached.animating
-                && cached.filter_key == cache_key
-                && cached.expansion_gen == self.expansion_gen
-                && cached.columns == columns
-            {
-                return (cached.rows.clone(), cached.has_groups, cached.all_expanded);
-            }
-        }
         if self.filter_cache.as_ref().map(|c| &c.key) != Some(&cache_key) {
             let mut visible_group_indices: Vec<usize> = s
                 .proxies_ui
@@ -340,7 +374,6 @@ impl ProxiesPageView {
                 let total_chunks = filtered_nodes.len().div_ceil(columns);
                 for (chunk_idx, chunk) in filtered_nodes.chunks(columns).enumerate() {
                     rows.push(ProxyListRow::NodeRow {
-                        first: chunk_idx == 0,
                         last: chunk_idx + 1 == total_chunks,
                         opacity,
                         group_name: group.name.clone(),
@@ -356,18 +389,65 @@ impl ProxiesPageView {
             ));
         }
 
-        if self.layout != layout || self.last_columns != columns {
-            let count = self.list.item_count();
-            if count < rows.len() {
-                self.list.splice(count..count, rows.len() - count);
-            } else if count > rows.len() {
-                self.list.splice(rows.len()..count, 0);
+        let cycle_height = carousel::estimate_cycle_height(&rows);
+        let loop_enabled = !rows.is_empty() && vp_h > 1.0 && cycle_height > vp_h + 24.0;
+        if loop_enabled {
+            rows.insert(0, ProxyListRow::CycleDivider);
+        }
+        let cycle_len = rows.len();
+        let virtual_count = if loop_enabled {
+            cycle_len * carousel::LOOP_COPIES
+        } else {
+            cycle_len
+        };
+
+        if self.layout != layout || self.last_columns != columns || self.is_looped != loop_enabled {
+            let prev_top = self.list.logical_scroll_top();
+            let prev_was_looped = self.is_looped;
+            let prev_cycle_len = self.last_cycle_len;
+            let avg_row_h = if cycle_len > 0 {
+                (cycle_height / cycle_len as f32).clamp(29.0, 90.0)
+            } else {
+                64.0
+            };
+            self.list
+                .reset_with_uniform_height(virtual_count, px(avg_row_h));
+
+            if loop_enabled && !prev_was_looped {
+                let target_local = if prev_top.item_ix == 0 && prev_top.offset_in_item == px(0.0) {
+                    0
+                } else {
+                    (prev_top.item_ix + 1).min(cycle_len.saturating_sub(1))
+                };
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: carousel::CENTER_COPY * cycle_len + target_local,
+                    offset_in_item: prev_top.offset_in_item,
+                });
+            } else if !loop_enabled && prev_was_looped {
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.0),
+                });
+            } else if loop_enabled && prev_cycle_len > 0 {
+                let local_ix = (prev_top.item_ix % prev_cycle_len).min(cycle_len.saturating_sub(1));
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: carousel::CENTER_COPY * cycle_len + local_ix,
+                    offset_in_item: prev_top.offset_in_item,
+                });
+            } else {
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: prev_top.item_ix.min(virtual_count.saturating_sub(1)),
+                    offset_in_item: prev_top.offset_in_item,
+                });
             }
-            self.list.remeasure_items(0..rows.len());
+
             self.layout = layout;
             self.last_columns = columns;
+            self.is_looped = loop_enabled;
+            self.last_cycle_len = cycle_len;
         }
 
+        self.scrollbar.update(&rows, loop_enabled);
         let rows = Rc::new(rows);
         self.rows_cache = Some(CachedProxyRows {
             filter_key: cache_key,
@@ -376,11 +456,13 @@ impl ProxiesPageView {
             expanded_snapshot: s.proxies_ui.expanded_groups.clone(),
             animating,
             rows: rows.clone(),
+            cycle_height,
+            is_looped: loop_enabled,
             has_groups,
             all_expanded,
         });
 
-        (rows, has_groups, all_expanded)
+        (rows, loop_enabled, has_groups, all_expanded)
     }
 
     fn render_proxies_header(
@@ -710,8 +792,33 @@ impl Render for ProxiesPageView {
         };
         let animate = window.is_window_active() && !reduced_motion();
         let now = Instant::now();
-        let (rows, has_groups, all_expanded) =
-            self.build_proxy_list_rows(columns, animate, now, window, cx);
+        let vp_h = f32::from(self.list.viewport_bounds().size.height);
+        let (rows, loop_enabled, has_groups, all_expanded) =
+            self.build_proxy_list_rows(columns, vp_h, animate, now, window, cx);
+        let no_matches = has_groups && rows.is_empty();
+        if has_groups && !no_matches && vp_h <= 0.0 {
+            window.request_animation_frame();
+        }
+        if loop_enabled && !self.list.is_scrollbar_dragging() {
+            if let Some(recentered) =
+                carousel::recentered_offset(self.list.logical_scroll_top(), rows.len())
+            {
+                self.list.scroll_to(recentered);
+            }
+        }
+        let virtual_count = if loop_enabled {
+            rows.len() * carousel::LOOP_COPIES
+        } else {
+            rows.len()
+        };
+        let carousel_transforms = carousel::compute_carousel_transforms(
+            &rows,
+            virtual_count,
+            loop_enabled,
+            &self.list,
+            &self.scrollbar,
+            !reduced_motion(),
+        );
 
         let s = self.state.read(cx);
         let running = s.core_status == CoreState::Running;
@@ -767,7 +874,6 @@ impl Render for ProxiesPageView {
         };
 
         let testing_lbl: SharedString = cx.t("proxies", "testing").into();
-        let no_matches = has_groups && rows.is_empty();
         let state_for_list = self.state.clone();
         let p_list = p.clone();
         let timeout_lbl: SharedString = cx.t("proxies", "timeout").into();
@@ -787,7 +893,7 @@ impl Render for ProxiesPageView {
             .when(has_groups, |page| {
                 page.child(self.render_proxies_toolbar(&p, all_expanded, cx))
             })
-            // Virtualized Proxy Groups & 50/50 2-column Node Grid
+            // Virtualized Proxy Groups & multi-column Node Grid as a single vertical 3D carousel.
             .child(
                 div()
                     .flex_1()
@@ -823,13 +929,33 @@ impl Render for ProxiesPageView {
                                 .w_full()
                                 .overflow_hidden()
                                 .child(
-                                    list(self.list.clone(), move |idx, _win, cx| {
-                                        render_proxy_list_row(idx, &rows[idx], &render_ctx, cx)
+                                    list(self.list.clone(), move |v_idx, _win, cx| {
+                                        let cycle_len = rows.len().max(1);
+                                        let local_idx = v_idx % cycle_len;
+                                        let copy_idx = if loop_enabled { v_idx / cycle_len } else { 0 };
+                                        let suppress_bottom_pad =
+                                            loop_enabled && local_idx + 1 == cycle_len;
+                                        render_proxy_list_row(
+                                            v_idx,
+                                            copy_idx,
+                                            &rows[local_idx],
+                                            &render_ctx,
+                                            carousel_transforms.get(v_idx),
+                                            suppress_bottom_pad,
+                                            cx,
+                                        )
                                     })
                                     .size_full()
                                     .pr(px(crate::components::SCROLLBAR_GUTTER)),
                                 )
-                                .vertical_scrollbar(&self.list),
+                                .when(!loop_enabled, |el| el.vertical_scrollbar(&self.scrollbar))
+                                .when(loop_enabled, |el| {
+                                    el.child(carousel::render_loop_scrollbar(
+                                        self.scrollbar.clone(),
+                                        p.foreground.opacity(0.35),
+                                        p.foreground.opacity(0.55),
+                                    ))
+                                }),
                         )
                     }),
             )
@@ -841,5 +967,402 @@ impl Render for ProxiesPageView {
             .when_some(service_check_node, |el, node| {
                 el.child(render_service_check_dialog(self.state.clone(), node, window, cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod carousel_seam_tests {
+    use super::*;
+    use crate::init_gpui_headless;
+    use crate::state::{CoreServices, NoopDesktopHooks};
+    use gpui::{AppContext as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, point, size};
+    use gpui_component::scroll::ScrollbarHandle as _;
+    use qzyrium_core::{MihomoApiClient, ProfileManager, ProxyGroup, SettingService};
+    use std::sync::Arc;
+
+    fn sample_groups() -> Vec<ProxyGroup> {
+        vec![
+            ProxyGroup {
+                name: "Auto".to_string(),
+                group_type: "URLTest".to_string(),
+                now: "EU-1".to_string(),
+                all: (1..=6).map(|i| format!("EU-{i}")).collect(),
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "Germany".to_string(),
+                group_type: "Fallback".to_string(),
+                now: "DE-1".to_string(),
+                all: (1..=6).map(|i| format!("DE-{i}")).collect(),
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "Finland".to_string(),
+                group_type: "Selector".to_string(),
+                now: "FI-1".to_string(),
+                all: (1..=6).map(|i| format!("FI-{i}")).collect(),
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "Netherlands".to_string(),
+                group_type: "Selector".to_string(),
+                now: "NL-1".to_string(),
+                all: vec!["NL-1".to_string(), "NL-2".to_string()],
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "Sweden".to_string(),
+                group_type: "Selector".to_string(),
+                now: "SE-1".to_string(),
+                all: vec!["SE-1".to_string(), "SE-2".to_string()],
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "Poland".to_string(),
+                group_type: "Selector".to_string(),
+                now: "PL-1".to_string(),
+                all: vec!["PL-1".to_string(), "PL-2".to_string()],
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "UK".to_string(),
+                group_type: "Selector".to_string(),
+                now: "UK-1".to_string(),
+                all: vec!["UK-1".to_string(), "UK-2".to_string()],
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "US".to_string(),
+                group_type: "Selector".to_string(),
+                now: "US-1".to_string(),
+                all: vec!["US-1".to_string(), "US-2".to_string()],
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "EmptyGroup".to_string(),
+                group_type: "Selector".to_string(),
+                now: String::new(),
+                all: Vec::new(),
+                hidden: false,
+                icon: None,
+            },
+            ProxyGroup {
+                name: "Fallback".to_string(),
+                group_type: "Fallback".to_string(),
+                now: "Auto".to_string(),
+                all: vec!["Auto".to_string(), "DIRECT".to_string()],
+                hidden: false,
+                icon: None,
+            },
+        ]
+    }
+
+    fn circular_delta(new_pos: f32, old_pos: f32, total_h: f32) -> f32 {
+        let mut d = new_pos - old_pos;
+        if d > total_h * 0.5 {
+            d -= total_h;
+        } else if d < -total_h * 0.5 {
+            d += total_h;
+        }
+        d
+    }
+
+    #[gpui::test]
+    fn diagnose_loop_seam_scrolling(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let data_dir =
+            std::env::temp_dir().join(format!("qzyrium-carousel-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).expect("create test dir");
+        let services = Arc::new(CoreServices {
+            app_version: "0.4.1-test".to_string(),
+            tokio: rt.handle().clone(),
+            data_dir: data_dir.clone(),
+            settings: Arc::new(SettingService::new(&data_dir)),
+            profiles: Arc::new(ProfileManager::new(&data_dir)),
+            api_client: Arc::new(MihomoApiClient::new(0, None)),
+            hooks: Arc::new(NoopDesktopHooks),
+        });
+
+        cx.update(|app| {
+            init_gpui_headless(app, "ru", "dark", &[]);
+        });
+
+        let window = cx.add_window(move |window, cx| {
+            let state = cx.new(|cx| {
+                let mut s = AppState::new(services.clone(), cx);
+                s.proxies_ui.groups = sample_groups();
+                s.proxies_ui.expanded_groups.insert("Auto".to_string());
+                s.proxies_ui.expanded_groups.insert("Germany".to_string());
+                s.proxies_ui.expanded_groups.insert("Finland".to_string());
+                s.proxies_ui.expanded_groups.insert("EmptyGroup".to_string());
+                s
+            });
+            ProxiesPageView::new(state, window, cx)
+        });
+
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.simulate_resize(size(px(900.0), px(600.0)));
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        vcx.run_until_parked();
+
+        // Capture metrics via window root entity.
+        let root_entity = window
+            .root(&mut vcx)
+            .expect("root view");
+
+        let (cycle_len, total_h, is_looped, vp_h) = root_entity.read_with(&vcx, |v, _| {
+            let m = v.scrollbar.borrow_metrics();
+            (
+                m.cycle_len(),
+                m.total_height(),
+                v.is_looped,
+                f32::from(v.list.viewport_bounds().size.height),
+            )
+        });
+        eprintln!(
+            "[diag] initial: cycle_len={cycle_len}, total_h={total_h}, is_looped={is_looped}, vp_h={vp_h}"
+        );
+        assert!(is_looped, "expected looped carousel");
+
+        let mut height_mismatches = Vec::new();
+        let mut delta_mismatches = Vec::new();
+        let mut transform_mismatches = Vec::new();
+        let mut recenter_up_count = 0usize;
+        let mut recenter_down_count = 0usize;
+
+        let check_heights_and_transforms = |label: &str,
+                                            vcx: &gpui::VisualTestContext,
+                                            h_out: &mut Vec<String>,
+                                            t_out: &mut Vec<String>| {
+            root_entity.read_with(vcx, |v, _| {
+                let top = v.list.logical_scroll_top();
+                let vp = v.list.viewport_bounds();
+                let vp_h_cur = f32::from(vp.size.height);
+                let vp_w_cur = f32::from(vp.size.width);
+                let rows = v
+                    .rows_cache
+                    .as_ref()
+                    .map(|c| c.rows.clone())
+                    .expect("rows cache");
+                let virtual_count = cycle_len * carousel::LOOP_COPIES;
+                let transforms = carousel::compute_carousel_transforms(
+                    &rows,
+                    virtual_count,
+                    v.is_looped,
+                    &v.list,
+                    &v.scrollbar,
+                    true,
+                );
+                let m = v.scrollbar.borrow_metrics();
+                let mut cursor_y = -f32::from(top.offset_in_item);
+                for offset in 0..16 {
+                    let ix = top.item_ix + offset;
+                    if ix >= virtual_count {
+                        break;
+                    }
+                    let expected_h = m.row_height(ix % cycle_len);
+                    let top_y = cursor_y;
+                    cursor_y += expected_h;
+
+                    if let Some(b) = v.list.bounds_for_item(ix) {
+                        let actual_h = f32::from(b.size.height);
+                        if (actual_h - expected_h).abs() > 0.5 {
+                            h_out.push(format!(
+                                "{label}: ix={ix} (local={}) actual_h={actual_h:.2} expected_h={expected_h:.2}",
+                                ix % cycle_len
+                            ));
+                        }
+                    }
+
+                    let expected_t = carousel::compute_row_transform_with_strength(
+                        top_y + expected_h * 0.5,
+                        vp_h_cur,
+                        vp_w_cur,
+                        1.0,
+                        1.0,
+                    );
+                    let actual_t = transforms.get(ix);
+                    if (actual_t.inset_x - expected_t.inset_x).abs() > 0.5
+                        || (actual_t.opacity - expected_t.opacity).abs() > 0.02
+                    {
+                        t_out.push(format!(
+                            "{label}: ix={ix} inset=({:.2} vs {:.2}) opacity=({:.3} vs {:.3})",
+                            actual_t.inset_x,
+                            expected_t.inset_x,
+                            actual_t.opacity,
+                            expected_t.opacity
+                        ));
+                    }
+                    if top_y > vp_h_cur + 180.0 {
+                        break;
+                    }
+                }
+            });
+        };
+
+        let scroll_step = |label: &str,
+                           delta_y: f32,
+                           vcx: &mut gpui::VisualTestContext,
+                           height_mismatches: &mut Vec<String>,
+                           delta_mismatches: &mut Vec<String>,
+                           transform_mismatches: &mut Vec<String>,
+                           recenter_up: &mut usize,
+                           recenter_down: &mut usize| {
+            let (old_ix, old_pos) = root_entity.read_with(vcx, |v, _| {
+                let top = v.list.logical_scroll_top();
+                let pos = -f32::from(v.scrollbar.offset().y);
+                (top.item_ix, pos)
+            });
+
+            vcx.simulate_event(ScrollEvent {
+                position: point(px(450.0), px(350.0)),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(delta_y))),
+                modifiers: Modifiers::none(),
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            });
+            vcx.run_until_parked();
+            let _ = vcx.refresh();
+            vcx.run_until_parked();
+
+            let (new_ix, new_off, new_pos) = root_entity.read_with(vcx, |v, _| {
+                let top = v.list.logical_scroll_top();
+                let pos = -f32::from(v.scrollbar.offset().y);
+                (top.item_ix, f32::from(top.offset_in_item), pos)
+            });
+
+            let old_copy = old_ix / cycle_len;
+            let new_copy = new_ix / cycle_len;
+            if new_copy < old_copy && delta_y < 0.0 {
+                *recenter_down += 1;
+                eprintln!(
+                    "[diag] RECENTER DOWN at {label}: copy {old_copy}->{new_copy}, ix {old_ix}->{new_ix}, pos {old_pos:.2}->{new_pos:.2}, off={new_off:.2}"
+                );
+            } else if new_copy > old_copy && delta_y > 0.0 {
+                *recenter_up += 1;
+                eprintln!(
+                    "[diag] RECENTER UP at {label}: copy {old_copy}->{new_copy}, ix {old_ix}->{new_ix}, pos {old_pos:.2}->{new_pos:.2}, off={new_off:.2}"
+                );
+            }
+
+            let actual_dy = circular_delta(new_pos, old_pos, total_h);
+            let expected_dy = -delta_y;
+            if (actual_dy - expected_dy).abs() > 1.0 {
+                delta_mismatches.push(format!(
+                    "{label}: expected_dy={expected_dy:.2}, actual_dy={actual_dy:.2} (old_ix={old_ix}->{new_ix}, old_pos={old_pos:.2}->{new_pos:.2}, off={new_off:.2})"
+                ));
+            }
+            check_heights_and_transforms(label, vcx, height_mismatches, transform_mismatches);
+        };
+
+        assert!(total_h > 1400.0, "expected taller cycle > 1400px, got {total_h}");
+
+        // 1. Scroll UP FIRST directly from initial open (copy 3, idx 0 — right at CycleDivider).
+        let fast_up_steps = ((total_h * 2.0) / 180.0).ceil() as usize;
+        for i in 0..fast_up_steps {
+            scroll_step(
+                &format!("up-fast-first-{i}"),
+                180.0,
+                &mut vcx,
+                &mut height_mismatches,
+                &mut delta_mismatches,
+                &mut transform_mismatches,
+                &mut recenter_up_count,
+                &mut recenter_down_count,
+            );
+        }
+
+        // 2. Slow scroll UP across 2.5 cycles.
+        let slow_steps = ((total_h * 2.5) / 25.0).ceil() as usize;
+        for i in 0..slow_steps {
+            scroll_step(
+                &format!("up-slow-{i}"),
+                25.0,
+                &mut vcx,
+                &mut height_mismatches,
+                &mut delta_mismatches,
+                &mut transform_mismatches,
+                &mut recenter_up_count,
+                &mut recenter_down_count,
+            );
+        }
+
+        // 3. Slow scroll DOWN across 2.5 cycles.
+        for i in 0..slow_steps {
+            scroll_step(
+                &format!("down-slow-{i}"),
+                -25.0,
+                &mut vcx,
+                &mut height_mismatches,
+                &mut delta_mismatches,
+                &mut transform_mismatches,
+                &mut recenter_up_count,
+                &mut recenter_down_count,
+            );
+        }
+
+        // 4. Fast flicks DOWN across 2 cycles.
+        let fast_down_steps = ((total_h * 2.0) / 180.0).ceil() as usize;
+        for i in 0..fast_down_steps {
+            scroll_step(
+                &format!("down-fast-{i}"),
+                -180.0,
+                &mut vcx,
+                &mut height_mismatches,
+                &mut delta_mismatches,
+                &mut transform_mismatches,
+                &mut recenter_up_count,
+                &mut recenter_down_count,
+            );
+        }
+
+        eprintln!(
+            "[diag] recenter_down={recenter_down_count}, recenter_up={recenter_up_count}, height_mismatches={}, delta_mismatches={}, transform_mismatches={}",
+            height_mismatches.len(),
+            delta_mismatches.len(),
+            transform_mismatches.len()
+        );
+        for m in height_mismatches.iter().take(15) {
+            eprintln!("[height] {m}");
+        }
+        for m in delta_mismatches.iter().take(15) {
+            eprintln!("[delta] {m}");
+        }
+        for m in transform_mismatches.iter().take(15) {
+            eprintln!("[transform] {m}");
+        }
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+
+        assert!(recenter_down_count > 0, "did not trigger recenter down");
+        assert!(recenter_up_count > 0, "did not trigger recenter up");
+        assert!(
+            height_mismatches.is_empty(),
+            "height mismatches detected: {}",
+            height_mismatches.len()
+        );
+        assert!(
+            delta_mismatches.is_empty(),
+            "delta mismatches detected: {}",
+            delta_mismatches.len()
+        );
+        assert!(
+            transform_mismatches.is_empty(),
+            "transform mismatches detected: {}",
+            transform_mismatches.len()
+        );
     }
 }
