@@ -1,6 +1,6 @@
 //! Settings persistence, appearance/themes, custom localizations, backup/restore, diagnostics, and config preview.
 
-use super::{AppState, SidebarPosition, ToastKind};
+use super::{AppState, CoreState, SidebarPosition, ToastKind};
 use crate::i18n::{ActiveI18n, I18n};
 use crate::theme::{CustomThemePack, QzyriumPalette};
 use gpui::{BorrowAppContext, Context, Window};
@@ -466,7 +466,15 @@ impl AppState {
                     s.settings_snapshot_gen = s.settings_snapshot_gen.wrapping_add(1);
                     s.profiles_ui.items = profs;
                     s.profiles_ui.active_id = active;
-                    s.apply_active_profile_yaml(active_yaml, cx);
+                    if s.profiles_ui.active_id.is_none()
+                        && matches!(s.core_status, CoreState::Running | CoreState::Starting)
+                    {
+                        s.set_active_profile_yaml(&active_yaml);
+                        s.load_offline_proxies_from_yaml(&active_yaml);
+                        s.stop_core_or_queue(cx);
+                    } else {
+                        s.apply_active_profile_yaml(active_yaml, cx);
+                    }
                     s.ensure_profile_logos_cached(cx);
                     s.ensure_backgrounds_cached(cx);
                     s.ensure_proxy_icons_and_emojis_cached(cx);

@@ -476,13 +476,16 @@ impl DesktopBridgeHooks {
         let controller_port = effective.controller_port;
 
         // Check whether a full process restart is required BEFORE staging/validating with `mihomo -t`
-        // so we never render and validate twice on endpoint/low-mem/stopped restarts.
+        // so we never render and validate twice on binary/endpoint/low-mem/stopped restarts.
+        let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
+        let expected_bin = locate_sidecar_for_channel(&self.data_dir, selected_channel);
+        let binary_changed = self.supervisor.binary_path().await != expected_bin;
         let new_low_mem = s["general"]["lowMemoryMode"].as_bool().unwrap_or(false);
         let low_mem_changed = self.supervisor.low_memory_mode() != new_low_mem;
         let endpoint_changed = self.api_client.ws_url()
             != format!("ws://127.0.0.1:{controller_port}")
             || self.api_client.secret() != secret;
-        if endpoint_changed || low_mem_changed || !self.supervisor.is_running().await {
+        if binary_changed || endpoint_changed || low_mem_changed || !self.supervisor.is_running().await {
             self.stop_core_impl().await?;
             return self.start_core_impl().await;
         }

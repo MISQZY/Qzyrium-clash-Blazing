@@ -535,8 +535,32 @@ impl AppState {
         );
     }
 
+    pub(super) fn stop_core_or_queue(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.core_installing || self.core_status == CoreState::Starting {
+            self.pending_stop = true;
+            self.pending_reload = false;
+            self.pending_reload_confirm = false;
+            return;
+        }
+        if self.core_status == CoreState::Running {
+            self.toggle_kernel(cx);
+        }
+    }
+
     pub(super) fn drain_pending_reload(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.core_installing || !self.pending_reload {
+        if self.busy || self.core_installing {
+            return;
+        }
+        if self.pending_stop {
+            self.pending_stop = false;
+            self.pending_reload = false;
+            self.pending_reload_confirm = false;
+            if self.core_status == CoreState::Running {
+                self.toggle_kernel(cx);
+            }
+            return;
+        }
+        if !self.pending_reload {
             return;
         }
         self.pending_reload = false;
@@ -551,6 +575,11 @@ impl AppState {
     }
 
     pub(crate) fn reload_after_save(&mut self, confirm: bool, cx: &mut Context<Self>) {
+        if self.core_status == CoreState::Starting {
+            self.pending_reload = true;
+            self.pending_reload_confirm |= confirm;
+            return;
+        }
         if self.core_status != CoreState::Running {
             if confirm {
                 self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
