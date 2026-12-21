@@ -55,10 +55,16 @@ impl RulesPageView {
                 .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
             return;
         }
-        if !self.split_entries.iter().any(|(existing_rt, p, _)| {
-            existing_rt == &rt && p.eq_ignore_ascii_case(&val)
+        if !self.split_entries.iter().any(|e| {
+            e.rule_type == rt && e.payload.eq_ignore_ascii_case(&val)
         }) {
-            self.split_entries.push((rt, val, selected_route));
+            self.split_entries
+                .push(crate::state::rules::SplitTunnelEntry {
+                    id: None,
+                    rule_type: rt,
+                    payload: val,
+                    proxy: selected_route,
+                });
         }
         self.split_app_input
             .update(cx, |inp, cx| inp.set_value("", window, cx));
@@ -83,12 +89,14 @@ impl RulesPageView {
             .connections_ui
             .items
             .iter()
-            .map(|c| c.process.clone())
+            .map(|c| c.process.as_str())
             .filter(|n| !n.is_empty())
-            .collect::<BTreeSet<_>>()
+            .collect::<BTreeSet<&str>>()
             .into_iter()
             .take(12)
+            .map(str::to_owned)
             .collect();
+        let is_saving = s.split_tunnel_saving;
 
         let st_close = self.state.clone();
         let closing_dialog = self.state.read(cx).closing_dialog;
@@ -134,13 +142,23 @@ impl RulesPageView {
                             cx.t("rules", "save"),
                             DialogBtnTone::Primary,
                             cx.listener(|this, _, _, cx| {
+                                if this.state.read(cx).split_tunnel_saving {
+                                    return;
+                                }
+                                let Some(pid) = this
+                                    .split_profile_id
+                                    .clone()
+                                    .or_else(|| this.state.read(cx).profiles_ui.active_id.clone())
+                                else {
+                                    return;
+                                };
                                 let to_save = this.split_entries.clone();
                                 this.state.update(cx, |s, cx| {
-                                    s.split_tunnel_open = false;
-                                    s.save_split_tunneling_rules(to_save, cx);
+                                    s.save_split_tunneling_rules(pid, to_save, cx);
                                 });
                             }),
                         )
+                        .when(is_saving, |b| b.opacity(0.6))
                         .into_any_element(),
                     ],
                 )),
@@ -266,14 +284,18 @@ impl RulesPageView {
                                     });
                                     return;
                                 }
-                                if !this.split_entries.iter().any(|(existing_rt, p, _)| {
-                                    existing_rt == "PROCESS-NAME" && p.eq_ignore_ascii_case(&pn)
+                                if !this.split_entries.iter().any(|e| {
+                                    e.rule_type == "PROCESS-NAME"
+                                        && e.payload.eq_ignore_ascii_case(&pn)
                                 }) {
-                                    this.split_entries.push((
-                                        "PROCESS-NAME".into(),
-                                        pn.clone(),
-                                        r_c.clone(),
-                                    ));
+                                    this.split_entries.push(
+                                        crate::state::rules::SplitTunnelEntry {
+                                            id: None,
+                                            rule_type: "PROCESS-NAME".into(),
+                                            payload: pn.clone(),
+                                            proxy: r_c.clone(),
+                                        },
+                                    );
                                     cx.notify();
                                 }
                             }))
@@ -308,7 +330,10 @@ impl RulesPageView {
                             .child(cx.t("rules", "noConfiguredApps")),
                     )
             })
-            .children(entries.into_iter().enumerate().map(|(idx, (rt, app, route))| {
+            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
+                let rt = entry.rule_type;
+                let app = entry.payload;
+                let route = entry.proxy;
                 div()
                     .px(px(10.0))
                     .py(px(7.0))

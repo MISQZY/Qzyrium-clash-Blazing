@@ -18,6 +18,14 @@ pub fn is_managed_split_rule(r: &CustomRuleItem) -> bool {
         && matches!(r.rule_type.as_str(), "PROCESS-NAME" | "PROCESS-PATH")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitTunnelEntry {
+    pub id: Option<String>,
+    pub rule_type: String,
+    pub payload: String,
+    pub proxy: String,
+}
+
 pub fn validate_rule_pair(rule_type: &str, payload: &str, proxy: &str) -> Result<(), String> {
     validate_rule_payload(rule_type, payload)?;
     validate_rule_proxy(proxy)
@@ -123,6 +131,7 @@ impl AppState {
                         s.rule_editor_targets = targets;
                         s.rule_editor_dirty = false;
                         s.rule_editor_error = None;
+                        s.rule_editor_session_gen = s.rule_editor_session_gen.wrapping_add(1);
                         s.profiles_ui.rule_editor_profile_id = Some(profile_id);
                         cx.notify();
                     }
@@ -146,6 +155,8 @@ impl AppState {
         cx.notify();
         normalize_moved_flags(&mut self.visual_rules, &self.visual_base_rules);
         let overrides = to_custom_rules(&self.visual_rules);
+        let saved_fp = Self::visual_rules_fingerprint(&self.visual_rules);
+        let session_gen = self.rule_editor_session_gen;
         let is_active = self.profiles_ui.active_id.as_deref() == Some(profile_id.as_str());
         let saved_profile_id = profile_id.clone();
         self.spawn_tokio(
@@ -167,9 +178,10 @@ impl AppState {
                 Ok::<(ProfileItem, usize), anyhow::Error>((updated, quarantined_count))
             },
             move |res, s, cx| {
+                let same_editor_open = s.rule_editor_session_gen == session_gen
+                    && s.profiles_ui.rule_editor_profile_id.as_deref()
+                        == Some(saved_profile_id.as_str());
                 s.rule_editor_saving = false;
-                let same_editor_open =
-                    s.profiles_ui.rule_editor_profile_id.as_deref() == Some(saved_profile_id.as_str());
                 match res {
                     Ok((updated, quarantined_count)) => {
                         let updated_rules = updated.custom_rules.clone();
@@ -177,12 +189,19 @@ impl AppState {
                         if same_editor_open {
                             let merged =
                                 merge_rule_overrides(&s.visual_base_rules, &updated_rules);
-                            s.visual_rules_initial_fingerprint =
-                                Self::visual_rules_fingerprint(&merged);
-                            s.visual_rules = merged;
-                            s.rule_editor_dirty = false;
-                            s.rule_editor_error = None;
-                            s.finish_close("prof-rule-ed-backdrop");
+                            let persisted_fp = Self::visual_rules_fingerprint(&merged);
+                            let draft_unchanged =
+                                Self::visual_rules_fingerprint(&s.visual_rules) == saved_fp;
+                            s.visual_rules_initial_fingerprint = persisted_fp;
+                            if draft_unchanged {
+                                s.visual_rules = merged;
+                                s.rule_editor_dirty = false;
+                                s.rule_editor_error = None;
+                                s.finish_close("prof-rule-ed-backdrop");
+                            } else {
+                                s.rule_editor_error = None;
+                                s.sync_rule_editor_dirty();
+                            }
                         }
                         if quarantined_count > 0 {
                             let count_s = quarantined_count.to_string();
@@ -280,78 +299,165 @@ impl AppState {
     }
 
     /// Save split-tunneling process rules into active profile's `custom_rules` non-destructively!
+    /// Reconciles by existing rule ID so untouched rules preserve ID, order, and extra params.
     pub fn save_split_tunneling_rules(
         &mut self,
-        entries: Vec<(String, String, String)>, // (rule_type: PROCESS-NAME|PROCESS-PATH, payload, proxy)
+        profile_id: String,
+        entries: Vec<SplitTunnelEntry>,
         cx: &mut Context<Self>,
     ) {
-        let Some(active_id) = self.profiles_ui.active_id.clone() else {
+        if self.split_tunnel_saving {
+            return;
+        }
+        if self.profiles_ui.active_id.as_deref() != Some(profile_id.as_str()) {
             let msg = cx.t("connections", "noActiveProfile");
             self.push_toast(msg, ToastKind::Warning, cx);
             return;
-        };
-        for (rt, payload, proxy) in &entries {
-            if let Err(err) = validate_rule_pair(rt, payload, proxy) {
+        }
+        for entry in &entries {
+            if let Err(err) = validate_rule_pair(&entry.rule_type, &entry.payload, &entry.proxy) {
                 self.push_toast(err, ToastKind::Error, cx);
                 return;
             }
         }
-        self.spawn_tokio_ok(
+        self.split_tunnel_saving = true;
+        cx.notify();
+        self.spawn_tokio(
             cx,
             move |services| async move {
-                services
+                use std::collections::{HashMap, HashSet};
+                if let Some(existing_prof) = services.profiles.get_profile_by_id(&profile_id).await {
+                    let managed: HashMap<&str, &qzyrium_core::CustomRuleItem> = existing_prof
+                        .custom_rules
+                        .iter()
+                        .filter(|r| is_managed_split_rule(r))
+                        .map(|r| (r.id.as_str(), r))
+                        .collect();
+                    let unchanged = managed.len() == entries.len()
+                        && entries.iter().all(|e| {
+                            e.id.as_deref()
+                                .and_then(|id| managed.get(id))
+                                .is_some_and(|r| {
+                                    r.rule_type == e.rule_type
+                                        && r.payload == e.payload.trim()
+                                        && r.proxy == e.proxy.trim()
+                                })
+                        });
+                    if unchanged {
+                        return Ok::<(ProfileItem, bool), anyhow::Error>((existing_prof, false));
+                    }
+                }
+                let updated = services
                     .profiles
-                    .mutate_custom_rules(&active_id, move |rules| {
-                        let removed_offsets: Vec<Option<usize>> = rules
-                            .iter()
-                            .filter(|r| is_managed_split_rule(r))
-                            .map(|r| r.offset)
-                            .collect();
-                        rules.retain(|r| !is_managed_split_rule(r));
+                    .mutate_custom_rules(&profile_id, move |rules| {
+                        let mut kept_by_id: HashMap<String, SplitTunnelEntry> = HashMap::new();
+                        let mut added: Vec<SplitTunnelEntry> = Vec::new();
+                        for e in entries {
+                            if let Some(ref id) = e.id {
+                                kept_by_id.insert(id.clone(), e);
+                            } else {
+                                added.push(e);
+                            }
+                        }
 
-                        let new_count = entries.len();
+                        // Remove only managed split rules whose IDs were deleted by the user.
+                        let mut removed_offsets: Vec<usize> = Vec::new();
+                        let mut retained_ids: HashSet<String> = HashSet::new();
+                        rules.retain_mut(|r| {
+                            if !is_managed_split_rule(r) {
+                                return true;
+                            }
+                            if let Some(next) = kept_by_id.get(&r.id) {
+                                retained_ids.insert(r.id.clone());
+                                let new_payload = next.payload.trim().to_string();
+                                let new_proxy = next.proxy.trim().to_string();
+                                if r.rule_type != next.rule_type
+                                    || r.payload != new_payload
+                                    || r.proxy != new_proxy
+                                {
+                                    r.rule_type = next.rule_type.clone();
+                                    r.payload = new_payload;
+                                    r.proxy = new_proxy;
+                                    r.validation_error = None;
+                                }
+                                true
+                            } else {
+                                if r.position.as_deref() != Some("bottom") {
+                                    if let Some(off) = r.offset {
+                                        removed_offsets.push(off);
+                                    }
+                                }
+                                false
+                            }
+                        });
+
+                        // If an entry carried an ID that no longer exists on disk, treat it as newly added.
+                        for (id, entry) in kept_by_id {
+                            if !retained_ids.contains(&id) {
+                                added.push(entry);
+                            }
+                        }
+
+                        if removed_offsets.is_empty() && added.is_empty() {
+                            return;
+                        }
+
+                        // Adjust top-positioned offsets in one pass using sorted removed offsets.
+                        removed_offsets.sort_unstable();
+                        let added_len = added.len();
                         for existing in rules.iter_mut() {
                             if existing.position.as_deref() != Some("bottom") {
                                 if let Some(off) = existing.offset {
-                                    let removed_before = removed_offsets
-                                        .iter()
-                                        .filter(|ro| ro.is_none_or(|v| v < off))
-                                        .count();
+                                    let removed_before =
+                                        removed_offsets.partition_point(|&ro| ro < off);
                                     existing.offset =
-                                        Some(off.saturating_sub(removed_before) + new_count);
+                                        Some(off.saturating_sub(removed_before) + added_len);
                                 }
                             }
                         }
 
-                        for (idx, (rt, payload, proxy)) in entries.into_iter().enumerate() {
-                            rules.insert(
-                                idx,
-                                qzyrium_core::CustomRuleItem {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    rule_type: rt,
-                                    payload: payload.trim().to_string(),
-                                    proxy: proxy.trim().to_string(),
-                                    additional_params: Vec::new(),
-                                    position: Some("top".into()),
-                                    offset: Some(idx),
-                                    source_rule: None,
-                                    source_occurrence: None,
-                                    replacement_rule: None,
-                                    is_deleted: false,
-                                    enabled: true,
-                                    validation_error: None,
-                                },
-                            );
+                        let mut new_rules: Vec<qzyrium_core::CustomRuleItem> = added
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, e)| qzyrium_core::CustomRuleItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                rule_type: e.rule_type,
+                                payload: e.payload.trim().to_string(),
+                                proxy: e.proxy.trim().to_string(),
+                                additional_params: Vec::new(),
+                                position: Some("top".into()),
+                                offset: Some(idx),
+                                source_rule: None,
+                                source_occurrence: None,
+                                replacement_rule: None,
+                                is_deleted: false,
+                                enabled: true,
+                                validation_error: None,
+                            })
+                            .collect();
+                        if !new_rules.is_empty() {
+                            new_rules.append(rules);
+                            *rules = new_rules;
                         }
                     })
-                    .await
+                    .await?;
+                Ok::<(ProfileItem, bool), anyhow::Error>((updated, true))
             },
             |res, s, cx| {
-                if let Some(updated) = res {
-                    s.upsert_profile_item(updated);
-                    let msg = cx.t("rules", "splitTunnelingSaved");
-                    s.push_toast(msg, ToastKind::Success, cx);
-                    s.reload_core_if_running(cx);
+                s.split_tunnel_saving = false;
+                match res {
+                    Ok((updated, changed)) => {
+                        s.upsert_profile_item(updated);
+                        s.finish_close("split-tunnel-backdrop");
+                        if changed {
+                            let msg = cx.t("rules", "splitTunnelingSaved");
+                            s.push_toast(msg, ToastKind::Success, cx);
+                            s.reload_core_if_running(cx);
+                        }
+                    }
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
                 }
                 cx.notify();
             },

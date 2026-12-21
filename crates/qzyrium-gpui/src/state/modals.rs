@@ -414,6 +414,7 @@ impl AppState {
                 self.connections_ui.selected_snapshot = None;
             }
             "prof-rule-ed-backdrop" => {
+                self.rule_editor_session_gen = self.rule_editor_session_gen.wrapping_add(1);
                 self.profiles_ui.rule_editor_profile_id = None;
                 self.visual_base_rules = Default::default();
                 self.visual_rules = Default::default();

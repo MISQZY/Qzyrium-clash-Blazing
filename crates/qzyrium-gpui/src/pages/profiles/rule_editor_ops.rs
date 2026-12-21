@@ -298,6 +298,50 @@ impl ProfilesPageView {
         .detach();
     }
 
+    pub(super) fn commit_inline_edit_if_changed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(edit_id) = self.editing_rule_id.clone() else {
+            return true;
+        };
+        let is_match = self.edit_rule_type.trim().eq_ignore_ascii_case("MATCH");
+        let payload = if is_match {
+            String::new()
+        } else {
+            self.edit_rule_payload_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string()
+        };
+        let proxy = self.edit_rule_proxy.trim().to_string();
+        let rule_type_name = self.edit_rule_type.trim().to_string();
+        let differs = self
+            .state
+            .read(cx)
+            .visual_rules
+            .iter()
+            .find(|r| r.id == edit_id)
+            .is_some_and(|item| {
+                inline_edit_differs(
+                    item,
+                    &rule_type_name,
+                    &payload,
+                    &proxy,
+                    self.edit_rule_no_resolve,
+                    self.edit_rule_src,
+                )
+            });
+        if differs {
+            self.apply_inline_rule_edit(&edit_id, window, cx)
+        } else {
+            self.editing_rule_id = None;
+            true
+        }
+    }
+
     pub(super) fn begin_inline_rule_edit(
         &mut self,
         rule_id: &str,
@@ -305,6 +349,16 @@ impl ProfilesPageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.state.read(cx).rule_editor_saving {
+            return;
+        }
+        let prev_id = self
+            .editing_rule_id
+            .clone()
+            .filter(|id| id.as_str() != rule_id);
+        if prev_id.is_some() && !self.commit_inline_edit_if_changed(window, cx) {
+            return;
+        }
         let Some(r) = self
             .state
             .read(cx)
@@ -315,10 +369,6 @@ impl ProfilesPageView {
         else {
             return;
         };
-        let prev_id = self
-            .editing_rule_id
-            .clone()
-            .filter(|id| id.as_str() != rule_id);
         // Preserve existing rule proxy target even if it comes from a proxy-provider or external group
         self.state.update(cx, |s, _| {
             if !r.proxy.trim().is_empty() && !s.rule_editor_targets.iter().any(|t| t == &r.proxy) {

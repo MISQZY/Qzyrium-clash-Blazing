@@ -149,6 +149,9 @@ impl ProfilesPageView {
                                     !yaml_mode,
                                     true,
                                     cx.listener(|this, _, _, cx| {
+                                        if this.state.read(cx).rule_editor_saving {
+                                            return;
+                                        }
                                         if this.rule_yaml_mode {
                                             let yaml =
                                                 this.rule_yaml_input.read(cx).value().to_string();
@@ -192,7 +195,13 @@ impl ProfilesPageView {
                                     yaml_mode,
                                     true,
                                     cx.listener(|this, _, window, cx| {
+                                        if this.state.read(cx).rule_editor_saving {
+                                            return;
+                                        }
                                         if !this.rule_yaml_mode {
+                                            if !this.commit_inline_edit_if_changed(window, cx) {
+                                                return;
+                                            }
                                             let yaml = serialize_rules_to_yaml(
                                                 &this.state.read(cx).visual_rules,
                                             );

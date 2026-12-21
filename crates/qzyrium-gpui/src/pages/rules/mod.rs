@@ -52,7 +52,8 @@ pub struct RulesPageView {
     provider_index: Option<Arc<RuleProviderIndex>>,
     provider_load_key: Option<(u64, Option<String>)>,
     matcher_cache: Option<(RuleMatcherCacheKey, Option<RuleMatchResult>)>,
-    split_entries: Vec<(String, String, String)>, // (PROCESS-NAME|PROCESS-PATH, payload, route)
+    split_entries: Vec<crate::state::rules::SplitTunnelEntry>,
+    split_profile_id: Option<String>,
     split_route_idx: usize,
     rows: ListState,
     filter_key: Option<(u64, String, String)>,
@@ -117,6 +118,7 @@ impl RulesPageView {
             provider_load_key: None,
             matcher_cache: None,
             split_entries: Vec::new(),
+            split_profile_id: None,
             split_route_idx: 0,
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
             filter_key: None,
@@ -283,14 +285,14 @@ impl Render for RulesPageView {
                                         .custom_rules
                                         .iter()
                                         .filter(|r| is_managed_split_rule(r))
-                                        .map(|r| {
-                                            (
-                                                r.rule_type.clone(),
-                                                r.payload.clone(),
-                                                r.proxy.clone(),
-                                            )
+                                        .map(|r| crate::state::rules::SplitTunnelEntry {
+                                            id: Some(r.id.clone()),
+                                            rule_type: r.rule_type.clone(),
+                                            payload: r.payload.clone(),
+                                            proxy: r.proxy.clone(),
                                         })
                                         .collect();
+                                    this.split_profile_id = Some(prof.id.clone());
                                     this.split_entries = entries;
                                     this.split_route_idx = 0;
                                     this.split_app_input

@@ -57,6 +57,9 @@ fn render_normal_row_actions(
                 },
                 move |_, cx| {
                     st_en.update(cx, |s, cx| {
+                        if s.rule_editor_saving {
+                            return;
+                        }
                         if let Some(item) = s.visual_rules.get_mut(orig_idx) {
                             item.enabled = !item.enabled;
                             s.sync_rule_editor_dirty();
@@ -75,6 +78,9 @@ fn render_normal_row_actions(
                     "arrow-up",
                     p_c.muted_foreground,
                     move |_, cx| {
+                        if st_up.read(cx).rule_editor_saving {
+                            return;
+                        }
                         swap_visual_rules(&st_up, orig_idx, target_idx, cx);
                     },
                 )
@@ -89,6 +95,9 @@ fn render_normal_row_actions(
                     "arrow-down",
                     p_c.muted_foreground,
                     move |_, cx| {
+                        if st_dn.read(cx).rule_editor_saving {
+                            return;
+                        }
                         swap_visual_rules(&st_dn, orig_idx, target_idx, cx);
                     },
                 )
@@ -108,6 +117,9 @@ fn render_normal_row_actions(
                 move |window, cx| {
                     let mut removed_or_deleted = false;
                     st_del.update(cx, |s, cx| {
+                        if s.rule_editor_saving {
+                            return;
+                        }
                         if let Some(p_idx) = s.visual_rules.iter().position(|x| x.id == rule_id_del)
                         {
                             if s.visual_rules[p_idx].is_custom
@@ -226,6 +238,9 @@ pub(super) fn render_normal_rule_row(
                         return;
                     }
                     st_drop.update(cx, |s, cx| {
+                        if s.rule_editor_saving {
+                            return;
+                        }
                         let len = s.visual_rules.len();
                         if from < len && to < len {
                             let mut moved = s.visual_rules.remove(from);

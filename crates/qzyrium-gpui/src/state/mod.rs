@@ -36,6 +36,13 @@ pub(super) type SettingsWriteTx = tokio::sync::mpsc::UnboundedSender<(
     tokio::sync::oneshot::Sender<anyhow::Result<(u64, Value)>>,
 )>;
 
+
+pub(crate) struct ProxySelectFlight {
+    pub(crate) confirmed_now: String,
+    pub(crate) confirmed_setting: Option<Value>,
+    pub(crate) pending_proxy: Option<String>,
+}
+
 pub struct AppState {
     pub services: Arc<CoreServices>,
 
@@ -133,6 +140,7 @@ pub struct AppState {
     pub rule_editor_targets: Vec<String>,
     pub rule_editor_dirty: bool,
     pub rule_editor_saving: bool,
+    pub(crate) rule_editor_session_gen: u64,
     pub rule_editor_error: Option<String>,
 
     // Logs (dual source, O(1) ring buffer)
@@ -150,6 +158,7 @@ pub struct AppState {
     pub config_preview_diff: bool,
     pub config_preview_side_by_side: bool,
     pub split_tunnel_open: bool,
+    pub split_tunnel_saving: bool,
     pub rule_matcher_open: bool,
 
     // Overlays, themes & localizations
@@ -310,6 +319,7 @@ impl AppState {
             ],
             rule_editor_dirty: false,
             rule_editor_saving: false,
+            rule_editor_session_gen: 0,
             rule_editor_error: None,
             logs: VecDeque::with_capacity(512),
             app_logs: VecDeque::with_capacity(256),
@@ -323,6 +333,7 @@ impl AppState {
             config_preview_diff: false,
             config_preview_side_by_side: true,
             split_tunnel_open: false,
+            split_tunnel_saving: false,
             rule_matcher_open: false,
             toasts: Vec::new(),
             next_toast_id: 1,
