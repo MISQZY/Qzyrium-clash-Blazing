@@ -121,9 +121,12 @@ impl DesktopBridgeHooks {
         #[cfg(windows)]
         {
             let stop_res = self.stop_core_impl().await;
-            let _ =
-                DesktopSysProxy::restore_if_owned_by(std::process::id(), Some(&self.data_dir));
-            win_sys::stop_proxy_watchdog();
+            let data_dir = self.data_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = DesktopSysProxy::restore_if_owned_by(std::process::id(), Some(&data_dir));
+                win_sys::stop_proxy_watchdog();
+            })
+            .await;
             stop_res
         }
         #[cfg(not(windows))]
@@ -362,4 +365,108 @@ impl DesktopHooks for DesktopBridgeHooks {
         self.shutting_down
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
+
+    fn open_path(&self, path: PathBuf) -> Result<()> {
+        let canonical = std::fs::canonicalize(&path).map_err(|e| {
+            anyhow::anyhow!(
+                "Path does not exist or cannot be accessed ({}): {e}",
+                path.display()
+            )
+        })?;
+        let is_allowed = canonical.is_dir()
+            || std::fs::canonicalize(&self.data_dir)
+                .is_ok_and(|data_root| canonical.starts_with(&data_root));
+        anyhow::ensure!(
+            is_allowed,
+            "Refusing to open path outside data directory: {}",
+            canonical.display()
+        );
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } == 0 {
+            anyhow::bail!("Refusing to open paths in a desktop shell while running as root");
+        }
+        let target = canonical.to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let target = target.strip_prefix(r"\\?\").unwrap_or(&target).to_string();
+        spawn_platform_open(target);
+        Ok(())
+    }
+
+    fn open_external_url(&self, url: String) -> Result<()> {
+        let target = qzyrium_core::net::validate_external_open_url(&url)?;
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } == 0 {
+            anyhow::bail!("Refusing to launch external browser while running as root");
+        }
+        spawn_platform_open(target);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn windows_explorer_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let candidate = root.join("explorer.exe");
+    if candidate.is_file() {
+        candidate
+    } else {
+        PathBuf::from(r"C:\Windows\explorer.exe")
+    }
+}
+
+fn spawn_platform_open(target: String) {
+    // Never invoke ShellExecuteW synchronously on the GPUI UI thread: Win32 shell calls
+    // can pump nested window messages and re-enter GPUI while App RefCell is mutably borrowed.
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            if is_elevated() {
+                let explorer = windows_explorer_exe();
+                if let Err(e) = std::process::Command::new(&explorer).arg(&target).spawn() {
+                    warn!(
+                        "Failed to open {:?} via {}: {}",
+                        target,
+                        explorer.display(),
+                        e
+                    );
+                }
+            } else {
+                use windows::core::{w, HSTRING};
+                use windows::Win32::UI::Shell::ShellExecuteW;
+                use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+                let wide_target = HSTRING::from(target.as_str());
+                let rc = unsafe {
+                    ShellExecuteW(None, w!("open"), &wide_target, None, None, SW_SHOWNORMAL).0
+                        as isize
+                };
+                if rc <= 32 {
+                    warn!("ShellExecuteW failed for {:?} (code {})", target, rc);
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Err(e) = std::process::Command::new("/usr/bin/open")
+                .arg(&target)
+                .spawn()
+            {
+                warn!("Failed to open {:?}: {}", target, e);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match qzyrium_core::process::find_unix_bin(&["/usr/bin/xdg-open", "xdg-open"]) {
+                Some(bin) => {
+                    if let Err(e) = std::process::Command::new(bin).arg(&target).spawn() {
+                        warn!("Failed to open {:?}: {}", target, e);
+                    }
+                }
+                None => warn!("xdg-open not found; cannot open {:?}", target),
+            }
+        }
+    });
 }

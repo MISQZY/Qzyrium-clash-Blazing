@@ -340,14 +340,16 @@ fn write_kde_snapshot(kwrite: &Path, target: &ProxyRecoverySnapshot) -> Result<(
     }
 
     // Notify running KDE KIO workers to reload proxy configuration immediately.
-    let _ = std::process::Command::new("dbus-send")
-        .args([
-            "--type=signal",
-            "/KIO/Scheduler",
-            "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
-            "string:",
-        ])
-        .status();
+    if let Some(dbus_send) = find_unix_bin(&["/usr/bin/dbus-send", "dbus-send"]) {
+        let _ = std::process::Command::new(dbus_send)
+            .args([
+                "--type=signal",
+                "/KIO/Scheduler",
+                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                "string:",
+            ])
+            .status();
+    }
     Ok(())
 }
 

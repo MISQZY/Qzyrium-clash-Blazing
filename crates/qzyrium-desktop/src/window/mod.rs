@@ -293,18 +293,18 @@ pub(crate) fn spawn_window_coordinator(
                         warn!("Failed to attach GPU for tray popup: {e}");
                         continue;
                     }
-                    let scale = main_win
-                        .as_ref()
-                        .and_then(|h| h.update(cx, |_, w, _| w.scale_factor()).ok())
-                        .unwrap_or_else(popup_controller::fallback_scale_factor)
-                        .max(1.0);
-
                     let rect = PhysicalTrayRect {
                         x,
                         y,
                         width,
                         height,
                     };
+                    let fallback_scale = main_win
+                        .as_ref()
+                        .and_then(|h| h.update(cx, |_, w, _| w.scale_factor()).ok())
+                        .unwrap_or_else(popup_controller::fallback_scale_factor)
+                        .max(1.0);
+                    let scale = popup_controller::resolve_scale_for_tray_rect(rect, fallback_scale);
                     let opened = cx.update(|cx| {
                         open_tray_popup(
                             state_entity.clone(),
@@ -325,6 +325,7 @@ pub(crate) fn spawn_window_coordinator(
                             handle,
                             popup_view,
                             rect,
+                            scale,
                             hover_gen.clone(),
                             my_gen,
                             state_entity.clone(),

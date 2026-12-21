@@ -54,7 +54,7 @@ pub(super) fn profile_switcher_items(
     }
     let selected_id = active_id
         .filter(|id| items.iter().any(|item| item.id == *id))
-        .unwrap_or(items[0].id.as_str())
+        .unwrap_or("")
         .to_string();
     let pairs = items
         .iter()
@@ -238,10 +238,10 @@ mod tests {
     }
 
     #[test]
-    fn profile_switcher_falls_back_to_first_when_active_missing_or_stale() {
+    fn profile_switcher_leaves_selection_empty_when_active_missing_or_stale() {
         let items = vec![make_profile("p1", "Alpha"), make_profile("p2", "Beta")];
         let expected = Some((
-            "p1".to_string(),
+            String::new(),
             vec![
                 ("p1".to_string(), "Alpha".to_string()),
                 ("p2".to_string(), "Beta".to_string()),

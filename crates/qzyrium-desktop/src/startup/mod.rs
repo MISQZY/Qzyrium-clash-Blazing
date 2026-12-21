@@ -59,6 +59,15 @@ fn set_auto_start_macos(enabled: bool, silent: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn escape_xdg_exec_path(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
+        .replace('%', "%%")
+}
+
 #[cfg(target_os = "linux")]
 fn set_auto_start_linux(enabled: bool, silent: bool) -> Result<()> {
     let config_dir = std::env::var_os("XDG_CONFIG_HOME")
@@ -81,11 +90,7 @@ fn set_auto_start_linux(enabled: bool, silent: bool) -> Result<()> {
         Some(appimage) => appimage,
         None => std::env::current_exe()?,
     };
-    let escaped_exe = exe
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
+    let escaped_exe = escape_xdg_exec_path(&exe.to_string_lossy());
     let exec_line = if silent {
         format!("\"{}\" --silent", escaped_exe)
     } else {
@@ -131,4 +136,17 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
 pub fn refresh_auto_start_exe_path() {
     #[cfg(windows)]
     windows::refresh_auto_start_exe_path();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_xdg_exec_path;
+
+    #[test]
+    fn escapes_xdg_exec_metacharacters() {
+        assert_eq!(
+            escape_xdg_exec_path(r#"/opt/app "1"/$HOME/`id`/100%\bin"#),
+            r#"/opt/app \"1\"/\$HOME/\`id\`/100%%\\bin"#
+        );
+    }
 }

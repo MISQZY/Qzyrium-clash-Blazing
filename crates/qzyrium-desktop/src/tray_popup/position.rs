@@ -93,6 +93,51 @@ pub mod win_hover {
         }
     }
 
+    pub fn scale_factor_for_point_physical(px: i32, py: i32) -> f32 {
+        use std::sync::OnceLock;
+        use windows::core::{s, w};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+        const MONITOR_DEFAULTTONEAREST: u32 = 2;
+        const MDT_EFFECTIVE_DPI: i32 = 0;
+
+        type GetDpiForMonitorFn = unsafe extern "system" fn(
+            hmonitor: isize,
+            dpi_type: i32,
+            dpi_x: *mut u32,
+            dpi_y: *mut u32,
+        ) -> i32;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
+        }
+
+        static GET_DPI_FOR_MONITOR: OnceLock<Option<GetDpiForMonitorFn>> = OnceLock::new();
+        let get_dpi = *GET_DPI_FOR_MONITOR.get_or_init(|| unsafe {
+            let module = LoadLibraryW(w!("shcore.dll")).ok()?;
+            let proc = GetProcAddress(module, s!("GetDpiForMonitor"))?;
+            Some(core::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetDpiForMonitorFn,
+            >(proc))
+        });
+
+        if let Some(func) = get_dpi {
+            let mon = unsafe { MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTONEAREST) };
+            if mon != 0 {
+                let mut dpi_x = 0u32;
+                let mut dpi_y = 0u32;
+                if unsafe { func(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) } == 0
+                    && dpi_x >= 96
+                {
+                    return (dpi_x as f32 / 96.0).max(1.0);
+                }
+            }
+        }
+        system_scale_factor()
+    }
+
     pub fn cursor_pos_physical() -> Option<(f64, f64)> {
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_ok() {

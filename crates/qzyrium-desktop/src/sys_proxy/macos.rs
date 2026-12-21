@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tracing::info;
 
+const NETWORKSETUP_BIN: &str = "/usr/sbin/networksetup";
+
 fn run_networksetup(args: &[&str]) -> Result<String> {
-    let output = std::process::Command::new("networksetup")
+    let output = std::process::Command::new(NETWORKSETUP_BIN)
         .args(args)
         .output()?;
     if !output.status.success() {
@@ -168,8 +170,32 @@ fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Re
         let (host_clean, port) = split_proxy_endpoint(server);
         run_networksetup(&["-setautoproxystate", svc, "off"])?;
         run_networksetup(&["-setwebproxy", svc, host_clean, port])?;
-        run_networksetup(&["-setsecurewebproxy", svc, host_clean, port])?;
-        run_networksetup(&["-setsocksfirewallproxy", svc, host_clean, port])?;
+        match target.secure_proxy_enable {
+            Some(1) => {
+                let sec_server = target.secure_proxy_server.as_deref().unwrap_or(server);
+                let (h, p) = split_proxy_endpoint(sec_server);
+                run_networksetup(&["-setsecurewebproxy", svc, h, p])?;
+            }
+            Some(_) => {
+                run_networksetup(&["-setsecurewebproxystate", svc, "off"])?;
+            }
+            None => {
+                run_networksetup(&["-setsecurewebproxy", svc, host_clean, port])?;
+            }
+        }
+        match target.socks_proxy_enable {
+            Some(1) => {
+                let socks_server = target.socks_proxy_server.as_deref().unwrap_or(server);
+                let (h, p) = split_proxy_endpoint(socks_server);
+                run_networksetup(&["-setsocksfirewallproxy", svc, h, p])?;
+            }
+            Some(_) => {
+                run_networksetup(&["-setsocksfirewallproxystate", svc, "off"])?;
+            }
+            None => {
+                run_networksetup(&["-setsocksfirewallproxy", svc, host_clean, port])?;
+            }
+        }
         write_macos_bypass_domains(svc, &target.proxy_override)?;
     } else {
         run_networksetup(&["-setwebproxystate", svc, "off"])?;

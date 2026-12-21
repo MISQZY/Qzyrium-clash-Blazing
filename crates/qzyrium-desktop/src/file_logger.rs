@@ -229,8 +229,26 @@ impl FileLogger {
 
     pub fn flush(&self) {
         let (ack_tx, ack_rx) = mpsc::channel();
-        if self.tx.send(LoggerCmd::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_secs(5));
+        let mut cmd = LoggerCmd::Flush(ack_tx);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.tx.try_send(cmd) {
+                Ok(()) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        let _ = ack_rx.recv_timeout(remaining);
+                    }
+                    break;
+                }
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    cmd = returned;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => break,
+            }
         }
     }
 }

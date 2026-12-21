@@ -7,6 +7,66 @@ use qzyrium_desktop::{
 };
 
 impl DesktopBridgeHooks {
+    /// Capture the currently applied system proxy from the recovery journal (if owned by this
+    /// process) so a failed hot-reload can restore it after a pre-reload `clear_proxy()`.
+    pub(super) async fn snapshot_active_sys_proxy(
+        &self,
+        current_settings: &serde_json::Value,
+        fallback_port: u16,
+    ) -> Option<(serde_json::Value, u16)> {
+        let journal_file = self.data_dir.join("system-proxy-recovery.json");
+        let bytes = tokio::fs::read(&journal_file).await.ok()?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        if let Some(pid) = json["owner_pid"].as_u64() {
+            if pid != u64::from(std::process::id()) {
+                return None;
+            }
+        }
+        let applied = &json["applied"];
+        if applied["auto_config_url"]
+            .as_str()
+            .is_some_and(|u| !u.trim().is_empty())
+        {
+            let mut snap = current_settings.clone();
+            if !snap.is_object() {
+                snap = serde_json::json!({});
+            }
+            if !snap["sysProxy"].is_object() {
+                snap["sysProxy"] = serde_json::json!({});
+            }
+            snap["sysProxy"]["mode"] = serde_json::Value::String("pac".to_string());
+            return Some((snap, fallback_port));
+        }
+        if applied["proxy_enable"].as_u64() == Some(1) {
+            let server = applied["proxy_server"].as_str()?.trim();
+            let (host_part, port_part) = server.rsplit_once(':')?;
+            let host = host_part.trim().trim_matches(['[', ']']);
+            let port = port_part.trim().parse::<u16>().ok()?;
+            if host.is_empty() || port == 0 {
+                return None;
+            }
+            let bypass: Vec<String> = applied["proxy_override"]
+                .as_str()
+                .map(|ovr| {
+                    ovr.split(';')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let snap = serde_json::json!({
+                "sysProxy": {
+                    "mode": "manual",
+                    "host": host,
+                    "bypass": bypass,
+                }
+            });
+            return Some((snap, port));
+        }
+        None
+    }
+
     pub(super) async fn apply_sys_proxy_from_settings(
         &self,
         enable: bool,
@@ -20,7 +80,9 @@ impl DesktopBridgeHooks {
             })
             .await??;
             #[cfg(windows)]
-            win_sys::stop_proxy_watchdog();
+            {
+                let _ = tokio::task::spawn_blocking(win_sys::stop_proxy_watchdog).await;
+            }
             *self.pac_server.lock().await = None;
             return Ok(());
         }
@@ -63,7 +125,11 @@ impl DesktopBridgeHooks {
                 })
                 .await?;
                 if res.is_ok() {
-                    win_sys::ensure_proxy_watchdog_spawned(&self.data_dir);
+                    let dir_wd = self.data_dir.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        win_sys::ensure_proxy_watchdog_spawned(&dir_wd);
+                    })
+                    .await;
                 }
                 res
             }
@@ -81,7 +147,13 @@ impl DesktopBridgeHooks {
             })
             .await??;
             #[cfg(windows)]
-            win_sys::ensure_proxy_watchdog_spawned(&self.data_dir);
+            {
+                let dir_wd = self.data_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    win_sys::ensure_proxy_watchdog_spawned(&dir_wd);
+                })
+                .await;
+            }
             *self.pac_server.lock().await = None;
             Ok(())
         }
@@ -93,7 +165,7 @@ impl DesktopBridgeHooks {
             let res = self
                 .apply_sys_proxy_from_settings(false, &serde_json::Value::Null, 0)
                 .await;
-            win_sys::stop_proxy_watchdog();
+            let _ = tokio::task::spawn_blocking(win_sys::stop_proxy_watchdog).await;
             res
         }
         #[cfg(not(windows))]

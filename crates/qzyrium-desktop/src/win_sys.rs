@@ -129,10 +129,7 @@ unsafe extern "system" fn session_end_wndproc(
         DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION,
     };
     match msg {
-        WM_QUERYENDSESSION => {
-            perform_emergency_proxy_cleanup();
-            LRESULT(1)
-        }
+        WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wparam.0 != 0 {
                 perform_emergency_proxy_cleanup();

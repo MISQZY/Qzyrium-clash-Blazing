@@ -16,7 +16,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 #[cfg(windows)]
 use tracing::info;
-#[cfg(windows)]
 use tracing::warn;
 
 impl DesktopBridgeHooks {
@@ -108,7 +107,7 @@ impl DesktopBridgeHooks {
         let proxy_result = self.clear_proxy().await;
         #[cfg(windows)]
         {
-            win_sys::stop_proxy_watchdog();
+            let _ = tokio::task::spawn_blocking(win_sys::stop_proxy_watchdog).await;
             let was_service = self.using_service.load(std::sync::atomic::Ordering::SeqCst);
             if let Err(e) = self.stop_service_core_if_running(was_service).await {
                 warn!("Failed to stop Qzyrium TUN Service core: {e}");
@@ -214,7 +213,7 @@ impl DesktopBridgeHooks {
             .await?;
         if !is_reload || !was_using_service {
             let _ = self.clear_proxy().await;
-            win_sys::stop_proxy_watchdog();
+            let _ = tokio::task::spawn_blocking(win_sys::stop_proxy_watchdog).await;
             self.supervisor.stop_graceful(&self.api_client).await?;
             self.mark_core_stopped();
         }
@@ -387,17 +386,30 @@ impl DesktopBridgeHooks {
             let _ = self.clear_proxy().await;
         }
 
-        // Validate candidate config via `mihomo -t` before replacing active config.yaml
+        async fn rollback_staged_config(stager: ConfigStager, had_backup: bool) {
+            if had_backup {
+                let _ = tokio::task::spawn_blocking(move || stager.rollback()).await;
+            } else {
+                stager.cleanup_backup();
+            }
+        }
+
+        // Validate candidate config via `mihomo -t` before replacing active config.yaml.
+        // Keep the `.prev` backup until `wait_controller_ready` succeeds so failures roll back cleanly.
         let stager = self.stage_and_validate_candidate(rendered).await?;
-        let _ = self.promote_staged(&stager).await?;
-        stager.cleanup_backup();
+        let had_backup = self.promote_staged(&stager).await?;
 
         self.supervisor
             .set_low_memory_mode(s["general"]["lowMemoryMode"].as_bool().unwrap_or(false));
         self.api_client.reconfigure(controller_port, secret);
-        self.supervisor
+        if let Err(e) = self
+            .supervisor
             .start_with_controller(&self.run_dir, &self.config_path, Some(controller_port))
-            .await?;
+            .await
+        {
+            rollback_staged_config(stager, had_backup).await;
+            return Err(e);
+        }
 
         if let Err(e) = self
             .supervisor
@@ -405,8 +417,10 @@ impl DesktopBridgeHooks {
             .await
         {
             let _ = self.supervisor.stop_graceful(&self.api_client).await;
+            rollback_staged_config(stager, had_backup).await;
             return Err(e);
         }
+        stager.cleanup_backup();
 
         self.mark_core_started(None);
         self.restore_saved_proxy_selections(&s).await;
@@ -476,14 +490,33 @@ impl DesktopBridgeHooks {
         // Validate candidate BEFORE touching system proxy or the live `config.yaml`!
         let stager = self.stage_and_validate_candidate(rendered).await?;
 
-        // Clear System Proxy BEFORE activating TUN to prevent transient routing loops
-        if tun_enable {
+        // Clear System Proxy BEFORE activating TUN to prevent transient routing loops,
+        // snapshotting the active proxy so we can restore it if hot-reload fails while
+        // the old core remains running.
+        let prev_proxy_to_restore = if tun_enable {
+            let snap = self.snapshot_active_sys_proxy(&s, mixed_port).await;
             let _ = self.clear_proxy().await;
-        }
+            snap
+        } else {
+            None
+        };
 
         // Write validated config to `config.yaml` (keeping backup for rollback)
         // so Mihomo's active config path always points to `config.yaml`, never a deleted temp file.
-        let had_backup = self.promote_staged(&stager).await?;
+        let had_backup = match self.promote_staged(&stager).await {
+            Ok(had) => had,
+            Err(promote_err) => {
+                if let Some((prev_settings, prev_port)) = prev_proxy_to_restore {
+                    if let Err(e) = self
+                        .apply_sys_proxy_from_settings(true, &prev_settings, prev_port)
+                        .await
+                    {
+                        warn!("Failed to restore previous system proxy after stage promote failure: {e}");
+                    }
+                }
+                return Err(promote_err);
+            }
+        };
 
         let cfg_str = stager.active_path().to_string_lossy().to_string();
         if let Err(reload_err) = self.api_client.reload_config(&cfg_str).await {
@@ -493,6 +526,14 @@ impl DesktopBridgeHooks {
             }
             // If core is still alive and rejected hot-reload, keep the healthy core running!
             if self.supervisor.is_running().await {
+                if let Some((prev_settings, prev_port)) = prev_proxy_to_restore {
+                    if let Err(e) = self
+                        .apply_sys_proxy_from_settings(true, &prev_settings, prev_port)
+                        .await
+                    {
+                        warn!("Failed to restore previous system proxy after hot-reload failure: {e}");
+                    }
+                }
                 return Err(reload_err);
             }
             self.stop_core_impl().await?;

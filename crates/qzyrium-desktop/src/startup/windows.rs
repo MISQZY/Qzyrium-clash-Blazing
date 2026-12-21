@@ -138,6 +138,8 @@ pub(super) fn set_auto_start_windows(enabled: bool, as_admin: bool, silent: bool
         } else {
             format!("<Arguments>{}</Arguments>", xml_escape(args))
         };
+        let user_sid = qzyrium_service::security::current_user_sid_string()?;
+        let user_sid_xml = xml_escape(&user_sid);
         let task_xml = format!(
             r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -145,10 +147,12 @@ pub(super) fn set_auto_start_windows(enabled: bool, as_admin: bool, silent: bool
     <LogonTrigger>
       <Enabled>true</Enabled>
       <Delay>PT3S</Delay>
+      <UserId>{user_sid_xml}</UserId>
     </LogonTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
+      <UserId>{user_sid_xml}</UserId>
       <LogonType>InteractiveToken</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>

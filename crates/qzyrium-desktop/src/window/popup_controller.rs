@@ -71,6 +71,20 @@ fn resolve_logical_work_area(
     }
 }
 
+pub(super) fn resolve_scale_for_tray_rect(rect: PhysicalTrayRect, fallback: f32) -> f32 {
+    #[cfg(windows)]
+    {
+        if rect.width > 0.0 && rect.height > 0.0 {
+            let cx_i = (rect.x + rect.width / 2.0).round() as i32;
+            let cy_i = (rect.y + rect.height / 2.0).round() as i32;
+            return tray_popup::win_hover::scale_factor_for_point_physical(cx_i, cy_i).max(1.0);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = rect;
+    fallback.max(1.0)
+}
+
 pub(super) fn open_tray_popup(
     state: gpui::Entity<qzyrium_gpui::AppState>,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
@@ -83,6 +97,7 @@ pub(super) fn open_tray_popup(
     gpui::Entity<tray_popup::TrayPopupView>,
 )> {
     ensure_fonts_registered(cx);
+    let scale = resolve_scale_for_tray_rect(rect, scale);
     let popup_w = tray_popup::TRAY_POPUP_WIDTH;
     let popup_h = tray_popup::TRAY_POPUP_HEIGHT;
     let popup_size = size(px(popup_w), px(popup_h));
@@ -157,6 +172,7 @@ pub(super) fn spawn_popup_auto_hide(
     handle: gpui::WindowHandle<Root>,
     popup_view: gpui::Entity<tray_popup::TrayPopupView>,
     rect: PhysicalTrayRect,
+    scale: f32,
     gen_watch: Arc<std::sync::atomic::AtomicU64>,
     my_gen: u64,
     st_watch: gpui::Entity<qzyrium_gpui::AppState>,
@@ -164,7 +180,7 @@ pub(super) fn spawn_popup_auto_hide(
     cx: &mut gpui::AsyncApp,
 ) {
     #[cfg(not(windows))]
-    let _ = (handle, rect, tx_hide);
+    let _ = (handle, rect, scale, tx_hide);
 
     // Auto-hide 200ms after cursor leaves both tray icon & popup window.
     // Refresh ONLY the popup view at 1Hz (never broadcast `AppState::notify`
@@ -173,6 +189,10 @@ pub(super) fn spawn_popup_auto_hide(
         #[cfg(windows)]
         let mut outside_ticks = 0u32;
         let mut tick_count = 0u32;
+        #[cfg(windows)]
+        let icon_pad = 14.0 * f64::from(scale.max(1.0));
+        #[cfg(windows)]
+        let popup_pad = 16.0 * f64::from(scale.max(1.0));
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(200))
@@ -200,7 +220,7 @@ pub(super) fn spawn_popup_auto_hide(
                     rect.y,
                     rect.width,
                     rect.height,
-                    14.0,
+                    icon_pad,
                 );
                 let pop_rect = handle
                     .update(cx, |_, window, _| {
@@ -209,7 +229,9 @@ pub(super) fn spawn_popup_auto_hide(
                     .ok()
                     .flatten();
                 let in_popup = pop_rect.is_some_and(|(px0, py0, pw, ph)| {
-                    tray_popup::win_hover::point_in_rect(cx_pos, cy_pos, px0, py0, pw, ph, 16.0)
+                    tray_popup::win_hover::point_in_rect(
+                        cx_pos, cy_pos, px0, py0, pw, ph, popup_pad,
+                    )
                 });
                 if in_icon || in_popup {
                     outside_ticks = 0;

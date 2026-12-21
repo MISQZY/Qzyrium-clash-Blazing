@@ -31,7 +31,9 @@ impl TrayPopupView {
             Some((active_id, pairs)) => {
                 let st_prof = self.state.clone();
                 let emoji_paths = self.state.read(cx).emoji_paths.clone();
-                emoji_select_pairs(
+                let active_is_empty = active_id.is_empty();
+                let active_for_cb = active_id.clone();
+                let select_el = emoji_select_pairs(
                     "tp-profile-select",
                     active_id,
                     pairs,
@@ -43,9 +45,35 @@ impl TrayPopupView {
                         disabled: props.busy,
                         ..Default::default()
                     },
-                    move |id, cx| st_prof.update(cx, |s, cx| s.activate_profile(id, cx)),
-                )
-                .into_any_element()
+                    move |id, cx| {
+                        if active_for_cb != id {
+                            st_prof.update(cx, |s, cx| s.activate_profile(id, cx));
+                        }
+                    },
+                );
+                if active_is_empty {
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(select_el)
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .pl(px(10.0))
+                                .pr(px(24.0))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(cx.t("dashboard", "noProfileSelected")),
+                        )
+                        .into_any_element()
+                } else {
+                    select_el.into_any_element()
+                }
             }
             None => div()
                 .text_sm()

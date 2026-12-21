@@ -121,7 +121,8 @@ struct TraySyncState {
     last_core_sig: Option<TrayCoreSig>,
     cached_labels: Option<TrayLabels>,
     last_proxies_ver: u64,
-    last_profile_sig: (usize, Option<String>, TunnelMode, String),
+    last_profiles: Vec<(String, String)>,
+    last_profile_sig: (Option<String>, TunnelMode, String),
 }
 
 impl TraySyncState {
@@ -211,15 +212,26 @@ impl TraySyncState {
             }
         }
 
+        let profiles_changed = self.last_profiles.len() != s.profiles_ui.items.len()
+            || self
+                .last_profiles
+                .iter()
+                .zip(s.profiles_ui.items.iter())
+                .any(|((id, name), item)| id != &item.id || name != &item.name);
         let prof_sig_changed = self.last_proxies_ver != s.proxies_version
-            || self.last_profile_sig.0 != s.profiles_ui.items.len()
-            || self.last_profile_sig.1 != s.profiles_ui.active_id
-            || self.last_profile_sig.2 != s.mode
-            || self.last_profile_sig.3 != prof_name;
+            || profiles_changed
+            || self.last_profile_sig.0 != s.profiles_ui.active_id
+            || self.last_profile_sig.1 != s.mode
+            || self.last_profile_sig.2 != prof_name;
         if prof_sig_changed {
             self.last_proxies_ver = s.proxies_version;
+            self.last_profiles = s
+                .profiles_ui
+                .items
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect();
             self.last_profile_sig = (
-                s.profiles_ui.items.len(),
                 s.profiles_ui.active_id.clone(),
                 s.mode,
                 prof_name.to_string(),
@@ -267,7 +279,8 @@ fn spawn_tray_state_sync(
         last_core_sig: None,
         cached_labels: None,
         last_proxies_ver: u64::MAX,
-        last_profile_sig: (usize::MAX, None, TunnelMode::Rule, String::new()),
+        last_profiles: Vec::new(),
+        last_profile_sig: (None, TunnelMode::Rule, String::new()),
     }));
 
     // Initial synchronous sync

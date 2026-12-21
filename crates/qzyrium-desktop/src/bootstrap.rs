@@ -1,7 +1,13 @@
 #[cfg(any(windows, target_os = "linux"))]
 use crate::paths::get_app_data_dir;
+#[cfg(unix)]
+use crate::hooks::DesktopBridgeHooks;
+#[cfg(unix)]
+use qzyrium_desktop::FileLogger;
 use qzyrium_desktop::TrayController;
 use std::path::Path;
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::Duration;
 #[cfg(target_os = "linux")]
 use tracing::info;
@@ -90,8 +96,11 @@ pub(crate) fn start_hidden(
 }
 
 #[cfg(unix)]
-pub(crate) fn spawn_unix_signal_handler(tokio_handle: &tokio::runtime::Handle, data_dir: &Path) {
-    let sig_dir = data_dir.to_path_buf();
+pub(crate) fn spawn_unix_signal_handler(
+    tokio_handle: &tokio::runtime::Handle,
+    hooks: Arc<DesktopBridgeHooks>,
+    file_logger: Arc<FileLogger>,
+) {
     tokio_handle.spawn(async move {
         use tokio::signal::unix::{signal, SignalKind};
         let mut sigterm = signal(SignalKind::terminate()).ok();
@@ -112,10 +121,18 @@ pub(crate) fn spawn_unix_signal_handler(tokio_handle: &tokio::runtime::Handle, d
                 }
             } => {}
         }
-        let _ = qzyrium_desktop::DesktopSysProxy::restore_if_owned_by(
-            std::process::id(),
-            Some(&sig_dir),
-        );
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            hooks.shutdown_and_restore_proxy(),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!("Cleanup on Unix signal reported error: {e}"),
+            Err(_) => warn!("Cleanup on Unix signal timed out after 5s"),
+        }
+        file_logger.flush();
+        qzyrium_desktop::elevation::stop_single_instance_ipc_server();
         std::process::exit(0);
     });
 }

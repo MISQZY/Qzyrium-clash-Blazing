@@ -174,8 +174,6 @@ pub(crate) fn run_app() -> Result<()> {
 
     let data_dir = get_app_data_dir();
     std::fs::create_dir_all(&data_dir)?;
-    #[cfg(unix)]
-    bootstrap::spawn_unix_signal_handler(&tokio_handle, &data_dir);
     bootstrap::spawn_update_artifact_cleanup(&tokio_handle, &data_dir);
 
     #[cfg(windows)]
@@ -262,6 +260,9 @@ pub(crate) fn run_app() -> Result<()> {
         core_only_tx,
     });
 
+    #[cfg(unix)]
+    bootstrap::spawn_unix_signal_handler(&tokio_handle, hooks.clone(), file_logger.clone());
+
     // Stop any orphaned Qzyrium TUN Service core asynchronously without blocking UI startup,
     // holding `hooks.operation` so autoConnect serializes cleanly behind this cleanup.
     #[cfg(windows)]
@@ -292,15 +293,16 @@ pub(crate) fn run_app() -> Result<()> {
 
     let pre_run_tray = bootstrap::init_pre_run_tray(&locale);
     let has_tray_pre = pre_run_tray.is_some();
+    let tray_expected = has_tray_pre || cfg!(target_os = "macos");
     let monitor = hooks.clone();
     let hidden = bootstrap::start_hidden(
-        has_tray_pre,
+        tray_expected,
         startup_deep_link.is_some(),
         std::env::args().skip(1),
-    ) || (has_tray_pre && startup_deep_link.is_none() && silent_setting);
+    ) || (tray_expected && startup_deep_link.is_none() && silent_setting);
 
     let popup_visible = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let initial_traffic_active = !hidden || (!tray_hover_window_init && has_tray_pre);
+    let initial_traffic_active = !hidden || (!tray_hover_window_init && tray_expected);
     let (traffic_active_tx, traffic_active_rx) =
         tokio::sync::watch::channel::<bool>(initial_traffic_active);
     let initial_service_logs_active = !hidden || log_cfg_init.conn_enabled;
@@ -456,6 +458,14 @@ pub(crate) fn run_app() -> Result<()> {
             initial_main_window,
             cx,
         );
+
+        // On macOS, if launched silently before NSStatusItem existed and TrayController::new
+        // failed, immediately transition out of Headless and open the main window so the user
+        // is never stranded with neither a window nor a menu bar icon.
+        #[cfg(target_os = "macos")]
+        if hidden && !has_tray {
+            let _ = ui_cmd_tx.send(UiWindowCmd::OpenMain(None));
+        }
 
         monitors::spawn_ui_monitors(
             &state_entity,

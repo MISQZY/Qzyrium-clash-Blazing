@@ -282,16 +282,22 @@ impl DesktopBridgeHooks {
         };
         let dir = channel_dir(&self.data_dir, &channel);
         tokio::fs::create_dir_all(&dir).await?;
-        let staging = tempfile::tempdir_in(&dir)?;
+        let dir_tmp = dir.clone();
+        let staging = tokio::task::spawn_blocking(move || tempfile::tempdir_in(&dir_tmp)).await??;
         let candidate = staging.path().join(core_binary_name());
-        download_and_install_core_for_source_with_proxy(
-            &download_url,
-            &source,
-            &candidate,
-            fallback_proxy.as_deref(),
-        )
-        .await?;
-        self.install_staged_core_binary(&dir, candidate).await
+        let res = async {
+            download_and_install_core_for_source_with_proxy(
+                &download_url,
+                &source,
+                &candidate,
+                fallback_proxy.as_deref(),
+            )
+            .await?;
+            self.install_staged_core_binary(&dir, candidate).await
+        }
+        .await;
+        let _ = tokio::task::spawn_blocking(move || drop(staging)).await;
+        res
     }
 
     pub(super) async fn import_local_core_binary_impl(
@@ -307,23 +313,29 @@ impl DesktopBridgeHooks {
         );
         let dir = channel_dir(&self.data_dir, "local");
         tokio::fs::create_dir_all(&dir).await?;
-        let staging = tempfile::tempdir_in(&dir)?;
+        let dir_tmp = dir.clone();
+        let staging = tokio::task::spawn_blocking(move || tempfile::tempdir_in(&dir_tmp)).await??;
         let candidate = staging.path().join(core_binary_name());
-        let src_clone = source_path.clone();
-        let cand_clone = candidate.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let copied = qzyrium_core::atomic::copy_file_atomic_with_limit(
-                &src_clone,
-                &cand_clone,
-                MAX_LOCAL_CORE_BYTES,
-                None,
-                true,
-            )?;
-            anyhow::ensure!(copied > 0, "Selected core binary size is invalid (max 200 MiB)");
-            Ok(())
-        })
-        .await??;
-        self.install_staged_core_binary(&dir, candidate).await
+        let res = async {
+            let src_clone = source_path.clone();
+            let cand_clone = candidate.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let copied = qzyrium_core::atomic::copy_file_atomic_with_limit(
+                    &src_clone,
+                    &cand_clone,
+                    MAX_LOCAL_CORE_BYTES,
+                    None,
+                    true,
+                )?;
+                anyhow::ensure!(copied > 0, "Selected core binary size is invalid (max 200 MiB)");
+                Ok(())
+            })
+            .await??;
+            self.install_staged_core_binary(&dir, candidate).await
+        }
+        .await;
+        let _ = tokio::task::spawn_blocking(move || drop(staging)).await;
+        res
     }
 
     pub(super) async fn switch_core_channel_impl(&self, channel: &str) -> Result<String> {
