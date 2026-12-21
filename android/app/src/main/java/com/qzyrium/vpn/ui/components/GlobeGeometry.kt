@@ -10,7 +10,7 @@ import android.graphics.Shader
 import androidx.compose.ui.graphics.Color
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
-import com.qzyrium.vpn.ui.theme.oklchColor
+import com.qzyrium.vpn.ui.theme.baseGlobeRouteColors
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -88,13 +88,9 @@ internal const val AUTO_ROTATE_SPEED = 0.11f // ~57s per full revolution on Andr
 internal const val REVEAL_SECONDS = 2.2f
 internal const val ARC_SEGS = 24
 
-internal val GLOBE_ROUTE_HUES = floatArrayOf(
-    149f, 210f, 38f, 285f, 345f, 180f, 82f, 250f, 15f, 315f, 120f, 200f,
-)
-
 internal fun globeRouteColor(index: Int, isDark: Boolean): Color {
-    val hue = GLOBE_ROUTE_HUES[Math.floorMod(index, GLOBE_ROUTE_HUES.size)]
-    return oklchColor(if (isDark) 0.76f else 0.56f, 0.17f, hue, 1f)
+    val colors = baseGlobeRouteColors(isDark)
+    return colors[Math.floorMod(index, colors.size)]
 }
 
 internal fun lonLatToVec(lon: Float, lat: Float): FloatArray {

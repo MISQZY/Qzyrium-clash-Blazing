@@ -27,7 +27,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.baseGlobeRouteColors
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.normalizeGlobeRouteColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -350,14 +352,17 @@ fun QzyriumGlobe(
     val glowMid = remember(connected, c.primary, c.mutedForeground) {
         c.primary.copy(alpha = if (connected) 0.06f else 0.0f)
     }
-    val activeDotColor = remember(c.primary, c.isDark) {
-        c.primary.copy(alpha = if (c.isDark) 0.84f else 0.72f)
+    val activeDotColor = remember(c.globeActive, c.isDark) {
+        c.globeActive.copy(alpha = if (c.isDark) 0.84f else 0.72f)
     }
     val inactiveDotColor = remember(c.mutedForeground) {
         c.mutedForeground.copy(alpha = 0.56f)
     }
-    val routeColorsArgb = remember(c.isDark) {
-        IntArray(GLOBE_ROUTE_HUES.size) { idx -> globeRouteColor(idx, c.isDark).toArgb() }
+    val routeColorsArgb = remember(c.globeRoutes, c.globeActive, c.globeSurface, c.isDark) {
+        val resolved = c.globeRoutes.ifEmpty {
+            normalizeGlobeRouteColors(baseGlobeRouteColors(c.isDark), c.globeActive, c.globeSurface, c.isDark)
+        }
+        IntArray(resolved.size) { idx -> resolved[idx].toArgb() }
     }
 
     Spacer(

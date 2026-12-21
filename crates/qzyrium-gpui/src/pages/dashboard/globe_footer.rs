@@ -3,7 +3,7 @@ use crate::components::globe::GlobeView;
 use crate::components::{app_tooltip, render_emoji_text};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
-use crate::theme::{QzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
+use crate::theme::{QzyriumPalette, mix_hsla};
 use gpui::{
     App, Div, Entity, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, px,
@@ -16,7 +16,6 @@ fn render_globe_routes_footer(
     layout: &DashboardLayout,
     cx: &App,
 ) -> Div {
-    let is_dark = p.mode == ThemeModeKind::Dark;
     let route_border_default = mix_hsla(p.foreground, 0.20, p.border);
     let s = state_entity.read(cx);
     let globe_routes = s.globe_locations.routes.clone();
@@ -59,7 +58,7 @@ fn render_globe_routes_footer(
                 .gap(px(6.0))
                 .overflow_y_scrollbar()
                 .children(globe_routes.into_iter().map(|route| {
-                    let rcol = globe_route_color(route.color_index, is_dark);
+                    let rcol = p.globe_route_color(route.color_index);
                     let is_pinned = pinned_route.as_deref() == Some(route.id.as_str());
                     let is_hovered = hovered_route.as_deref() == Some(route.id.as_str());
                     let rid_click = route.id.clone();

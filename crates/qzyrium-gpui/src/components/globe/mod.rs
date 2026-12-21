@@ -412,7 +412,7 @@ impl Render for GlobeView {
             self.last_frame_at = None;
         }
 
-        let p = cx.palette().clone();
+        let p = cx.palette();
         let is_dark = p.mode == ThemeModeKind::Dark;
         let camera = self.rendered_camera;
         let running = self.running;
@@ -481,6 +481,8 @@ impl Render for GlobeView {
         let rim_color = p.foreground.opacity(0.18);
         let glow_primary = p.globe_active.opacity(intensity);
         let origin_color = p.muted_foreground.opacity(0.60 * origin_markers);
+        let label_fg = p.foreground;
+        let globe_routes = Arc::clone(&p.globe_routes);
 
         let globe_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -611,7 +613,11 @@ impl Render for GlobeView {
                                 is_active,
                                 active_age,
                             );
-                            let route_color = globe_route_color(route.color_index, is_dark);
+                            let route_color = if globe_routes.is_empty() {
+                                globe_route_color(route.color_index, is_dark)
+                            } else {
+                                globe_routes[route.color_index % globe_routes.len()]
+                            };
                             let arc_base = route_color.opacity(frame.hop_base);
                             let tint = if has_highlight && !is_active {
                                 arc_base.opacity(0.35)
@@ -753,7 +759,7 @@ impl Render for GlobeView {
                         paint_labels(
                             &mut endpoints,
                             [ox + 8., oy + 8., ox + available - 8., oy + h - 140.],
-                            p.foreground,
+                            label_fg,
                             window,
                             cx,
                         );

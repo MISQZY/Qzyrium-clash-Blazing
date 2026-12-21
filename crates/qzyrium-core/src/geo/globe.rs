@@ -242,6 +242,9 @@ fn build_globe_routes(
         });
     }
     routes.retain(|route| route.is_chain_segment || !chained.contains(route.name.as_str()));
+    for (i, route) in routes.iter_mut().enumerate() {
+        route.color_index = i;
+    }
     (routes, pending_nodes)
 }
 
@@ -432,6 +435,33 @@ mod globe_tests {
         };
         assert_eq!(resolve(VpnMode::Global).routes[0].name, "Berlin → Tokyo");
         assert!(resolve(VpnMode::Direct).routes.is_empty());
+    }
+
+    #[test]
+    fn color_index_is_contiguous_after_pruning_chained_single_node() {
+        let servers = HashMap::from([("Berlin".into(), ("".into(), None))]);
+        let connections = [
+            connection(&["Berlin"]),
+            connection(&["Berlin"]),
+            connection(&["Berlin"]),
+            connection(&["Tokyo", "Berlin", "Selector"]),
+            connection(&["Tokyo", "Berlin", "Selector"]),
+            connection(&["Paris"]),
+        ];
+        let result = resolve_globe_locations_for_mode(
+            Some(GlobePoint::default()),
+            None,
+            &servers,
+            &[],
+            &HashMap::new(),
+            &connections,
+            Some(VpnMode::Rule),
+        );
+        assert_eq!(result.routes.len(), 2);
+        let indices: Vec<usize> = result.routes.iter().map(|r| r.color_index).collect();
+        assert_eq!(indices, vec![0, 1]);
+        assert_eq!(result.routes[0].name, "Berlin → Tokyo");
+        assert_eq!(result.routes[1].name, "Paris");
     }
 
     #[tokio::test]

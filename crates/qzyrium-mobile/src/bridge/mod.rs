@@ -694,7 +694,10 @@ mod tests {
         assert_eq!(dark["ok"], true);
         assert_eq!(dark["palette"]["id"], "dark");
         assert_eq!(dark["palette"]["mode"], "dark");
-        assert_eq!(dark["palette"]["globeRoutes"].as_array().unwrap().len(), 12);
+        let dark_routes = dark["palette"]["globeRoutes"].as_array().unwrap();
+        assert!(dark_routes.len() >= 6 && dark_routes.len() < 12);
+        let raw_green = qzyrium_core::themes::palette::globe_route_color(0, true).to_argb_u32();
+        assert!(!dark_routes.iter().any(|v| v.as_u64() == Some(raw_green as u64)));
 
         let light: Value =
             serde_json::from_str(&bridge_resolve_theme_palette("light", true, "")).unwrap();

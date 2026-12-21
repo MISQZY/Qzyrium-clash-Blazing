@@ -38,11 +38,15 @@ import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.VpnConnectionState
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cbrt
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 enum class UiDeviceClass {
     PHONE,
@@ -124,6 +128,151 @@ fun oklchColor(l: Float, c: Float, hDeg: Float, alpha: Float = 1f): Color {
         blue = toSrgb(linB),
         alpha = alpha.coerceIn(0f, 1f),
     )
+}
+
+internal val GLOBE_ROUTE_BASE_HUES: FloatArray = floatArrayOf(
+    149f, 210f, 38f, 285f, 345f, 180f, 82f, 250f, 15f, 315f, 120f, 200f,
+)
+
+private val DARK_BASE_GLOBE_ROUTE_COLORS: List<Color> by lazy {
+    GLOBE_ROUTE_BASE_HUES.map { hue -> oklchColor(0.76f, 0.17f, hue, 1f) }
+}
+
+private val LIGHT_BASE_GLOBE_ROUTE_COLORS: List<Color> by lazy {
+    GLOBE_ROUTE_BASE_HUES.map { hue -> oklchColor(0.56f, 0.17f, hue, 1f) }
+}
+
+fun baseGlobeRouteColors(isDark: Boolean): List<Color> =
+    if (isDark) DARK_BASE_GLOBE_ROUTE_COLORS else LIGHT_BASE_GLOBE_ROUTE_COLORS
+
+/**
+ * Convert sRGB [Color] to OKLab (L, a, b), matching `crates/qzyrium-core/src/themes/palette.rs`.
+ */
+fun colorToOklab(color: Color): Triple<Float, Float, Float> {
+    fun toLin(c: Float): Float {
+        val x = c.coerceIn(0f, 1f)
+        return if (x <= 0.04045f) {
+            x / 12.92f
+        } else {
+            ((x + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+        }
+    }
+    val r = toLin(color.red)
+    val g = toLin(color.green)
+    val b = toLin(color.blue)
+
+    val l = cbrt(0.41222146f * r + 0.53633255f * g + 0.051445995f * b)
+    val m = cbrt(0.2119035f * r + 0.6806995f * g + 0.10739696f * b)
+    val s = cbrt(0.08830246f * r + 0.28171885f * g + 0.6299787f * b)
+
+    val bigL = 0.21045426f * l + 0.7936178f * m - 0.004072047f * s
+    val labA = 1.9779985f * l - 2.4285922f * m + 0.4505937f * s
+    val labB = 0.025904037f * l + 0.78277177f * m - 0.80867577f * s
+    return Triple(bigL, labA, labB)
+}
+
+/**
+ * Convert sRGB [Color] to OKLCH (L, C, H_deg) with H_deg in [0, 360).
+ */
+fun colorToOklch(color: Color): Triple<Float, Float, Float> {
+    val (l, a, b) = colorToOklab(color)
+    val c = hypot(a, b)
+    val deg = atan2(b, a) * (180.0 / PI).toFloat()
+    val h = ((deg % 360f) + 360f) % 360f
+    return Triple(l, c, h)
+}
+
+fun oklabDistance(a: Color, b: Color): Float {
+    val (l1, a1, b1) = colorToOklab(a)
+    val (l2, a2, b2) = colorToOklab(b)
+    val dl = l1 - l2
+    val da = a1 - a2
+    val db = b1 - b2
+    return sqrt(dl * dl + da * da + db * db)
+}
+
+internal fun hueDistanceDeg(h1: Float, h2: Float): Float {
+    val d = ((h1 - h2) % 360f + 360f) % 360f
+    return min(d, 360f - d)
+}
+
+/**
+ * Filter out candidate globe tunnel colors that could blend into the theme's globe colors
+ * (`globeActive`, active land dots, and effective `globeSurface`).
+ * Mirrors `qzyrium_core::themes::palette::normalize_globe_route_colors`.
+ */
+fun normalizeGlobeRouteColors(
+    candidates: List<Color>,
+    globeActive: Color,
+    globeSurface: Color,
+    isDark: Boolean,
+): List<Color> {
+    val minChromaticC = 0.04f
+    val minActiveHueDiffDeg = 36f
+    val minActiveOklabDist = 0.13f
+    val minSurfaceOklabDist = 0.20f
+    val minSurfaceContrast = 2.0f
+    val minSurfaceChromaticC = 0.05f
+    val minSurfaceHueDiffDeg = 32f
+    val minTintedSurfaceContrast = 3.5f
+
+    val effectiveSurface = if (isDark) mixColor(globeSurface, 0.92f, Color.Black) else globeSurface
+    val activeDot = mixColor(globeActive, if (isDark) 0.84f else 0.71f, effectiveSurface)
+
+    val (_, actC, actH) = colorToOklch(globeActive)
+    val (_, dotC, dotH) = colorToOklch(activeDot)
+    val (_, surfC, surfH) = colorToOklch(effectiveSurface)
+
+    val filtered = ArrayList<Color>(candidates.size)
+    for (cand in candidates) {
+        val (_, candC, candH) = colorToOklch(cand)
+        val hueClashesActive = candC >= minChromaticC && (
+            (actC >= minChromaticC && hueDistanceDeg(candH, actH) < minActiveHueDiffDeg) ||
+                (dotC >= minChromaticC && hueDistanceDeg(candH, dotH) < minActiveHueDiffDeg)
+            )
+        val tooCloseActive = oklabDistance(cand, globeActive) < minActiveOklabDist ||
+            oklabDistance(cand, activeDot) < minActiveOklabDist
+        val surfContrast = contrastRatio(cand, effectiveSurface)
+        val tooCloseSurface = oklabDistance(cand, effectiveSurface) < minSurfaceOklabDist ||
+            surfContrast < minSurfaceContrast ||
+            (
+                candC >= minChromaticC &&
+                    surfC >= minSurfaceChromaticC &&
+                    hueDistanceDeg(candH, surfH) < minSurfaceHueDiffDeg &&
+                    surfContrast < minTintedSurfaceContrast
+                )
+        if (!hueClashesActive && !tooCloseActive && !tooCloseSurface) {
+            filtered.add(cand)
+        }
+    }
+
+    if (filtered.isEmpty() && candidates.isNotEmpty()) {
+        return candidates
+            .map { cand ->
+                val (_, candC, candH) = colorToOklch(cand)
+                val minDist = min(
+                    min(oklabDistance(cand, globeActive), oklabDistance(cand, activeDot)),
+                    oklabDistance(cand, effectiveSurface),
+                )
+                val hueBonus = if (actC >= minChromaticC && candC >= minChromaticC) {
+                    0.25f * (hueDistanceDeg(candH, actH) / 180f)
+                } else {
+                    0f
+                }
+                Pair(minDist + hueBonus, cand)
+            }
+            .sortedByDescending { it.first }
+            .take(4)
+            .map { (_, c) ->
+                if (contrastRatio(c, effectiveSurface) < minSurfaceContrast) {
+                    ensureReadableContrast(c, effectiveSurface, 2.5f)
+                } else {
+                    c
+                }
+            }
+    }
+
+    return filtered
 }
 
 fun mixColor(c1: Color, weight1: Float, c2: Color): Color {
@@ -363,7 +512,9 @@ data class QzyriumColors(
     val sidebarAccent: Color,
     val sidebarAccentForeground: Color,
     val sidebarBorder: Color,
+    val globeActive: Color,
     val globeSurface: Color,
+    val globeRoutes: List<Color>,
     val logDebug: Color,
     val logInfo: Color,
     val logWarning: Color,
@@ -389,6 +540,7 @@ val QzyriumDarkColors: QzyriumColors = run {
     val success = oklchColor(0.76f, 0.11f, 178f)
     val warning = oklchColor(0.80f, 0.15f, 75f)
     val destructive = oklchColor(0.70f, 0.18f, 22f)
+    val globeSurface = mixColor(foreground, 0.06f, background)
     QzyriumColors(
         id = "dark",
         isDark = true,
@@ -419,7 +571,14 @@ val QzyriumDarkColors: QzyriumColors = run {
         sidebarAccent = oklchColor(0.19f, 0.003f, 165f),
         sidebarAccentForeground = foreground,
         sidebarBorder = border,
-        globeSurface = mixColor(foreground, 0.06f, background),
+        globeActive = primary,
+        globeSurface = globeSurface,
+        globeRoutes = normalizeGlobeRouteColors(
+            candidates = baseGlobeRouteColors(isDark = true),
+            globeActive = primary,
+            globeSurface = globeSurface,
+            isDark = true,
+        ),
         logDebug = mutedFg,
         logInfo = info,
         logWarning = warning,
@@ -442,6 +601,7 @@ val QzyriumLightColors: QzyriumColors = run {
     val warning = oklchColor(0.50f, 0.15f, 62f)
     val destructive = oklchColor(0.577f, 0.215f, 27f)
     val mutedFg = oklchColor(0.40f, 0.005f, 160f)
+    val globeSurface = mixColor(foreground, 0.08f, background)
     QzyriumColors(
         id = "light",
         isDark = false,
@@ -472,7 +632,14 @@ val QzyriumLightColors: QzyriumColors = run {
         sidebarAccent = oklchColor(0.935f, 0.003f, 160f),
         sidebarAccentForeground = foreground,
         sidebarBorder = border,
-        globeSurface = mixColor(foreground, 0.08f, background),
+        globeActive = primary,
+        globeSurface = globeSurface,
+        globeRoutes = normalizeGlobeRouteColors(
+            candidates = baseGlobeRouteColors(isDark = false),
+            globeActive = primary,
+            globeSurface = globeSurface,
+            isDark = false,
+        ),
         logDebug = mutedFg,
         logInfo = info,
         logWarning = warning,
@@ -563,6 +730,7 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
         backdrop,
     )
     val sidebarBorder = get("--sidebar-border", border)
+    val globeSurface = mixColor(fg, if (isDark) 0.06f else 0.08f, bg)
 
     return base.copy(
         id = pack.id,
@@ -593,7 +761,14 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
         sidebarAccent = sidebarAccent,
         sidebarAccentForeground = sidebarAccentFg,
         sidebarBorder = sidebarBorder,
-        globeSurface = mixColor(fg, if (isDark) 0.06f else 0.08f, bg),
+        globeActive = primary,
+        globeSurface = globeSurface,
+        globeRoutes = normalizeGlobeRouteColors(
+            candidates = baseGlobeRouteColors(isDark = isDark),
+            globeActive = primary,
+            globeSurface = globeSurface,
+            isDark = isDark,
+        ),
         logDebug = mutedFg,
         logInfo = info,
         logWarning = warning,
@@ -613,6 +788,18 @@ private fun paletteFromResolvedArgb(dto: ResolvedPaletteArgbDto): QzyriumColors 
         dto.id.equals("dark", ignoreCase = true) -> 0.14f
         else -> 0.15f
     }
+    val globeActive = if (dto.globeActive != 0L) Color(dto.globeActive.toInt()) else primary
+    val globeSurface = Color(dto.globeSurface.toInt())
+    val globeRoutes = dto.globeRoutes
+        .map { Color(it.toInt()) }
+        .ifEmpty {
+            normalizeGlobeRouteColors(
+                candidates = baseGlobeRouteColors(isDark = isDark),
+                globeActive = globeActive,
+                globeSurface = globeSurface,
+                isDark = isDark,
+            )
+        }
     return QzyriumColors(
         id = dto.id,
         isDark = isDark,
@@ -643,7 +830,9 @@ private fun paletteFromResolvedArgb(dto: ResolvedPaletteArgbDto): QzyriumColors 
         sidebarAccent = Color(dto.sidebarAccent.toInt()),
         sidebarAccentForeground = Color(dto.sidebarAccentForeground.toInt()),
         sidebarBorder = Color(dto.sidebarBorder.toInt()),
-        globeSurface = Color(dto.globeSurface.toInt()),
+        globeActive = globeActive,
+        globeSurface = globeSurface,
+        globeRoutes = globeRoutes,
         logDebug = Color(dto.logDebug.toInt()),
         logInfo = Color(dto.logInfo.toInt()),
         logWarning = Color(dto.logWarning.toInt()),

@@ -47,19 +47,170 @@ impl RgbaF32 {
     }
 }
 
-/// 12 distinct globe route accent colors matching Electron's `globe-palette.ts` (precomputed OnceLock LUT).
-pub fn globe_route_color(index: usize, is_dark: bool) -> RgbaF32 {
+/// 12 base globe route accent hues matching Electron's `globe-palette.ts`.
+pub const GLOBE_ROUTE_BASE_HUES: [f32; 12] = [
+    149.0, 210.0, 38.0, 285.0, 345.0, 180.0, 82.0, 250.0, 15.0, 315.0, 120.0, 200.0,
+];
+
+/// Precomputed 12 raw base globe route accent colors before theme normalization.
+pub fn base_globe_route_colors(is_dark: bool) -> [RgbaF32; 12] {
     static DARK_LUT: OnceLock<[RgbaF32; 12]> = OnceLock::new();
     static LIGHT_LUT: OnceLock<[RgbaF32; 12]> = OnceLock::new();
-    const HUES: [f32; 12] = [
-        149.0, 210.0, 38.0, 285.0, 345.0, 180.0, 82.0, 250.0, 15.0, 315.0, 120.0, 200.0,
-    ];
-    let lut = if is_dark {
-        DARK_LUT.get_or_init(|| std::array::from_fn(|i| oklch(0.76, 0.17, HUES[i], 1.0)))
+    if is_dark {
+        *DARK_LUT.get_or_init(|| {
+            std::array::from_fn(|i| oklch(0.76, 0.17, GLOBE_ROUTE_BASE_HUES[i], 1.0))
+        })
     } else {
-        LIGHT_LUT.get_or_init(|| std::array::from_fn(|i| oklch(0.56, 0.17, HUES[i], 1.0)))
+        *LIGHT_LUT.get_or_init(|| {
+            std::array::from_fn(|i| oklch(0.56, 0.17, GLOBE_ROUTE_BASE_HUES[i], 1.0))
+        })
+    }
+}
+
+/// 12 distinct globe route accent colors matching Electron's `globe-palette.ts` (precomputed OnceLock LUT).
+pub fn globe_route_color(index: usize, is_dark: bool) -> RgbaF32 {
+    base_globe_route_colors(is_dark)[index % 12]
+}
+
+/// Convert sRGB `RgbaF32` to OKLab `(L, a, b)` (Björn Ottosson's formulation).
+pub fn rgba_to_oklab(rgb: RgbaF32) -> (f32, f32, f32) {
+    let to_lin = |c: f32| {
+        let x = c.clamp(0.0, 1.0);
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
     };
-    lut[index % 12]
+    let r = to_lin(rgb.r);
+    let g = to_lin(rgb.g);
+    let b = to_lin(rgb.b);
+
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+
+    let big_l = 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s;
+    let lab_a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let lab_b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    (big_l, lab_a, lab_b)
+}
+
+/// Convert sRGB `RgbaF32` to OKLCH `(L, C, H_deg)` with `H_deg` in `[0, 360)`.
+pub fn rgba_to_oklch(rgb: RgbaF32) -> (f32, f32, f32) {
+    let (l, a, b) = rgba_to_oklab(rgb);
+    let c = a.hypot(b);
+    let h = b.atan2(a).to_degrees().rem_euclid(360.0);
+    (l, c, h)
+}
+
+/// Euclidean distance between two sRGB colors in OKLab space.
+pub fn oklab_distance(a: RgbaF32, b: RgbaF32) -> f32 {
+    let (l1, a1, b1) = rgba_to_oklab(a);
+    let (l2, a2, b2) = rgba_to_oklab(b);
+    let dl = l1 - l2;
+    let da = a1 - a2;
+    let db = b1 - b2;
+    (dl * dl + da * da + db * db).sqrt()
+}
+
+fn hue_distance_deg(h1: f32, h2: f32) -> f32 {
+    let d = (h1 - h2).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
+
+/// Filter out candidate globe tunnel colors that could blend into the theme's globe colors
+/// (`globe_active`, active land dots, and effective `globe_surface`).
+pub fn normalize_globe_route_colors(
+    candidates: &[RgbaF32],
+    globe_active: RgbaF32,
+    globe_surface: RgbaF32,
+    is_dark: bool,
+) -> Vec<RgbaF32> {
+    const MIN_CHROMATIC_C: f32 = 0.04;
+    const MIN_ACTIVE_HUE_DIFF_DEG: f32 = 36.0;
+    const MIN_ACTIVE_OKLAB_DIST: f32 = 0.13;
+    const MIN_SURFACE_OKLAB_DIST: f32 = 0.20;
+    const MIN_SURFACE_CONTRAST: f32 = 2.0;
+    const MIN_SURFACE_CHROMATIC_C: f32 = 0.05;
+    const MIN_SURFACE_HUE_DIFF_DEG: f32 = 32.0;
+    const MIN_TINTED_SURFACE_CONTRAST: f32 = 3.5;
+
+    let black = RgbaF32 {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    let effective_surface = if is_dark {
+        mix_rgba(globe_surface, 0.92, black)
+    } else {
+        globe_surface
+    };
+    let active_dot = mix_rgba(
+        globe_active,
+        if is_dark { 0.84 } else { 0.71 },
+        effective_surface,
+    );
+
+    let (_, act_c, act_h) = rgba_to_oklch(globe_active);
+    let (_, dot_c, dot_h) = rgba_to_oklch(active_dot);
+    let (_, surf_c, surf_h) = rgba_to_oklch(effective_surface);
+
+    let mut filtered: Vec<RgbaF32> = Vec::with_capacity(candidates.len());
+    for &cand in candidates {
+        let (_, cand_c, cand_h) = rgba_to_oklch(cand);
+        let hue_clashes_active = cand_c >= MIN_CHROMATIC_C
+            && ((act_c >= MIN_CHROMATIC_C && hue_distance_deg(cand_h, act_h) < MIN_ACTIVE_HUE_DIFF_DEG)
+                || (dot_c >= MIN_CHROMATIC_C
+                    && hue_distance_deg(cand_h, dot_h) < MIN_ACTIVE_HUE_DIFF_DEG));
+        let too_close_active = oklab_distance(cand, globe_active) < MIN_ACTIVE_OKLAB_DIST
+            || oklab_distance(cand, active_dot) < MIN_ACTIVE_OKLAB_DIST;
+        let surf_contrast = contrast_ratio(cand, effective_surface);
+        let too_close_surface = oklab_distance(cand, effective_surface) < MIN_SURFACE_OKLAB_DIST
+            || surf_contrast < MIN_SURFACE_CONTRAST
+            || (cand_c >= MIN_CHROMATIC_C
+                && surf_c >= MIN_SURFACE_CHROMATIC_C
+                && hue_distance_deg(cand_h, surf_h) < MIN_SURFACE_HUE_DIFF_DEG
+                && surf_contrast < MIN_TINTED_SURFACE_CONTRAST);
+
+        if !hue_clashes_active && !too_close_active && !too_close_surface {
+            filtered.push(cand);
+        }
+    }
+
+    if filtered.is_empty() && !candidates.is_empty() {
+        let mut scored: Vec<(f32, RgbaF32)> = candidates
+            .iter()
+            .copied()
+            .map(|cand| {
+                let (_, cand_c, cand_h) = rgba_to_oklch(cand);
+                let min_dist = oklab_distance(cand, globe_active)
+                    .min(oklab_distance(cand, active_dot))
+                    .min(oklab_distance(cand, effective_surface));
+                let hue_bonus = if act_c >= MIN_CHROMATIC_C && cand_c >= MIN_CHROMATIC_C {
+                    0.25 * (hue_distance_deg(cand_h, act_h) / 180.0)
+                } else {
+                    0.0
+                };
+                (min_dist + hue_bonus, cand)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        filtered = scored
+            .into_iter()
+            .take(4)
+            .map(|(_, c)| {
+                if contrast_ratio(c, effective_surface) < MIN_SURFACE_CONTRAST {
+                    ensure_readable_contrast(c, effective_surface, 2.5)
+                } else {
+                    c
+                }
+            })
+            .collect();
+    }
+
+    filtered
 }
 
 /// Convert OKLCH (L in 0..1, C >= 0, H in degrees, alpha 0..1) to sRGB `RgbaF32`.
@@ -483,6 +634,7 @@ pub struct SemanticPalette {
     pub globe_active: RgbaF32,
     pub globe_inactive: RgbaF32,
     pub globe_surface: RgbaF32,
+    pub globe_routes: Vec<RgbaF32>,
     // Log presentation semantic tokens
     pub log_debug: RgbaF32,
     pub log_info: RgbaF32,
@@ -514,7 +666,7 @@ pub struct ResolvedPaletteArgb {
     pub name: String,
     pub mode: ThemeModeKind,
     pub radius: f32,
-    pub globe_routes: [u32; 12],
+    pub globe_routes: Vec<u32>,
     pub background: u32,
     pub foreground: u32,
     pub card: u32,
@@ -634,6 +786,12 @@ impl SemanticPalette {
             globe_active: primary,
             globe_inactive: muted_fg,
             globe_surface: mix_rgba(foreground, 0.08, background),
+            globe_routes: normalize_globe_route_colors(
+                &base_globe_route_colors(false),
+                primary,
+                mix_rgba(foreground, 0.08, background),
+                false,
+            ),
             log_debug: muted_fg,
             log_info: info,
             log_warning: warning,
@@ -710,6 +868,12 @@ impl SemanticPalette {
             globe_active: primary,
             globe_inactive: muted_fg,
             globe_surface: mix_rgba(foreground, 0.06, background),
+            globe_routes: normalize_globe_route_colors(
+                &base_globe_route_colors(true),
+                primary,
+                mix_rgba(foreground, 0.06, background),
+                true,
+            ),
             log_debug: muted_fg,
             log_info: info,
             log_warning: warning,
@@ -896,6 +1060,12 @@ impl SemanticPalette {
             if is_dark { 0.06 } else { 0.08 },
             base.background,
         );
+        base.globe_routes = normalize_globe_route_colors(
+            &base_globe_route_colors(is_dark),
+            base.globe_active,
+            base.globe_surface,
+            is_dark,
+        );
 
         // Recompute mascot colors from custom primary
         if is_dark {
@@ -938,9 +1108,16 @@ impl SemanticPalette {
         }
     }
 
+    pub fn globe_route_color(&self, index: usize) -> RgbaF32 {
+        if self.globe_routes.is_empty() {
+            globe_route_color(index, self.mode == ThemeModeKind::Dark)
+        } else {
+            self.globe_routes[index % self.globe_routes.len()]
+        }
+    }
+
     pub fn to_argb(&self) -> ResolvedPaletteArgb {
-        let is_dark = self.mode == ThemeModeKind::Dark;
-        let globe_routes = std::array::from_fn(|i| globe_route_color(i, is_dark).to_argb_u32());
+        let globe_routes = self.globe_routes.iter().map(|c| c.to_argb_u32()).collect();
         let success_foreground =
             ensure_readable_contrast(self.primary_foreground, self.success, 4.5).to_argb_u32();
         let info_foreground =
@@ -1106,7 +1283,141 @@ mod tests {
         assert_eq!(custom.mode, ThemeModeKind::Dark);
         let argb = custom.to_argb();
         assert_eq!(argb.id, "arctic");
-        assert_eq!(argb.globe_routes.len(), 12);
+        assert!(!argb.globe_routes.is_empty());
+        assert!(
+            argb.globe_routes.len() < 12,
+            "expected clashing blue hues to be removed for #38bdf8, got {}",
+            argb.globe_routes.len()
+        );
+        for &c in &argb.globe_routes {
+            assert_ne!(c, argb.globe_active);
+        }
         assert_eq!(SemanticPalette::resolve("missing", false, &packs).id, "dark");
+    }
+
+    #[test]
+    fn rgba_to_oklch_round_trips_base_route_colors() {
+        // Exact round-trip for in-gamut OKLCH colors across all 12 hues.
+        for &hue in &GLOBE_ROUTE_BASE_HUES {
+            let c = oklch(0.65, 0.10, hue, 1.0);
+            let (l, chroma, h) = rgba_to_oklch(c);
+            assert!((l - 0.65).abs() < 1e-3, "in-gamut H={hue}: L={l}");
+            assert!((chroma - 0.10).abs() < 1e-3, "in-gamut H={hue}: C={chroma}");
+            assert!(
+                hue_distance_deg(h, hue) < 0.5,
+                "in-gamut H={hue}: got H={h}"
+            );
+        }
+
+        // Base route colors may clip slightly at the sRGB gamut boundary (e.g. cyan-blue).
+        for is_dark in [true, false] {
+            let expected_l = if is_dark { 0.76 } else { 0.56 };
+            for (i, &hue) in GLOBE_ROUTE_BASE_HUES.iter().enumerate() {
+                let c = globe_route_color(i, is_dark);
+                let (l, chroma, h) = rgba_to_oklch(c);
+                assert!(
+                    (l - expected_l).abs() < 0.06,
+                    "dark={is_dark} idx={i}: L={l} expected {expected_l}"
+                );
+                assert!(
+                    (0.08..=0.18).contains(&chroma),
+                    "dark={is_dark} idx={i}: C={chroma}"
+                );
+                assert!(
+                    hue_distance_deg(h, hue) < 15.0,
+                    "dark={is_dark} idx={i}: H={h} expected {hue}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn builtin_themes_filter_out_clashing_green_hues() {
+        for (name, p, is_dark) in [
+            ("dark", SemanticPalette::dark(), true),
+            ("light", SemanticPalette::light(), false),
+        ] {
+            assert!(
+                p.globe_routes.len() >= 6 && p.globe_routes.len() < 12,
+                "{name}: unexpected route count {}",
+                p.globe_routes.len()
+            );
+            let raw_green_149 = globe_route_color(0, is_dark);
+            let raw_cyan_180 = globe_route_color(5, is_dark);
+            let raw_green_120 = globe_route_color(10, is_dark);
+            assert_ne!(p.globe_route_color(0), raw_green_149);
+            assert!(!p.globe_routes.contains(&raw_green_149));
+            assert!(!p.globe_routes.contains(&raw_cyan_180));
+            assert!(!p.globe_routes.contains(&raw_green_120));
+        }
+    }
+
+    #[test]
+    fn custom_themes_remove_their_own_clashing_hues() {
+        let cases = [
+            ("#38bdf8", 210.0_f32), // blue
+            ("#a855f7", 285.0_f32), // purple
+            ("#f97316", 38.0_f32),  // orange
+            ("#ec4899", 345.0_f32), // pink
+            ("#eab308", 82.0_f32),  // yellow
+        ];
+        for (primary, expected_clashing_hue) in cases {
+            let mut tokens = HashMap::new();
+            tokens.insert("--primary".into(), primary.into());
+            let pack = CustomThemePack {
+                id: "custom-test".into(),
+                name: "Custom Test".into(),
+                base: "dark".into(),
+                tokens,
+            };
+            let p = SemanticPalette::from_pack(&pack);
+            assert!(
+                p.globe_routes.len() >= 6 && p.globe_routes.len() < 12,
+                "primary={primary}: unexpected route count {}",
+                p.globe_routes.len()
+            );
+            for &rc in &p.globe_routes {
+                let (_, _, h) = rgba_to_oklch(rc);
+                assert!(
+                    hue_distance_deg(h, expected_clashing_hue) >= 20.0,
+                    "primary={primary}: retained clashing hue {h:.1} near {expected_clashing_hue}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn monochrome_theme_keeps_all_12_route_colors() {
+        let mut tokens = HashMap::new();
+        tokens.insert("--background".into(), "oklch(0.13 0.005 260)".into());
+        tokens.insert("--foreground".into(), "oklch(0.96 0.004 260)".into());
+        tokens.insert("--card".into(), "oklch(0.18 0.006 260)".into());
+        tokens.insert("--primary".into(), "#f4f4f5".into());
+        tokens.insert("--primary-foreground".into(), "#111113".into());
+        let pack = CustomThemePack {
+            id: "mono".into(),
+            name: "Mono".into(),
+            base: "dark".into(),
+            tokens,
+        };
+        let p = SemanticPalette::from_pack(&pack);
+        assert_eq!(p.globe_routes.len(), 12);
+    }
+
+    #[test]
+    fn extreme_mid_gray_surface_falls_back_to_readable_colors() {
+        let mid_gray = hex_color("#7d7d7d");
+        let candidates = base_globe_route_colors(false);
+        let result = normalize_globe_route_colors(&candidates, mid_gray, mid_gray, false);
+        assert!(!result.is_empty());
+        assert!(result.len() <= 4);
+        for c in result {
+            let ratio = contrast_ratio(c, mid_gray);
+            assert!(
+                ratio >= 2.0,
+                "fallback color {} has low contrast {ratio:.2} on #7d7d7d",
+                c.to_hex()
+            );
+        }
     }
 }

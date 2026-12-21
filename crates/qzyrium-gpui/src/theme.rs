@@ -5,6 +5,7 @@ use gpui_component::{Theme, ThemeMode};
 use qzyrium_core::themes::palette::{self, RgbaF32, SemanticPalette};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub use qzyrium_core::themes::palette::ThemeModeKind;
 
@@ -128,6 +129,7 @@ pub struct QzyriumPalette {
     pub globe_active: Hsla,
     pub globe_inactive: Hsla,
     pub globe_surface: Hsla,
+    pub globe_routes: Arc<[Hsla]>,
     // Log presentation semantic tokens
     pub log_debug: Hsla,
     pub log_info: Hsla,
@@ -196,6 +198,7 @@ impl From<SemanticPalette> for QzyriumPalette {
             globe_active: rgba_f32_to_hsla(s.globe_active),
             globe_inactive: rgba_f32_to_hsla(s.globe_inactive),
             globe_surface: rgba_f32_to_hsla(s.globe_surface),
+            globe_routes: s.globe_routes.into_iter().map(rgba_f32_to_hsla).collect(),
             log_debug: rgba_f32_to_hsla(s.log_debug),
             log_info: rgba_f32_to_hsla(s.log_info),
             log_warning: rgba_f32_to_hsla(s.log_warning),
@@ -223,6 +226,25 @@ impl From<SemanticPalette> for QzyriumPalette {
 /// 12 distinct globe route accent colors matching Electron's `globe-palette.ts`.
 pub fn globe_route_color(index: usize, is_dark: bool) -> Hsla {
     rgba_f32_to_hsla(palette::globe_route_color(index, is_dark))
+}
+
+/// Filter out candidate globe tunnel colors that could blend into the theme's globe colors.
+pub fn normalize_globe_route_colors(
+    candidates: &[Hsla],
+    globe_active: Hsla,
+    globe_surface: Hsla,
+    is_dark: bool,
+) -> Vec<Hsla> {
+    let raw: Vec<RgbaF32> = candidates.iter().copied().map(hsla_to_rgba_f32).collect();
+    palette::normalize_globe_route_colors(
+        &raw,
+        hsla_to_rgba_f32(globe_active),
+        hsla_to_rgba_f32(globe_surface),
+        is_dark,
+    )
+    .into_iter()
+    .map(rgba_f32_to_hsla)
+    .collect()
 }
 
 /// Convert OKLCH (L in 0..1, C >= 0, H in degrees, alpha 0..1) to sRGB `Hsla`.
@@ -288,6 +310,14 @@ impl QzyriumPalette {
 
     pub fn from_pack(pack: &CustomThemePack) -> Self {
         SemanticPalette::from_pack(&pack.to_core()).into()
+    }
+
+    pub fn globe_route_color(&self, index: usize) -> Hsla {
+        if self.globe_routes.is_empty() {
+            globe_route_color(index, self.mode == ThemeModeKind::Dark)
+        } else {
+            self.globe_routes[index % self.globe_routes.len()]
+        }
     }
 
     pub fn resolve(

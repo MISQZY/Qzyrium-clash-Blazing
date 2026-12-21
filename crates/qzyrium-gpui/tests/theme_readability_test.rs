@@ -1,5 +1,8 @@
+use qzyrium_core::themes::palette::{
+    RgbaF32, contrast_ratio as core_contrast_ratio, mix_rgba, oklab_distance, rgba_to_oklch,
+};
 use qzyrium_core::themes::{CustomThemePack as CoreThemePack, ThemeStore};
-use qzyrium_gpui::theme::{contrast_ratio, mix_hsla, CustomThemePack, QzyriumPalette};
+use qzyrium_gpui::theme::{CustomThemePack, QzyriumPalette, ThemeModeKind, contrast_ratio, mix_hsla};
 use std::collections::HashMap;
 
 fn pack(id: &str, name: &str, base: &str, pairs: &[(&str, &str)]) -> CoreThemePack {
@@ -194,6 +197,76 @@ fn check_palette(name: &str, p: &QzyriumPalette, issues: &mut Vec<String>) {
         let ratio = contrast_ratio(fg, bg);
         if ratio < min {
             issues.push(format!("{name}: {label} contrast={ratio:.2} < {min:.1}"));
+        }
+    }
+
+    let to_rgba = |c: gpui::Hsla| {
+        let rgb = c.to_rgb();
+        RgbaF32 {
+            r: rgb.r,
+            g: rgb.g,
+            b: rgb.b,
+            a: rgb.a,
+        }
+    };
+    let is_dark = p.mode == ThemeModeKind::Dark;
+    let active = to_rgba(p.globe_active);
+    let surface = to_rgba(p.globe_surface);
+    let black = RgbaF32 {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    let effective_surface = if is_dark {
+        mix_rgba(surface, 0.92, black)
+    } else {
+        surface
+    };
+    let active_dot = mix_rgba(active, if is_dark { 0.84 } else { 0.71 }, effective_surface);
+    let (_, act_c, act_h) = rgba_to_oklch(active);
+    let (_, dot_c, dot_h) = rgba_to_oklch(active_dot);
+    let hue_dist = |h1: f32, h2: f32| {
+        let d = (h1 - h2).rem_euclid(360.0);
+        d.min(360.0 - d)
+    };
+
+    if p.globe_routes.len() < 6 {
+        issues.push(format!(
+            "{name}: globe_routes len={} < 6",
+            p.globe_routes.len()
+        ));
+    }
+    for (i, &route_hsla) in p.globe_routes.iter().enumerate() {
+        let rc = to_rgba(route_hsla);
+        let (_, rc_c, rc_h) = rgba_to_oklch(rc);
+        if rc_c >= 0.04 && act_c >= 0.04 && hue_dist(rc_h, act_h) < 36.0 {
+            issues.push(format!(
+                "{name}: globe_routes[{i}] hue={rc_h:.1} clashes with globe_active hue={act_h:.1}"
+            ));
+        }
+        if rc_c >= 0.04 && dot_c >= 0.04 && hue_dist(rc_h, dot_h) < 36.0 {
+            issues.push(format!(
+                "{name}: globe_routes[{i}] hue={rc_h:.1} clashes with active_dot hue={dot_h:.1}"
+            ));
+        }
+        let d_act = oklab_distance(rc, active);
+        if d_act < 0.13 {
+            issues.push(format!(
+                "{name}: globe_routes[{i}] oklab_dist(active)={d_act:.3} < 0.13"
+            ));
+        }
+        let d_surf = oklab_distance(rc, effective_surface);
+        if d_surf < 0.20 {
+            issues.push(format!(
+                "{name}: globe_routes[{i}] oklab_dist(surface)={d_surf:.3} < 0.20"
+            ));
+        }
+        let c_surf = core_contrast_ratio(rc, effective_surface);
+        if c_surf < 2.0 {
+            issues.push(format!(
+                "{name}: globe_routes[{i}] contrast(surface)={c_surf:.2} < 2.0"
+            ));
         }
     }
 }

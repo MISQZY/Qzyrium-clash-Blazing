@@ -485,7 +485,10 @@ fn test_c_abi_unified_error_palette_and_remote_exports() {
             serde_json::from_str(CStr::from_ptr(p_pal).to_str().unwrap()).unwrap();
         assert_eq!(pal_json["ok"], true);
         assert_eq!(pal_json["palette"]["mode"], "dark");
-        assert_eq!(pal_json["palette"]["globeRoutes"].as_array().unwrap().len(), 12);
+        let pal_routes = pal_json["palette"]["globeRoutes"].as_array().unwrap();
+        assert!(pal_routes.len() >= 6 && pal_routes.len() < 12);
+        let raw_green = qzyrium_core::themes::palette::globe_route_color(0, true).to_argb_u32();
+        assert!(!pal_routes.iter().any(|v| v.as_u64() == Some(raw_green as u64)));
         qzyrium_free_string(p_pal);
 
         let raw_settings = CString::new(r#"{"kernel":{"mixedPort":7897}}"#).unwrap();
