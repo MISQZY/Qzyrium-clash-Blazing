@@ -108,8 +108,8 @@ pub fn neumorphic_power_button(
 
     // Canvas paints the crisp tapered top-left neon rim arc + bold round-capped power symbol
     let surface_canvas = canvas(
-        |_bounds, _window, _cx| (),
-        move |bounds, _, window, _cx| {
+        |bounds, window, _cx| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _cx| {
             let w = f32::from(bounds.size.width);
             let h = f32::from(bounds.size.height);
             let d = w.min(h);
@@ -120,10 +120,7 @@ pub fn neumorphic_power_button(
             let cy = f32::from(bounds.origin.y) + h * 0.5;
             let radius = d * 0.5;
 
-            let mouse = window.mouse_position();
-            let dx = f32::from(mouse.x) - cx;
-            let dy = f32::from(mouse.y) - cy;
-            let hovered = !switching && (dx * dx + dy * dy) <= radius * radius;
+            let hovered = !switching && hitbox.is_hovered(window);
 
             // --- 1. Tapered top-left neon rim arc (148° -> 312°, peaking sharply at 230° top-left) ---
             let (arc_color, core_alpha, bloom_alpha) = match state {
@@ -152,7 +149,7 @@ pub fn neumorphic_power_button(
             let arc_radius = (radius - (d * 0.014).max(1.0)).max(2.0);
             let start_rad = 148.0_f32.to_radians();
             let end_rad = 312.0_f32.to_radians();
-            let steps: usize = 24;
+            let steps: usize = if d >= 64.0 { 48 } else { 24 };
             let step_angle = (end_rad - start_rad) / (steps as f32);
 
             for i in 0..steps {
