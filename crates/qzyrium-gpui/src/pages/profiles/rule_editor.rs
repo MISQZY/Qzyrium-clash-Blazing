@@ -304,6 +304,17 @@ impl ProfilesPageView {
                                     .gap(px(8.0))
                                     .child(
                                         Input::new(&self.rule_search_input)
+                                            .prefix(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .pr(px(2.0))
+                                                    .child(lucide_icon(
+                                                        "search",
+                                                        px(13.0),
+                                                        p.muted_foreground.opacity(0.8),
+                                                    )),
+                                            )
                                             .text_xs()
                                             .py(px(4.0))
                                             .min_h(px(32.0))
