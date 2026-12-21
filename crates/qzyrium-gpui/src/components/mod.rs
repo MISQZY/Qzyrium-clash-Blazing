@@ -173,19 +173,22 @@ pub fn render_latency_spinner(color: Hsla, size_px: f32, phase_rad: f32) -> impl
     .flex_shrink_0()
 }
 
-const PANEL_MS: u64 = 180;
-const OVERLAY_MS: u64 = 260;
-pub(crate) const DIALOG_DURATION: Duration = Duration::from_millis(PANEL_MS + OVERLAY_MS);
+pub(crate) const DIALOG_DURATION: Duration = Duration::from_millis(180);
 
 fn dialog_opacity(t: f32, closing: bool) -> (f32, f32) {
-    let ms = t * DIALOG_DURATION.as_millis() as f32;
-    let panel = |elapsed: f32| cubic_bezier(elapsed / PANEL_MS as f32, 0.25, 0.1, 0.25, 1.);
-    let overlay = |elapsed: f32| ease_in_out(elapsed / OVERLAY_MS as f32);
-    if closing {
-        (1. - panel(ms - OVERLAY_MS as f32), 1. - overlay(ms))
+    let progress = if closing {
+        1.0 - ease_out(t)
     } else {
-        (panel(ms), overlay(ms - PANEL_MS as f32))
-    }
+        ease_ui(t)
+    };
+    // Keep the panel nearly opaque while opening so GPUI's per-child opacity
+    // does not bleed bright background content through the modal frame.
+    let panel = if closing {
+        progress
+    } else {
+        0.90 + 0.10 * progress
+    };
+    (panel, progress)
 }
 
 pub fn modal_backdrop(
@@ -214,8 +217,10 @@ pub fn modal_backdrop(
                     if closing { "panel-out" } else { "panel-in" },
                     Animation::new(DIALOG_DURATION),
                     move |el, t| {
-                        let a = dialog_opacity(t, closing).0;
-                        el.relative().top(px(8.0 * (1.0 - a))).opacity(a)
+                        let (panel_alpha, progress) = dialog_opacity(t, closing);
+                        el.relative()
+                            .top(px(8.0 * (1.0 - progress)))
+                            .opacity(panel_alpha)
                     },
                 )
                 .into_any_element()
@@ -240,12 +245,13 @@ pub fn modal_dim(closing: bool) -> impl IntoElement {
 mod tests {
     use super::*;
     #[test]
-    fn dialog_exit_reverses_the_order_of_the_layers() {
-        assert_eq!(dialog_opacity(0., false), (0., 0.));
-        assert_eq!(dialog_opacity(180. / 440., false), (1., 0.));
+    fn dialog_opacity_animates_open_and_close_cleanly() {
+        assert_eq!(dialog_opacity(0., false), (0.90, 0.));
         assert_eq!(dialog_opacity(1., false), (1., 1.));
+        let (mid_panel, mid_overlay) = dialog_opacity(0.5, false);
+        assert!((0.90..=1.0).contains(&mid_panel));
+        assert!(mid_overlay > 0.5);
         assert_eq!(dialog_opacity(0., true), (1., 1.));
-        assert_eq!(dialog_opacity(260. / 440., true), (1., 0.));
         assert_eq!(dialog_opacity(1., true), (0., 0.));
     }
 
@@ -593,6 +599,26 @@ pub fn ease_ui(t: f32) -> f32 {
     cubic_bezier(t, 0.22, 1., 0.36, 1.)
 }
 
+/// One-shot fade + subtle vertical slide entrance respecting `reduced_motion()`.
+/// Positive `offset_y` slides up from below; negative `offset_y` reveals downward.
+pub fn animate_enter(
+    id: impl Into<ElementId>,
+    offset_y: f32,
+    ms: u64,
+    el: Div,
+) -> AnyElement {
+    if reduced_motion() {
+        return el.into_any_element();
+    }
+    el.relative()
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(ms)).with_easing(ease_ui),
+            move |el, t| el.top(px(offset_y * (1.0 - t))).opacity(0.88 + 0.12 * t),
+        )
+        .into_any_element()
+}
+
 /// Standard CSS `ease-out` curve (`cubic-bezier(0, 0, 0.58, 1)`).
 pub fn ease_out(t: f32) -> f32 {
     cubic_bezier(t, 0.0, 0.0, 0.58, 1.0)
@@ -897,6 +923,26 @@ pub fn stable_label<S: Into<String>>(
                 .whitespace_nowrap()
                 .child(active),
         )
+}
+
+/// Reserves the width of the widest element in `variants` while displaying `active` centered inside.
+pub fn stable_slot(
+    active: AnyElement,
+    variants: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    let mut sizer = div().flex().flex_col();
+    for variant in variants {
+        sizer = sizer.child(
+            div()
+                .invisible()
+                .h(px(0.0))
+                .whitespace_nowrap()
+                .child(variant),
+        );
+    }
+    sizer
+        .flex_shrink_0()
+        .child(div().flex().items_center().justify_center().child(active))
 }
 
 pub fn page_heading(label: impl Into<SharedString>, p: &QzyriumPalette) -> impl IntoElement {
