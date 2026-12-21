@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.vpn
 
+import android.app.PendingIntent
 import android.net.ConnectivityManager
 import android.net.IpPrefix
 import android.net.Network
@@ -60,6 +61,7 @@ internal object VpnTunBuilder {
         packageName: String,
         settings: AppSettings,
         excludeSelf: Boolean = true,
+        configureIntent: PendingIntent? = null,
     ) {
         builder
             .setSession("Qzyrium Clash")
@@ -67,6 +69,10 @@ internal object VpnTunBuilder {
             .addAddress(AppConstants.TUN_IPV4_ADDRESS, 15)
             .addDnsServer(AppConstants.TUN_IPV4_DNS)
             .addRoute("0.0.0.0", 0)
+
+        if (configureIntent != null) {
+            builder.setConfigureIntent(configureIntent)
+        }
 
         if (settings.ipv6) {
             builder.addAddress(AppConstants.TUN_IPV6_ADDRESS, 126)

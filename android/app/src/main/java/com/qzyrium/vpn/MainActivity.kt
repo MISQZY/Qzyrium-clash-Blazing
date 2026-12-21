@@ -436,7 +436,9 @@ class MainActivity : ComponentActivity() {
                 pendingAutoConnectJob?.cancel()
                 pendingAutoConnectJob = lifecycleScope.launch {
                     viewModel.uiState.first { it.initialDataLoaded }
-                    startVpnWithPermissionCheck()
+                    if (!viewModel.uiState.value.vpn.state.isActive) {
+                        startVpnWithPermissionCheck()
+                    }
                 }
             }
         }

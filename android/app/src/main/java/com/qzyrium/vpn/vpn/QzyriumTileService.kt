@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile
@@ -14,14 +15,46 @@ import com.qzyrium.vpn.R
 import com.qzyrium.vpn.TileAutoConnectActivity
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal data class TilePresentation(
+    val isActive: Boolean,
+    val subtitle: String,
+)
+
+internal fun resolveTilePresentation(
+    snap: VpnServiceSnapshot,
+    connectedLabel: String,
+    connectingLabel: String,
+    disconnectedLabel: String,
+    errorLabel: String,
+): TilePresentation = when (snap.state) {
+    VpnConnectionState.CONNECTED -> TilePresentation(
+        isActive = true,
+        subtitle = snap.activeProfileName.ifBlank { connectedLabel },
+    )
+    VpnConnectionState.CONNECTING -> TilePresentation(
+        isActive = true,
+        subtitle = connectingLabel,
+    )
+    VpnConnectionState.ERROR -> TilePresentation(
+        isActive = false,
+        subtitle = errorLabel,
+    )
+    VpnConnectionState.DISCONNECTED -> TilePresentation(
+        isActive = false,
+        subtitle = disconnectedLabel,
+    )
+}
 
 /**
  * Android Quick Settings Tile for one-tap VPN connect/disconnect.
@@ -44,6 +77,7 @@ class QzyriumTileService : TileService() {
 
     private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val clickInFlight = AtomicBoolean(false)
+    private var snapshotObserveJob: Job? = null
 
     @Volatile
     private var cachedLanguage: String = ""
@@ -51,12 +85,31 @@ class QzyriumTileService : TileService() {
     @Volatile
     private var lastLanguageSyncElapsedMs: Long = 0L
 
-    override fun onStartListening() {
-        super.onStartListening()
+    override fun onTileAdded() {
+        super.onTileAdded()
         syncTileState()
     }
 
+    override fun onStartListening() {
+        super.onStartListening()
+        syncTileState()
+        snapshotObserveJob?.cancel()
+        snapshotObserveJob = tileScope.launch {
+            QzyriumVpnService.snapshot.collect { snap ->
+                applyTileState(cachedLanguage, snap)
+            }
+        }
+    }
+
+    override fun onStopListening() {
+        snapshotObserveJob?.cancel()
+        snapshotObserveJob = null
+        super.onStopListening()
+    }
+
     override fun onDestroy() {
+        snapshotObserveJob?.cancel()
+        snapshotObserveJob = null
         tileScope.cancel()
         super.onDestroy()
     }
@@ -76,7 +129,7 @@ class QzyriumTileService : TileService() {
         if (state.isActive) {
             try {
                 QzyriumVpnService.stopVpn(applicationContext)
-                syncTileState()
+                applyTileState(cachedLanguage, QzyriumVpnService.snapshot.value)
             } finally {
                 clickInFlight.set(false)
             }
@@ -91,16 +144,23 @@ class QzyriumTileService : TileService() {
                 }
                 cachedLanguage = settings.language
                 lastLanguageSyncElapsedMs = System.nanoTime() / 1_000_000L
+                val currentSnap = QzyriumVpnService.snapshot.value
+                if (currentSnap.state.isActive) {
+                    applyTileState(cachedLanguage, currentSnap)
+                    return@launch
+                }
                 val needsVpnPermission = settings.enableTun && VpnService.prepare(applicationContext) != null
 
                 if (!hasProfile || needsVpnPermission) {
+                    applyTileState(cachedLanguage, QzyriumVpnService.snapshot.value)
                     openMainActivity(autoConnect = hasProfile)
                 } else {
                     val started = QzyriumVpnService.startVpn(applicationContext)
                     if (!started) {
+                        applyTileState(cachedLanguage, QzyriumVpnService.snapshot.value)
                         openMainActivity(autoConnect = true)
                     } else {
-                        syncTileState()
+                        applyTileState(cachedLanguage, QzyriumVpnService.snapshot.value)
                     }
                 }
             } finally {
@@ -110,27 +170,37 @@ class QzyriumTileService : TileService() {
     }
 
     private fun openMainActivity(autoConnect: Boolean) {
-        val targetClass = if (autoConnect) {
-            TileAutoConnectActivity::class.java
+        val (targetClass, requestCode, flags) = if (autoConnect) {
+            Triple(
+                TileAutoConnectActivity::class.java,
+                101,
+                Intent.FLAG_ACTIVITY_NEW_TASK,
+            )
         } else {
-            MainActivity::class.java
+            Triple(
+                MainActivity::class.java,
+                102,
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
         }
         val launch = Intent(applicationContext, targetClass).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(flags)
         }
         if (isLocked) {
-            unlockAndRun { launchMainActivity(launch) }
+            unlockAndRun { launchMainActivity(launch, requestCode) }
         } else {
-            launchMainActivity(launch)
+            launchMainActivity(launch, requestCode)
         }
     }
 
     @SuppressLint("StartActivityAndCollapseDeprecated")
-    private fun launchMainActivity(launch: Intent) {
+    private fun launchMainActivity(launch: Intent, requestCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pi = PendingIntent.getActivity(
                 this,
-                101,
+                requestCode,
                 launch,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -143,7 +213,7 @@ class QzyriumTileService : TileService() {
 
     private fun syncTileState() {
         val immediateLang = cachedLanguage
-        applyTileState(immediateLang)
+        applyTileState(immediateLang, QzyriumVpnService.snapshot.value)
         val nowMs = System.nanoTime() / 1_000_000L
         if (immediateLang.isNotEmpty() && (nowMs - lastLanguageSyncElapsedMs) < LANGUAGE_SYNC_TTL_MS) {
             return
@@ -155,36 +225,31 @@ class QzyriumTileService : TileService() {
             lastLanguageSyncElapsedMs = System.nanoTime() / 1_000_000L
             if (lang != immediateLang) {
                 cachedLanguage = lang
-                applyTileState(lang)
+                applyTileState(lang, QzyriumVpnService.snapshot.value)
             }
         }
     }
 
-    private fun applyTileState(language: String) {
+    private fun applyTileState(
+        language: String,
+        snap: VpnServiceSnapshot = QzyriumVpnService.snapshot.value,
+    ) {
         val tile = qsTile ?: return
         val locCtx = localizedContext(this, language)
-        val snap = QzyriumVpnService.snapshot.value
+        val presentation = resolveTilePresentation(
+            snap = snap,
+            connectedLabel = locCtx.getString(R.string.vpn_status_connected),
+            connectingLabel = locCtx.getString(R.string.vpn_status_connecting),
+            disconnectedLabel = locCtx.getString(R.string.vpn_status_disconnected),
+            errorLabel = locCtx.getString(R.string.vpn_status_error),
+        )
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_vpn_tile)
         tile.label = locCtx.getString(R.string.app_name)
-        when (snap.state) {
-            VpnConnectionState.CONNECTED -> {
-                tile.state = Tile.STATE_ACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = snap.activeProfileName.ifBlank { locCtx.getString(R.string.vpn_status_connected) }
-                }
-            }
-            VpnConnectionState.CONNECTING -> {
-                tile.state = Tile.STATE_ACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = locCtx.getString(R.string.vpn_status_connecting)
-                }
-            }
-            else -> {
-                tile.state = Tile.STATE_INACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = locCtx.getString(R.string.vpn_status_disconnected)
-                }
-            }
+        tile.state = if (presentation.isActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = presentation.subtitle
         }
+        tile.contentDescription = "${tile.label}, ${presentation.subtitle}"
         tile.updateTile()
     }
 }

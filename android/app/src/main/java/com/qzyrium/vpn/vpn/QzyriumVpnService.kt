@@ -530,6 +530,18 @@ class QzyriumVpnService : VpnService() {
                 val myGen = transitionGen.incrementAndGet()
                 cancelCrashRecovery()
                 activeTransitionJob?.cancel()
+                val cur = _snapshot.value
+                if (cur.state.isActive) {
+                    publishTraffic(VpnTrafficSnapshot())
+                    publishServiceSnapshot(
+                        VpnServiceSnapshot(
+                            state = VpnConnectionState.DISCONNECTED,
+                            activeProfileName = cur.activeProfileName,
+                            mode = cur.mode,
+                        ),
+                    )
+                    QzyriumTileService.requestTileSync(applicationContext)
+                }
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
                         crashRetryCount = 0
@@ -583,6 +595,17 @@ class QzyriumVpnService : VpnService() {
                     QzyriumTileService.requestTileSync(applicationContext)
                     stopSelf(startId)
                     return START_NOT_STICKY
+                }
+                val cur = _snapshot.value
+                if (cur.state != VpnConnectionState.CONNECTING) {
+                    publishServiceSnapshot(
+                        VpnServiceSnapshot(
+                            state = VpnConnectionState.CONNECTING,
+                            activeProfileName = cur.activeProfileName,
+                            mode = cur.mode,
+                        ),
+                    )
+                    QzyriumTileService.requestTileSync(applicationContext)
                 }
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
@@ -1528,7 +1551,13 @@ class QzyriumVpnService : VpnService() {
     ): ParcelFileDescriptor? {
         return runCatching {
             val builder = Builder()
-            VpnTunBuilder.configure(builder, packageName, settings, excludeSelf = excludeSelf)
+            VpnTunBuilder.configure(
+                builder,
+                packageName,
+                settings,
+                excludeSelf = excludeSelf,
+                configureIntent = notificationHelper.openAppPendingIntent,
+            )
             // Always stop HevTunBridge before closing an existing TUN FD to avoid native use-after-close.
             HevTunBridge.stop()
             runCatching { vpnInterface?.close() }
@@ -1568,18 +1597,19 @@ class QzyriumVpnService : VpnService() {
 
     private fun stopTunnelLocked(stopSelfService: Boolean, expectedGen: Long, stopStartId: Int) {
         teardownMediaLocked()
-        val cur = _snapshot.value
-        publishServiceSnapshot(
-            VpnServiceSnapshot(
-                state = VpnConnectionState.DISCONNECTED,
-                activeProfileName = cur.activeProfileName,
-                mode = cur.mode,
-            ),
-        )
-        appendLog("info", "Qzyrium VPN stopped", "app")
-        QzyriumTileService.requestTileSync(applicationContext)
-
         if (stopSelfService && transitionGen.get() == expectedGen) {
+            val cur = _snapshot.value
+            if (cur.state != VpnConnectionState.DISCONNECTED) {
+                publishServiceSnapshot(
+                    VpnServiceSnapshot(
+                        state = VpnConnectionState.DISCONNECTED,
+                        activeProfileName = cur.activeProfileName,
+                        mode = cur.mode,
+                    ),
+                )
+                QzyriumTileService.requestTileSync(applicationContext)
+            }
+            appendLog("info", "Qzyrium VPN stopped", "app")
             stopForeground(STOP_FOREGROUND_REMOVE)
             if (stopStartId > 0) {
                 stopSelf(stopStartId)

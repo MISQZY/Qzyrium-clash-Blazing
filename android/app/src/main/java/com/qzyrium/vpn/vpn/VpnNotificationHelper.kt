@@ -40,10 +40,16 @@ internal class VpnNotificationHelper(
         private const val NOTIFICATION_ID = 1042
     }
 
-    private val openAppPendingIntent: PendingIntent = PendingIntent.getActivity(
+    internal val openAppPendingIntent: PendingIntent = PendingIntent.getActivity(
         service,
         0,
-        Intent(service, MainActivity::class.java),
+        Intent(service, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+        },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
@@ -101,6 +107,8 @@ internal class VpnNotificationHelper(
             .setSmallIcon(R.drawable.ic_vpn_tile)
             .setContentTitle(title)
             .setContentText(detail.ifBlank { ctx.getString(R.string.app_name) })
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppPendingIntent)
