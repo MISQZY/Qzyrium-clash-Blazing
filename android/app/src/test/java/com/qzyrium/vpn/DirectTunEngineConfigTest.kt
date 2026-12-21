@@ -42,7 +42,7 @@ class DirectTunEngineConfigTest {
         val directTun = directJson["kernel"]!!.jsonObject["tun"]!!.jsonObject
         assertTrue(directTun["enable"]!!.jsonPrimitive.boolean)
         assertEquals(3, directTun["fileDescriptor"]!!.jsonPrimitive.int)
-        assertEquals("gvisor", directTun["stack"]!!.jsonPrimitive.content)
+        assertEquals("mixed", directTun["stack"]!!.jsonPrimitive.content)
         assertFalse(directTun["autoRoute"]!!.jsonPrimitive.boolean)
         assertFalse(directTun["strictRoute"]!!.jsonPrimitive.boolean)
     }
@@ -89,7 +89,7 @@ class DirectTunEngineConfigTest {
 
     @Test
     fun tunStackRoundTripsAndOverridesDirectTunJson() {
-        assertEquals(TunStack.GVISOR, AppSettings().tunStack)
+        assertEquals(TunStack.MIXED, AppSettings().tunStack)
         for (stack in TunStack.entries) {
             val encoded = JsonFormats.Default.encodeToString(AppSettings(tunStack = stack))
             val decoded = JsonFormats.Default.decodeFromString<AppSettings>(encoded)
