@@ -123,5 +123,6 @@
   "errDuplicateProfileId": "Дублирующийся идентификатор профиля.",
   "errEmptyUrl": "URL не может быть пустым.",
   "enableRule": "Включить правило",
-  "disableRule": "Отключить правило"
+  "disableRule": "Отключить правило",
+  "inlineEditShortcutsHint": "Enter — сохранить, Esc — отменить"
 }

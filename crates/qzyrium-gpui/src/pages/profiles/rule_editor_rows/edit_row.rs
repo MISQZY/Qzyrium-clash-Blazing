@@ -1,5 +1,6 @@
 use super::RuleRowContext;
 use crate::components::form::{SelectConfig, compact_checkbox_chip, emoji_select, plain_select};
+use crate::components::app_tooltip;
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, prelude::FluentBuilder as _, px,
@@ -186,8 +187,45 @@ pub(super) fn render_inline_edit_row(
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id(("re-ed-kbd-hint", orig_idx))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .mr(px(4.0))
+                                        .tooltip(app_tooltip(ctx.shortcut_hint.clone()))
+                                        .child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.5))
+                                                .rounded(px(4.0))
+                                                .bg(p_c.muted.opacity(0.55))
+                                                .border_1()
+                                                .border_color(p_c.border.opacity(0.6))
+                                                .text_size(px(10.0))
+                                                .font_family(ctx.mono.clone())
+                                                .text_color(p_c.muted_foreground)
+                                                .child("Enter"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.5))
+                                                .rounded(px(4.0))
+                                                .bg(p_c.muted.opacity(0.55))
+                                                .border_1()
+                                                .border_color(p_c.border.opacity(0.6))
+                                                .text_size(px(10.0))
+                                                .font_family(ctx.mono.clone())
+                                                .text_color(p_c.muted_foreground)
+                                                .child("Esc"),
+                                        ),
+                                )
                                 .child({
                                     let cancel_hover_bg = p_c.muted;
+                                    let cancel_active_bg =
+                                        crate::theme::mix_hsla(p_c.muted, 0.85, p_c.background);
                                     div()
                                         .id(("re-ed-cancel", orig_idx))
                                         .h(px(26.0))
@@ -203,6 +241,7 @@ pub(super) fn render_inline_edit_row(
                                         .text_color(p_c.foreground)
                                         .cursor_pointer()
                                         .hover(move |st| st.bg(cancel_hover_bg))
+                                        .active(move |st| st.bg(cancel_active_bg))
                                         .on_click(move |_, window, cx| {
                                             view_cancel.update(cx, |this, cx| {
                                                 this.cancel_inline_rule_edit(pos, window, cx);
@@ -212,6 +251,7 @@ pub(super) fn render_inline_edit_row(
                                 })
                                 .child({
                                     let save_hover_bg = p_c.primary.opacity(0.88);
+                                    let save_active_bg = p_c.primary.opacity(0.78);
                                     div()
                                         .id(("re-ed-save", orig_idx))
                                         .h(px(26.0))
@@ -225,6 +265,7 @@ pub(super) fn render_inline_edit_row(
                                         .text_color(p_c.primary_foreground)
                                         .cursor_pointer()
                                         .hover(move |st| st.bg(save_hover_bg))
+                                        .active(move |st| st.bg(save_active_bg))
                                         .on_click(move |_, window, cx| {
                                             let id_c = edit_id.clone();
                                             view_save.update(cx, |this, cx| {

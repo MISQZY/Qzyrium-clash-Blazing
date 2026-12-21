@@ -123,5 +123,6 @@
   "errDuplicateProfileId": "Duplicate profile ID.",
   "errEmptyUrl": "URL cannot be empty.",
   "enableRule": "Enable rule",
-  "disableRule": "Disable rule"
+  "disableRule": "Disable rule",
+  "inlineEditShortcutsHint": "Enter to save, Esc to cancel"
 }
