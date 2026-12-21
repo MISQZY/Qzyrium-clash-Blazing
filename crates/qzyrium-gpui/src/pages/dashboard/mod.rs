@@ -206,85 +206,98 @@ pub fn render_dashboard(
             )
         });
 
-    // Exact Electron `.overview-page` (`padding: 16px 24px; gap: 12px`) + `.page-heading` + `.overview-layout`
+    let desktop_globe = (!layout.lite_mode && !layout.stacked).then(|| globe_entity.clone());
+
+    // Full-bleed `.overview-page` so the zoomed globe runs seamlessly edge-to-edge
+    // behind the heading, right control card, and route pill without inner box clipping.
     div()
+        .relative()
         .size_full()
-        .px(px(layout.page_padding))
-        .py(px(layout.responsive(16.0, 12.0, 8.0)))
-        .flex()
-        .flex_col()
-        .gap(px(layout.responsive(12.0, 8.0, 6.0)))
         .overflow_hidden()
-        // 1. Flex Header Row (`<header class="page-heading">`)
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(14.0))
-                .child(crate::components::page_heading(
-                    cx.t("dashboard", "overview"),
-                    &p,
-                ))
-                .when(!layout.lite_mode, |hdr| {
-                    hdr.when_some(announce, |h, msg| {
-                        h.child(render_announce_box(
-                            &p,
-                            "overview-announce",
-                            msg,
-                            (layout.page_width - 160.0).clamp(160.0, 560.0),
-                            (f32::from(layout.viewport_height) * 0.5).min(320.0),
-                            None,
-                        ))
-                    })
-                }),
-        )
-        // 2. Main Overview Layout (`.overview-layout`)
+        .when_some(desktop_globe, |el, globe| {
+            el.child(div().absolute().inset_0().overflow_hidden().child(globe))
+        })
         .child(
             div()
                 .relative()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .id("overview-layout")
-                .when(layout.stacked, |el| {
-                    el.overflow_y_scroll().flex().flex_col().gap(px(16.0))
-                })
-                .when(!layout.lite_mode, |el| {
-                    el.child(render_globe_panel(
-                        &p,
-                        &state_entity,
-                        globe_entity,
-                        &layout,
-                        cx,
-                    ))
-                })
-                // Floating Control Column: centered in Lite mode, anchored RIGHT in Globe mode
-                .child(if layout.stacked {
-                    right_column.into_any_element()
-                } else if layout.lite_mode {
+                .size_full()
+                .px(px(layout.page_padding))
+                .py(px(layout.responsive(16.0, 12.0, 8.0)))
+                .flex()
+                .flex_col()
+                .gap(px(layout.responsive(12.0, 8.0, 6.0)))
+                .overflow_hidden()
+                // 1. Flex Header Row (`<header class="page-heading">`)
+                .child(
                     div()
-                        .id("overview-lite-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(right_column)
-                        .into_any_element()
-                } else {
+                        .justify_between()
+                        .gap(px(14.0))
+                        .child(crate::components::page_heading(
+                            cx.t("dashboard", "overview"),
+                            &p,
+                        ))
+                        .when(!layout.lite_mode, |hdr| {
+                            hdr.when_some(announce, |h, msg| {
+                                h.child(render_announce_box(
+                                    &p,
+                                    "overview-announce",
+                                    msg,
+                                    (layout.page_width - 160.0).clamp(160.0, 560.0),
+                                    (f32::from(layout.viewport_height) * 0.5).min(320.0),
+                                    None,
+                                ))
+                            })
+                        }),
+                )
+                // 2. Main Overview Layout (`.overview-layout`)
+                .child(
                     div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .max_h_full()
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .child(right_column)
-                        .into_any_element()
-                }),
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .id("overview-layout")
+                        .when(layout.stacked, |el| {
+                            el.overflow_y_scroll().flex().flex_col().gap(px(16.0))
+                        })
+                        .when(!layout.lite_mode, |el| {
+                            el.child(render_globe_panel(
+                                &p,
+                                &state_entity,
+                                globe_entity,
+                                &layout,
+                                cx,
+                            ))
+                        })
+                        // Floating Control Column: centered in Lite mode, anchored RIGHT in Globe mode
+                        .child(if layout.stacked {
+                            right_column.into_any_element()
+                        } else if layout.lite_mode {
+                            div()
+                                .id("overview-lite-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(right_column)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .max_h_full()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .child(right_column)
+                                .into_any_element()
+                        }),
+                ),
         )
 }

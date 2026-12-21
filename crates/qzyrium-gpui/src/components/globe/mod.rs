@@ -21,12 +21,15 @@ pub(crate) use tooltip::route_path;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
 use crate::theme::{ActiveQzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
-use geometry::{CachedGlobeGeometry, CachedRouteGeom, GlobeLayout, GlobeProjection};
+use geometry::{
+    CachedGlobeGeometry, CachedRouteGeom, GlobeLayout, GlobeProjection, MAX_GLOBE_SCALE,
+    MIN_GLOBE_SCALE,
+};
 use gpui::{
-    BorderStyle, Bounds, BoxShadow, Context, Corners, Edges, Entity, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PathBuilder, Pixels, Point, Render, ScrollEvent, Styled, Window, canvas, div, point, px, quad,
-    size,
+    BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, Edges, Entity, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled, TouchPhase,
+    Window, canvas, div, point, px, quad, size,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -47,6 +50,68 @@ fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla)
 }
 
 const REVEAL_SECONDS: f32 = 2.5;
+const DRAG_STALE_SECS: f32 = 0.08;
+const EDGE_FADE_TRIGGER_PX: f32 = 24.0;
+
+#[inline]
+fn edge_fade_strength(clearance: f32) -> f32 {
+    ((EDGE_FADE_TRIGGER_PX - clearance) / EDGE_FADE_TRIGGER_PX).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn dot_edge_alpha(
+    sx: f32,
+    sy: f32,
+    ox: f32,
+    oy: f32,
+    w: f32,
+    h: f32,
+    fade_px: f32,
+    [left_s, top_s, right_s, bottom_s]: [f32; 4],
+) -> f32 {
+    let mut alpha = 1.0_f32;
+    let edges = [
+        (left_s, sx - ox),
+        (top_s, sy - oy),
+        (right_s, (ox + w) - sx),
+        (bottom_s, (oy + h) - sy),
+    ];
+    for (s, dist) in edges {
+        if s > 0.01 {
+            let f = (dist / fade_px).clamp(0.0, 1.0);
+            alpha = alpha.min(1.0 - (1.0 - f) * s);
+        }
+    }
+    alpha
+}
+
+#[inline]
+fn pinch_zoom_factor(delta: f32) -> Option<f32> {
+    if !delta.is_finite() || delta.abs() <= 1e-5 {
+        return None;
+    }
+    Some((1.0 + delta).clamp(0.5, 2.0))
+}
+
+#[inline]
+fn drag_velocity_step(prev_vel: f32, delta_angle: f32, elapsed: f32, max_vel: f32) -> f32 {
+    let dt = elapsed.max(0.004);
+    let inst = (delta_angle / dt).clamp(-max_vel, max_vel);
+    if elapsed > DRAG_STALE_SECS {
+        inst
+    } else {
+        prev_vel * 0.55 + inst * 0.45
+    }
+}
+
+#[inline]
+fn release_velocity(vel: f32, idle_secs: f32) -> f32 {
+    if !vel.is_finite() || idle_secs > DRAG_STALE_SECS {
+        0.0
+    } else {
+        vel * (-idle_secs.max(0.0) * 12.0).exp()
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RouteAnimationFrame {
@@ -337,6 +402,42 @@ impl GlobeView {
         }
     }
 
+    fn stop_rotation(&mut self) {
+        self.dragging = None;
+        self.vel_phi = 0.0;
+        self.vel_theta = 0.0;
+        self.target_camera.phi = self.rendered_camera.phi;
+        self.target_camera.theta = self.rendered_camera.theta;
+    }
+
+    fn finish_drag(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let Some((_, prev_time)) = self.dragging.take() else {
+            self.vel_phi = 0.0;
+            self.vel_theta = 0.0;
+            return;
+        };
+        let idle = now.duration_since(prev_time).as_secs_f32();
+        self.vel_phi = release_velocity(self.vel_phi, idle);
+        self.vel_theta = release_velocity(self.vel_theta, idle);
+        if self.vel_phi.abs() > 0.05 || self.vel_theta.abs() > 0.05 {
+            self.last_frame_at = Some(now);
+            cx.notify();
+        }
+    }
+
+    fn apply_zoom_factor(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.stop_rotation();
+        if !factor.is_finite() || (factor - 1.0).abs() < 1e-5 {
+            return;
+        }
+        self.target_camera.scale =
+            (self.target_camera.scale * factor).clamp(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE);
+        if self.last_frame_at.is_none() {
+            self.last_frame_at = Some(Instant::now());
+        }
+        cx.notify();
+    }
+
     fn step_animation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let dt = self
@@ -409,6 +510,9 @@ impl Render for GlobeView {
         } else if active {
             self.step_animation(window, cx);
         } else {
+            self.dragging = None;
+            self.vel_phi = 0.0;
+            self.vel_theta = 0.0;
             self.last_frame_at = None;
         }
 
@@ -516,255 +620,308 @@ impl Render for GlobeView {
                 );
                 let sphere_corners = Corners::all(px(radius));
 
-                // 0. Outer glow
-                if intensity > 0. {
-                    // Fit both Gaussian tails inside the available margin as the globe zooms.
-                    let margin = (available * 0.5 - radius).min(cy_pt - oy - radius).max(0.);
-                    let glow_scale = (margin / 154.).min(1.);
-                    window.paint_drop_shadows(
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    let fade_px = (w.min(h) * 0.07).clamp(24.0, 42.0);
+                    let edge_strengths = [
+                        edge_fade_strength((cx_pt - radius) - ox),
+                        edge_fade_strength((cy_pt - radius) - oy),
+                        edge_fade_strength((ox + w) - (cx_pt + radius)),
+                        edge_fade_strength((oy + h) - (cy_pt + radius)),
+                    ];
+                    let any_edge_fade = edge_strengths.iter().any(|&s| s > 0.01);
+
+                    // 0. Outer glow
+                    if intensity > 0. {
+                        // Fit both Gaussian tails inside the available margin as the globe zooms.
+                        let margin = (available * 0.5 - radius).min(cy_pt - oy - radius).max(0.);
+                        let glow_scale = (margin / 154.).min(1.);
+                        if glow_scale > 0.01 {
+                            window.paint_drop_shadows(
+                                sphere_bounds,
+                                sphere_corners,
+                                &[
+                                    BoxShadow {
+                                        color: glow_primary.opacity(0.12),
+                                        offset: point(px(0.0), px(0.0)),
+                                        blur_radius: px(40.0 * glow_scale),
+                                        spread_radius: px(6.0 * glow_scale),
+                                        inset: false,
+                                    },
+                                    BoxShadow {
+                                        color: glow_primary.opacity(0.05),
+                                        offset: point(px(0.0), px(0.0)),
+                                        blur_radius: px(90.0 * glow_scale),
+                                        spread_radius: px(16.0 * glow_scale),
+                                        inset: false,
+                                    },
+                                ],
+                            );
+                        }
+                    }
+
+                    // 1. Globe solid surface + crisp 1px rim (1 GPU quad)
+                    window.paint_quad(quad(
                         sphere_bounds,
                         sphere_corners,
-                        &[
-                            BoxShadow {
-                                color: glow_primary.opacity(0.12),
-                                offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(40.0 * glow_scale),
-                                spread_radius: px(6.0 * glow_scale),
-                                inset: false,
-                            },
-                            BoxShadow {
-                                color: glow_primary.opacity(0.05),
-                                offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(90.0 * glow_scale),
-                                spread_radius: px(16.0 * glow_scale),
-                                inset: false,
-                            },
-                        ],
-                    );
-                }
+                        surface_color,
+                        Edges::all(px(1.0)),
+                        rim_color,
+                        BorderStyle::Solid,
+                    ));
 
-                // 1. Globe solid surface + crisp 1px rim (1 GPU quad)
-                window.paint_quad(quad(
-                    sphere_bounds,
-                    sphere_corners,
-                    surface_color,
-                    Edges::all(px(1.0)),
-                    rim_color,
-                    BorderStyle::Solid,
-                ));
+                    // Precompute rotation matrix elements once per frame (matches `canvas-globe.ts`)
+                    let proj = GlobeProjection::from_camera(camera);
 
-                // Precompute rotation matrix elements once per frame (matches `canvas-globe.ts`)
-                let proj = GlobeProjection::from_camera(camera);
+                    // 2. ALL front-hemisphere land dots inside ONE `paint_layer`!
+                    //    This collapses ~1,200 GPUI bounds-tree insertions into ONE single layer,
+                    //    eliminating O(N^2) scene insertion overhead and batching into 1 GPU draw call!
+                    let dot_r = (radius / 160.0).clamp(0.65, 3.0);
+                    let dot_d = dot_r * 2.0;
+                    let dot_corners = Corners::all(px(dot_r));
+                    let dot_size = size(px(dot_d), px(dot_d));
+                    let transparent = Hsla::transparent_black();
 
-                // 2. ALL front-hemisphere land dots inside ONE `paint_layer`!
-                //    This collapses ~1,200 GPUI bounds-tree insertions into ONE single layer,
-                //    eliminating O(N^2) scene insertion overhead and batching into 1 GPU draw call!
-                let dot_r = (radius / 160.0).max(0.65);
-                let dot_d = dot_r * 2.0;
-                let dot_corners = Corners::all(px(dot_r));
-                let dot_size = size(px(dot_d), px(dot_d));
-                let transparent = Hsla::transparent_black();
-
-                window.paint_layer(|window| {
-                    for &pt in points {
-                        let Some((sx, sy, _)) = proj.project_front(pt, cx_pt, cy_pt, radius) else {
-                            continue;
-                        };
-                        window.paint_quad(quad(
-                            Bounds::new(point(px(sx - dot_r), px(sy - dot_r)), dot_size),
-                            dot_corners,
-                            dot_color,
-                            Edges::default(),
-                            transparent,
-                            BorderStyle::default(),
-                        ));
-                    }
-                });
-
-                // 3. Origin and routes
-                if origin_age > 0. || any_route_visible {
                     window.paint_layer(|window| {
-                        if origin_age > 0. {
-                            if let Some(origin) = geom.origin_vec {
-                                if let Some((sx, sy, _)) =
-                                    proj.project_front(origin, cx_pt, cy_pt, radius)
-                                {
-                                    paint_circle_quad(window, sx, sy, 2.5, origin_color);
-                                }
-                            }
-                        }
-
-                        let mut endpoints: Vec<Endpoint> = Vec::new();
-                        for (route, (r_age, start_pos)) in
-                            geom.routes.iter().zip(route_states.iter().copied())
-                        {
-                            if r_age <= 0. {
+                        for &pt in points {
+                            let Some((sx, sy, _)) = proj.project_front(pt, cx_pt, cy_pt, radius)
+                            else {
+                                continue;
+                            };
+                            if sx + dot_r < ox
+                                || sx - dot_r > ox + w
+                                || sy + dot_r < oy
+                                || sy - dot_r > oy + h
+                            {
                                 continue;
                             }
-                            let is_active = highlight_id
-                                .as_deref()
-                                .map(|id| id == route.id)
-                                .unwrap_or(false);
-                            let has_highlight = highlight_id.is_some();
-                            let frame = route_animation_frame(
-                                r_age,
-                                start_pos,
-                                running,
-                                is_active,
-                                active_age,
-                            );
-                            let route_color = if globe_routes.is_empty() {
-                                globe_route_color(route.color_index, is_dark)
-                            } else {
-                                globe_routes[route.color_index % globe_routes.len()]
-                            };
-                            let arc_base = route_color.opacity(frame.hop_base);
-                            let tint = if has_highlight && !is_active {
-                                arc_base.opacity(0.35)
-                            } else {
-                                arc_base
-                            };
-                            let shift = if is_active {
-                                (active_age.min(4.8) / 1.6).fract() * 20.
-                            } else {
-                                0.
-                            };
-                            let seg_count = route.arc_segments.len();
-                            for (seg_idx, seg_pts) in route.arc_segments.iter().enumerate() {
-                                let seg_draw = segment_draw_fraction(frame.draw, seg_idx, seg_count);
-                                if seg_draw <= 0.0 {
+                            let color = if any_edge_fade {
+                                let ea = dot_edge_alpha(
+                                    sx,
+                                    sy,
+                                    ox,
+                                    oy,
+                                    w,
+                                    h,
+                                    fade_px,
+                                    edge_strengths,
+                                );
+                                if ea <= 0.01 {
                                     continue;
                                 }
-                                let mut arc =
-                                    PathBuilder::stroke(px(if is_active { 2.8 } else { 1.8 }));
-                                let mut dash =
-                                    PathBuilder::stroke(px(if is_active { 3.2 } else { 2.2 }));
-                                let mut previous = None;
-                                let mut distance = 0.0f32;
-                                let limit = seg_draw * seg_pts.len().saturating_sub(1) as f32;
-                                for (i, &pt) in seg_pts.iter().enumerate() {
-                                    if i as f32 > limit.ceil() {
-                                        break;
+                                dot_color.opacity(ea)
+                            } else {
+                                dot_color
+                            };
+                            window.paint_quad(quad(
+                                Bounds::new(point(px(sx - dot_r), px(sy - dot_r)), dot_size),
+                                dot_corners,
+                                color,
+                                Edges::default(),
+                                transparent,
+                                BorderStyle::default(),
+                            ));
+                        }
+                    });
+
+                    // 3. Origin and routes (labels painted after edge feathering)
+                    let mut endpoints: Vec<Endpoint> = Vec::new();
+                    if origin_age > 0. || any_route_visible {
+                        window.paint_layer(|window| {
+                            if origin_age > 0. {
+                                if let Some(origin) = geom.origin_vec {
+                                    if let Some((sx, sy, _)) =
+                                        proj.project_front(origin, cx_pt, cy_pt, radius)
+                                    {
+                                        paint_circle_quad(window, sx, sy, 2.5, origin_color);
                                     }
-                                    let (rx, ry, depth) = proj.project_unit(pt);
-                                    if depth < 0. && rx * rx + ry * ry < 1. {
-                                        previous = None;
+                                }
+                            }
+
+                            for (route, (r_age, start_pos)) in
+                                geom.routes.iter().zip(route_states.iter().copied())
+                            {
+                                if r_age <= 0. {
+                                    continue;
+                                }
+                                let is_active = highlight_id
+                                    .as_deref()
+                                    .map(|id| id == route.id)
+                                    .unwrap_or(false);
+                                let has_highlight = highlight_id.is_some();
+                                let frame = route_animation_frame(
+                                    r_age,
+                                    start_pos,
+                                    running,
+                                    is_active,
+                                    active_age,
+                                );
+                                let route_color = if globe_routes.is_empty() {
+                                    globe_route_color(route.color_index, is_dark)
+                                } else {
+                                    globe_routes[route.color_index % globe_routes.len()]
+                                };
+                                let arc_base = route_color.opacity(frame.hop_base);
+                                let tint = if has_highlight && !is_active {
+                                    arc_base.opacity(0.35)
+                                } else {
+                                    arc_base
+                                };
+                                let shift = if is_active {
+                                    (active_age.min(4.8) / 1.6).fract() * 20.
+                                } else {
+                                    0.
+                                };
+                                let seg_count = route.arc_segments.len();
+                                for (seg_idx, seg_pts) in route.arc_segments.iter().enumerate() {
+                                    let seg_draw =
+                                        segment_draw_fraction(frame.draw, seg_idx, seg_count);
+                                    if seg_draw <= 0.0 {
                                         continue;
                                     }
-                                    let end =
-                                        point(px(cx_pt + rx * radius), px(cy_pt - ry * radius));
-                                    if let Some(start) = previous {
-                                        let delta: Point<Pixels> = end - start;
-                                        let delta = delta * (limit + 1. - i as f32).min(1.);
-                                        arc.line_to(start + delta);
-                                        // Dash lengths in projected pixels stay constant while the globe rotates.
-                                        let len = f32::from(delta.x).hypot(delta.y.into());
-                                        if len.is_finite() && len > 0.0 {
-                                            let mut offset = 0.0f32;
-                                            let mut iters = 0usize;
-                                            while frame.fade > 0. && offset < len && iters < 2000 {
-                                                iters += 1;
-                                                let phase =
-                                                    (distance + offset - shift).rem_euclid(20.);
-                                                if !phase.is_finite() {
-                                                    break;
+                                    let mut arc =
+                                        PathBuilder::stroke(px(if is_active { 2.8 } else { 1.8 }));
+                                    let mut dash =
+                                        PathBuilder::stroke(px(if is_active { 3.2 } else { 2.2 }));
+                                    let mut previous = None;
+                                    let mut distance = 0.0f32;
+                                    let limit = seg_draw * seg_pts.len().saturating_sub(1) as f32;
+                                    for (i, &pt) in seg_pts.iter().enumerate() {
+                                        if i as f32 > limit.ceil() {
+                                            break;
+                                        }
+                                        let (rx, ry, depth) = proj.project_unit(pt);
+                                        if depth < 0. && rx * rx + ry * ry < 1. {
+                                            previous = None;
+                                            continue;
+                                        }
+                                        let end =
+                                            point(px(cx_pt + rx * radius), px(cy_pt - ry * radius));
+                                        if let Some(start) = previous {
+                                            let delta: Point<Pixels> = end - start;
+                                            let delta = delta * (limit + 1. - i as f32).min(1.);
+                                            arc.line_to(start + delta);
+                                            // Dash lengths in projected pixels stay constant while the globe rotates.
+                                            let len = f32::from(delta.x).hypot(delta.y.into());
+                                            if len.is_finite() && len > 0.0 {
+                                                let mut offset = 0.0f32;
+                                                let mut iters = 0usize;
+                                                while frame.fade > 0. && offset < len && iters < 2000
+                                                {
+                                                    iters += 1;
+                                                    let phase =
+                                                        (distance + offset - shift).rem_euclid(20.);
+                                                    if !phase.is_finite() {
+                                                        break;
+                                                    }
+                                                    let on = if is_active { 12. } else { 10. };
+                                                    let boundary = if phase < on { on } else { 20. };
+                                                    let next =
+                                                        (offset + (boundary - phase).max(0.001))
+                                                            .min(len);
+                                                    if phase < on {
+                                                        dash.move_to(start + delta * (offset / len));
+                                                        dash.line_to(start + delta * (next / len));
+                                                    }
+                                                    offset = next;
                                                 }
-                                                let on = if is_active { 12. } else { 10. };
-                                                let boundary = if phase < on { on } else { 20. };
-                                                let next = (offset + (boundary - phase).max(0.001))
-                                                    .min(len);
-                                                if phase < on {
-                                                    dash.move_to(start + delta * (offset / len));
-                                                    dash.line_to(start + delta * (next / len));
-                                                }
-                                                offset = next;
+                                                distance += len;
                                             }
-                                            distance += len;
+                                        } else {
+                                            arc.move_to(end);
                                         }
-                                    } else {
-                                        arc.move_to(end);
+                                        previous = Some(end);
                                     }
-                                    previous = Some(end);
-                                }
-                                if frame.alpha > 0.002 {
-                                    if let Ok(path) = arc.build() {
-                                        window.paint_path(path, tint.opacity(frame.alpha));
+                                    if frame.alpha > 0.002 {
+                                        if let Ok(path) = arc.build() {
+                                            window.paint_path(path, tint.opacity(frame.alpha));
+                                        }
                                     }
-                                }
-                                if frame.fade > 0.002 {
-                                    if let Ok(path) = dash.build() {
-                                        window.paint_path(path, tint.opacity(frame.fade));
+                                    if frame.fade > 0.002 {
+                                        if let Ok(path) = dash.build() {
+                                            window.paint_path(path, tint.opacity(frame.fade));
+                                        }
                                     }
                                 }
-                            }
 
-                            // Intermediate hops
-                            for (hop_idx, &hop) in route.hop_vecs.iter().enumerate() {
-                                let h_alpha = hop_marker_alpha(&frame, hop_idx, seg_count);
-                                if h_alpha <= 0.005 {
-                                    continue;
-                                }
-                                if let Some((sx, sy, _)) =
-                                    proj.project_front(hop, cx_pt, cy_pt, radius)
-                                {
-                                    paint_circle_quad(
-                                        window,
-                                        sx,
-                                        sy,
-                                        2.8,
-                                        route_color.opacity(0.88 * h_alpha),
-                                    );
-                                }
-                            }
-
-                            // Destination endpoint marker
-                            if frame.dest_alpha > 0.005 {
-                                if let Some((ex, ey, depth)) =
-                                    proj.project_front(route.dest_vec, cx_pt, cy_pt, radius)
-                                {
-                                    let dest_col = route_color.opacity(frame.dest_alpha);
-                                    let r_core = if is_active { 5.0 } else { 3.5 };
-                                    paint_circle_quad(
-                                        window,
-                                        ex,
-                                        ey,
-                                        r_core + 4.0,
-                                        dest_col.opacity(0.24),
-                                    );
-                                    paint_circle_quad(window, ex, ey, r_core, dest_col);
-                                    if let Some(group) =
-                                        endpoints.iter_mut().find(|e| e.x == ex && e.y == ey)
+                                // Intermediate hops
+                                for (hop_idx, &hop) in route.hop_vecs.iter().enumerate() {
+                                    let h_alpha = hop_marker_alpha(&frame, hop_idx, seg_count);
+                                    if h_alpha <= 0.005 {
+                                        continue;
+                                    }
+                                    if let Some((sx, sy, _)) =
+                                        proj.project_front(hop, cx_pt, cy_pt, radius)
                                     {
-                                        group.count += 1;
-                                        group.alpha = group.alpha.max(frame.dest_alpha);
-                                        if is_active {
-                                            group.active = true;
-                                            group.color = dest_col;
+                                        paint_circle_quad(
+                                            window,
+                                            sx,
+                                            sy,
+                                            2.8,
+                                            route_color.opacity(0.88 * h_alpha),
+                                        );
+                                    }
+                                }
+
+                                // Destination endpoint marker
+                                if frame.dest_alpha > 0.005 {
+                                    if let Some((ex, ey, depth)) =
+                                        proj.project_front(route.dest_vec, cx_pt, cy_pt, radius)
+                                    {
+                                        let dest_col = route_color.opacity(frame.dest_alpha);
+                                        let r_core = if is_active { 5.0 } else { 3.5 };
+                                        paint_circle_quad(
+                                            window,
+                                            ex,
+                                            ey,
+                                            r_core + 4.0,
+                                            dest_col.opacity(0.24),
+                                        );
+                                        paint_circle_quad(window, ex, ey, r_core, dest_col);
+                                        if ex >= ox - 16.0
+                                            && ex <= ox + available + 16.0
+                                            && ey >= oy - 16.0
+                                            && ey <= oy + h + 16.0
+                                        {
+                                            if let Some(group) =
+                                                endpoints.iter_mut().find(|e| e.x == ex && e.y == ey)
+                                            {
+                                                group.count += 1;
+                                                group.alpha = group.alpha.max(frame.dest_alpha);
+                                                if is_active {
+                                                    group.active = true;
+                                                    group.color = dest_col;
+                                                }
+                                            } else {
+                                                endpoints.push(Endpoint {
+                                                    x: ex,
+                                                    y: ey,
+                                                    depth,
+                                                    active: is_active,
+                                                    color: dest_col,
+                                                    alpha: frame.dest_alpha,
+                                                    name: &route.destination,
+                                                    count: 1,
+                                                });
+                                            }
                                         }
-                                    } else {
-                                        endpoints.push(Endpoint {
-                                            x: ex,
-                                            y: ey,
-                                            depth,
-                                            active: is_active,
-                                            color: dest_col,
-                                            alpha: frame.dest_alpha,
-                                            name: &route.destination,
-                                            count: 1,
-                                        });
                                     }
                                 }
                             }
-                        }
-                        paint_labels(
-                            &mut endpoints,
-                            [ox + 8., oy + 8., ox + available - 8., oy + h - 140.],
-                            label_fg,
-                            window,
-                            cx,
-                        );
-                    });
-                }
+                        });
+                    }
+
+                    // 4. Country labels (kept below heading and away from sidebar in full-bleed mode)
+                    if !endpoints.is_empty() {
+                        let label_bounds = if available < w {
+                            [ox + 20., oy + 62., ox + available - 8., oy + h - 140.]
+                        } else {
+                            [ox + 8., oy + 8., ox + available - 8., oy + h - 140.]
+                        };
+                        window.paint_layer(|window| {
+                            paint_labels(&mut endpoints, label_bounds, label_fg, window, cx);
+                        });
+                    }
+                });
             },
         )
         .size_full();
@@ -776,49 +933,45 @@ impl Render for GlobeView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                    this.vel_phi = 0.0;
-                    this.vel_theta = 0.0;
-                    this.target_camera.phi = this.rendered_camera.phi;
-                    this.target_camera.theta = this.rendered_camera.theta;
+                    this.stop_rotation();
                     this.dragging = Some((ev.position, Instant::now()));
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _window, cx| {
-                    this.dragging = None;
-                    if this.vel_phi.abs() > 0.05 || this.vel_theta.abs() > 0.05 {
-                        this.last_frame_at = Some(Instant::now());
-                        cx.notify();
-                    }
+                    this.finish_drag(Instant::now(), cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _window, cx| {
-                    this.dragging = None;
-                    if this.vel_phi.abs() > 0.05 || this.vel_theta.abs() > 0.05 {
-                        this.last_frame_at = Some(Instant::now());
-                        cx.notify();
-                    }
+                    this.finish_drag(Instant::now(), cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    if this.dragging.is_some() {
+                        this.stop_rotation();
+                    }
+                    return;
+                }
                 if let Some((prev_pos, prev_time)) = this.dragging {
                     let now = Instant::now();
-                    let dt = now.duration_since(prev_time).as_secs_f32().max(0.004);
+                    let elapsed = now.duration_since(prev_time).as_secs_f32();
                     let dx: f32 = (ev.position.x - prev_pos.x).into();
                     let dy: f32 = (ev.position.y - prev_pos.y).into();
-                    let d_phi = dx * 0.005;
-                    let d_theta = dy * 0.005;
+                    let zoom = this.rendered_camera.scale.max(MIN_GLOBE_SCALE);
+                    let sens = 0.005 / zoom;
+                    let d_phi = dx * sens;
+                    let d_theta = dy * sens;
                     this.target_camera.phi += d_phi;
                     this.target_camera.theta =
                         (this.target_camera.theta + d_theta).clamp(-1.45, 1.45);
                     // Smoothed velocity for flick inertia
-                    let inst_vp = (d_phi / dt).clamp(-8.0, 8.0);
-                    let inst_vt = (d_theta / dt).clamp(-8.0, 8.0);
-                    this.vel_phi = this.vel_phi * 0.55 + inst_vp * 0.45;
-                    this.vel_theta = this.vel_theta * 0.55 + inst_vt * 0.45;
+                    let max_vel = 8.0 / zoom;
+                    this.vel_phi = drag_velocity_step(this.vel_phi, d_phi, elapsed, max_vel);
+                    this.vel_theta = drag_velocity_step(this.vel_theta, d_theta, elapsed, max_vel);
                     this.dragging = Some((ev.position, now));
                     if this.last_frame_at.is_none() {
                         this.last_frame_at = Some(now);
@@ -828,17 +981,95 @@ impl Render for GlobeView {
             }))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
                 let delta_y: f32 = ev.delta.pixel_delta(px(22.0)).y.into();
-                if !delta_y.is_finite() || delta_y.abs() < 1e-4 {
-                    return;
+                if ev.touch_phase == TouchPhase::Started || delta_y.abs() >= 1e-4 {
+                    this.stop_rotation();
                 }
-                let factor = 1.1_f32.powf((delta_y / 66.0).clamp(-4.0, 4.0));
-                this.target_camera.scale = (this.target_camera.scale * factor).clamp(0.8, 2.0);
-                if this.last_frame_at.is_none() {
-                    this.last_frame_at = Some(Instant::now());
+                if delta_y.is_finite() && delta_y.abs() >= 1e-4 {
+                    let factor = 1.18_f32.powf((delta_y / 66.0).clamp(-4.0, 4.0));
+                    this.apply_zoom_factor(factor, cx);
                 }
                 cx.stop_propagation();
-                cx.notify();
+            }))
+            .on_pinch(cx.listener(|this, ev: &PinchEvent, _window, cx| {
+                this.stop_rotation();
+                if ev.phase == TouchPhase::Moved {
+                    if let Some(factor) = pinch_zoom_factor(ev.delta) {
+                        this.apply_zoom_factor(factor, cx);
+                    }
+                }
+                cx.stop_propagation();
             }))
             .child(globe_canvas)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinch_zoom_factor_scales_proportionally_and_ignores_noise() {
+        assert_eq!(pinch_zoom_factor(0.0), None);
+        assert_eq!(pinch_zoom_factor(1e-6), None);
+        assert_eq!(pinch_zoom_factor(f32::NAN), None);
+        assert_eq!(pinch_zoom_factor(f32::INFINITY), None);
+        assert!((pinch_zoom_factor(0.25).unwrap() - 1.25).abs() < 1e-6);
+        assert!((pinch_zoom_factor(-0.2).unwrap() - 0.8).abs() < 1e-6);
+        assert_eq!(pinch_zoom_factor(5.0), Some(2.0));
+        assert_eq!(pinch_zoom_factor(-0.9), Some(0.5));
+    }
+
+    #[test]
+    fn release_velocity_drops_stale_flick_after_pause() {
+        assert_eq!(release_velocity(3.0, DRAG_STALE_SECS + 0.01), 0.0);
+        assert_eq!(release_velocity(f32::NAN, 0.01), 0.0);
+        let kept = release_velocity(2.0, 0.01);
+        assert!(kept > 0.0 && kept < 2.0);
+        assert!((release_velocity(2.0, 0.0) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn drag_velocity_step_discards_stale_carry_after_pause() {
+        let stale = drag_velocity_step(6.0, 0.01, DRAG_STALE_SECS + 0.05, 8.0);
+        assert!((stale - (0.01 / (DRAG_STALE_SECS + 0.05))).abs() < 1e-5);
+        let fresh = drag_velocity_step(4.0, 0.02, 0.01, 8.0);
+        assert!((fresh - (4.0 * 0.55 + 2.0 * 0.45)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn edge_fade_strength_is_zero_at_default_margin_and_ramps_to_one() {
+        assert_eq!(edge_fade_strength(50.0), 0.0);
+        assert_eq!(edge_fade_strength(EDGE_FADE_TRIGGER_PX), 0.0);
+        assert!((edge_fade_strength(EDGE_FADE_TRIGGER_PX * 0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(edge_fade_strength(0.0), 1.0);
+        assert_eq!(edge_fade_strength(-100.0), 1.0);
+    }
+
+    #[test]
+    fn dot_edge_alpha_fades_only_near_active_clipped_edges() {
+        assert_eq!(
+            dot_edge_alpha(0.0, 0.0, 0.0, 0.0, 400.0, 400.0, 48.0, [0.0; 4]),
+            1.0
+        );
+        // Active left edge only: dot at x=0 fades to 0, dot at center stays 1.
+        assert_eq!(
+            dot_edge_alpha(0.0, 200.0, 0.0, 0.0, 400.0, 400.0, 48.0, [1.0, 0.0, 0.0, 0.0]),
+            0.0
+        );
+        assert!(
+            (dot_edge_alpha(24.0, 200.0, 0.0, 0.0, 400.0, 400.0, 48.0, [1.0, 0.0, 0.0, 0.0])
+                - 0.5)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(
+            dot_edge_alpha(200.0, 200.0, 0.0, 0.0, 400.0, 400.0, 48.0, [1.0, 0.0, 0.0, 0.0]),
+            1.0
+        );
+        // Inactive top edge does not fade dots near y=0.
+        assert_eq!(
+            dot_edge_alpha(200.0, 0.0, 0.0, 0.0, 400.0, 400.0, 48.0, [1.0, 0.0, 0.0, 0.0]),
+            1.0
+        );
     }
 }

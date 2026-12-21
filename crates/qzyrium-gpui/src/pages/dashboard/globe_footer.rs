@@ -193,11 +193,14 @@ pub(super) fn render_globe_panel(
 
     div()
         .when(layout.stacked, |globe| {
-            globe.relative().h(px(460.0)).w_full().flex_shrink_0()
+            globe
+                .relative()
+                .h(px(460.0))
+                .w_full()
+                .flex_shrink_0()
+                .child(div().absolute().inset_0().child(globe_entity))
         })
         .when(!layout.stacked, |globe| globe.absolute().inset_0())
-        // Full-bleed 3D Globe spanning `.overview-layout` (hidden in Lite mode)
-        .child(div().absolute().inset_0().child(globe_entity))
         .when(running && route_count > 0, |el| {
             el.child(render_globe_routes_footer(p, state_entity, layout, cx))
         })

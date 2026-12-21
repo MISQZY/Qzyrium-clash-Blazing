@@ -41,6 +41,11 @@ pub fn land_points() -> &'static [[f32; 3]] {
     })
 }
 
+pub const DEFAULT_GLOBE_SCALE: f32 = 1.0;
+pub const MIN_GLOBE_SCALE: f32 = 0.65;
+pub const MAX_GLOBE_SCALE: f32 = 3.2;
+const LEGACY_FIT_SCALE_RATIO: f32 = 1.38;
+
 #[derive(Debug, Clone, Copy)]
 pub struct GlobeCamera {
     pub phi: f32,
@@ -50,11 +55,10 @@ pub struct GlobeCamera {
 
 impl Default for GlobeCamera {
     fn default() -> Self {
-        // Exact Electron `defaultCamera()` in `cobe-globe.ts`
         Self {
             phi: -1.95,
             theta: 0.55,
-            scale: 1.38,
+            scale: DEFAULT_GLOBE_SCALE,
         }
     }
 }
@@ -171,15 +175,17 @@ impl GlobeLayout {
     ) -> Self {
         let reserved = reserved_width(viewport_width);
         let available = (w - reserved).max(120.0);
-        let top = 50.0;
-        let bottom = 110.0;
+        let (top, bottom, margin_x) = if reserved > 0.0 {
+            (92.0, 126.0, 60.0)
+        } else {
+            (50.0, 110.0, 52.0)
+        };
         let usable_h = (h - top - bottom).max(100.0);
-        let margin_x = 52.0;
         let fit_radius = ((available - margin_x * 2.0) * 0.5)
             .min(usable_h * 0.5)
             .max(40.0);
-        let eff_scale = camera.scale.min(fit_radius / (h * 0.4).max(1.0));
-        let radius = (h * 0.4 * eff_scale).max(40.0);
+        let base_radius = fit_radius.min((h * 0.4 * LEGACY_FIT_SCALE_RATIO).max(40.0));
+        let radius = (base_radius * camera.scale.clamp(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)).max(40.0);
         let cx_pt = ox + available * 0.5;
         let cy_pt = oy + top + usable_h * 0.5;
         Self {
@@ -386,5 +392,93 @@ mod tests {
         assert_eq!(route.arc_segments[0].last(), Some(&route.hop_vecs[0]));
         assert_eq!(route.arc_segments[1].first(), Some(&route.hop_vecs[0]));
         assert_eq!(route.arc_segments[1].last(), Some(&route.dest_vec));
+    }
+
+    #[test]
+    fn layout_preserves_default_fit_and_allows_deep_zoom() {
+        let w: f32 = 1000.0;
+        let h: f32 = 600.0;
+        let vw = px(1280.0);
+        let reserved = reserved_width(vw);
+        let available = (w - reserved).max(120.0);
+        let (top, bottom, margin_x) = if reserved > 0.0 {
+            (92.0, 126.0, 60.0)
+        } else {
+            (50.0, 110.0, 52.0)
+        };
+        let usable_h = (h - top - bottom).max(100.0);
+        let fit_radius = ((available - margin_x * 2.0) * 0.5)
+            .min(usable_h * 0.5)
+            .max(40.0);
+        let expected_base = fit_radius.min((h * 0.4 * LEGACY_FIT_SCALE_RATIO).max(40.0));
+
+        let default_layout = GlobeLayout::compute(w, h, 0.0, 0.0, vw, GlobeCamera::default());
+        assert!((default_layout.radius - expected_base).abs() < 1e-3);
+
+        let zoom_2 = GlobeLayout::compute(
+            w,
+            h,
+            0.0,
+            0.0,
+            vw,
+            GlobeCamera {
+                scale: 2.0,
+                ..GlobeCamera::default()
+            },
+        );
+        assert!(zoom_2.radius > fit_radius);
+        assert!((zoom_2.radius - expected_base * 2.0).abs() < 1e-3);
+
+        let zoom_max = GlobeLayout::compute(
+            w,
+            h,
+            0.0,
+            0.0,
+            vw,
+            GlobeCamera {
+                scale: MAX_GLOBE_SCALE,
+                ..GlobeCamera::default()
+            },
+        );
+        assert!((zoom_max.radius - expected_base * MAX_GLOBE_SCALE).abs() < 1e-3);
+
+        let zoom_over = GlobeLayout::compute(
+            w,
+            h,
+            0.0,
+            0.0,
+            vw,
+            GlobeCamera {
+                scale: 10.0,
+                ..GlobeCamera::default()
+            },
+        );
+        assert!((zoom_over.radius - zoom_max.radius).abs() < 1e-3);
+
+        let zoom_min = GlobeLayout::compute(
+            w,
+            h,
+            0.0,
+            0.0,
+            vw,
+            GlobeCamera {
+                scale: MIN_GLOBE_SCALE,
+                ..GlobeCamera::default()
+            },
+        );
+        assert!((zoom_min.radius - (expected_base * MIN_GLOBE_SCALE).max(40.0)).abs() < 1e-3);
+
+        let zoom_under = GlobeLayout::compute(
+            w,
+            h,
+            0.0,
+            0.0,
+            vw,
+            GlobeCamera {
+                scale: 0.1,
+                ..GlobeCamera::default()
+            },
+        );
+        assert!((zoom_under.radius - zoom_min.radius).abs() < 1e-3);
     }
 }
