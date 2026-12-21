@@ -4,8 +4,9 @@ use super::{AppState, CoreState, NavTab, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::rule_editor::{
-    VisualRuleItem, collect_proxy_groups_from_yaml, merge_rule_overrides, normalize_moved_flags,
-    parse_base_rules_from_yaml, to_custom_rules, validate_rule_payload, validate_rule_proxy,
+    VisualRuleItem, merge_rule_overrides, normalize_moved_flags,
+    parse_profile_rules_and_targets_from_yaml, to_custom_rules, validate_rule_payload,
+    validate_rule_proxy,
 };
 use qzyrium_core::{CustomRuleItem, ProfileItem};
 use std::sync::Arc;
@@ -92,6 +93,7 @@ impl AppState {
     }
 
     pub fn sync_rule_editor_dirty(&mut self) {
+        self.visual_rules_version = self.visual_rules_version.wrapping_add(1);
         self.rule_editor_dirty = Self::visual_rules_fingerprint(&self.visual_rules)
             != self.visual_rules_initial_fingerprint;
     }
@@ -109,7 +111,16 @@ impl AppState {
                     .await
                     .ok_or_else(|| anyhow::anyhow!("Profile not found"))?;
                 let yaml = services.profiles.get_profile_content(&pid).await?;
-                Ok::<(ProfileItem, String), anyhow::Error>((profile, yaml))
+                let custom_rules = profile.custom_rules;
+                // Parse YAML once and build merged visual rules + fingerprint off the UI thread.
+                tokio::task::spawn_blocking(move || {
+                    let (base, targets) = parse_profile_rules_and_targets_from_yaml(&yaml);
+                    let merged = merge_rule_overrides(&base, &custom_rules);
+                    let initial_fp = Self::visual_rules_fingerprint(&merged);
+                    (base, merged, targets, initial_fp)
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("Rule editor parse task panicked: {e}"))
             },
             move |res, s, cx| {
                 if s.modal_open_gen != gen
@@ -119,16 +130,13 @@ impl AppState {
                     return;
                 }
                 match res {
-                    Ok((profile, yaml)) => {
-                        let base = parse_base_rules_from_yaml(&yaml);
-                        let merged = merge_rule_overrides(&base, &profile.custom_rules);
-                        let targets = collect_proxy_groups_from_yaml(&yaml);
+                    Ok((base, merged, targets, initial_fp)) => {
                         s.closing_dialog = None;
                         s.visual_base_rules = base;
-                        s.visual_rules_initial_fingerprint =
-                            Self::visual_rules_fingerprint(&merged);
-                        s.visual_rules = merged;
-                        s.rule_editor_targets = targets;
+                        s.visual_rules_initial_fingerprint = initial_fp;
+                        s.visual_rules = Arc::new(merged);
+                        s.visual_rules_version = s.visual_rules_version.wrapping_add(1);
+                        s.rule_editor_targets = Arc::new(targets);
                         s.rule_editor_dirty = false;
                         s.rule_editor_error = None;
                         s.rule_editor_session_gen = s.rule_editor_session_gen.wrapping_add(1);
@@ -153,15 +161,22 @@ impl AppState {
         };
         self.rule_editor_saving = true;
         cx.notify();
-        normalize_moved_flags(&mut self.visual_rules, &self.visual_base_rules);
-        let overrides = to_custom_rules(&self.visual_rules);
-        let saved_fp = Self::visual_rules_fingerprint(&self.visual_rules);
+        let rules_snapshot = self.visual_rules.clone();
+        let base_snapshot = self.visual_base_rules.clone();
+        let saved_fp = Self::visual_rules_fingerprint(&rules_snapshot);
         let session_gen = self.rule_editor_session_gen;
         let is_active = self.profiles_ui.active_id.as_deref() == Some(profile_id.as_str());
         let saved_profile_id = profile_id.clone();
         self.spawn_tokio(
             cx,
             move |services| async move {
+                let overrides = tokio::task::spawn_blocking(move || {
+                    let mut rules = (*rules_snapshot).clone();
+                    normalize_moved_flags(&mut rules, &base_snapshot);
+                    to_custom_rules(&rules)
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("Rule normalization task panicked: {e}"))?;
                 let profile_yaml = services.profiles.get_profile_content(&profile_id).await?;
                 let validated = services
                     .hooks
@@ -194,7 +209,8 @@ impl AppState {
                                 Self::visual_rules_fingerprint(&s.visual_rules) == saved_fp;
                             s.visual_rules_initial_fingerprint = persisted_fp;
                             if draft_unchanged {
-                                s.visual_rules = merged;
+                                s.visual_rules = Arc::new(merged);
+                                s.visual_rules_version = s.visual_rules_version.wrapping_add(1);
                                 s.rule_editor_dirty = false;
                                 s.rule_editor_error = None;
                                 s.finish_close("prof-rule-ed-backdrop");

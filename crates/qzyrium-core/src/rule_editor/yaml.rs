@@ -370,12 +370,12 @@ pub fn parse_yaml_to_visual_rules(
     parse_flat_rules_yaml(&doc, base_rules)
 }
 
-/// Collect available proxy target names from profile YAML (`proxy-groups` + `proxies` + `sub-rules` + builtins).
-pub fn collect_proxy_groups_from_yaml(profile_yaml: &str) -> Vec<String> {
+/// Collect available proxy target names from an already-parsed profile JSON document.
+pub(crate) fn collect_proxy_groups_from_doc(doc: Option<&serde_json::Value>) -> Vec<String> {
     let mut groups: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    if let Ok(doc) = crate::config_builder::parse_yaml_to_json(profile_yaml) {
+    if let Some(doc) = doc {
         for key in ["proxy-groups", "proxies"] {
             if let Some(arr) = doc.get(key).and_then(|v| v.as_array()) {
                 for item in arr {
@@ -402,4 +402,23 @@ pub fn collect_proxy_groups_from_yaml(profile_yaml: &str) -> Vec<String> {
         }
     }
     groups
+}
+
+/// Collect available proxy target names from profile YAML (`proxy-groups` + `proxies` + `sub-rules` + builtins).
+pub fn collect_proxy_groups_from_yaml(profile_yaml: &str) -> Vec<String> {
+    let doc = crate::config_builder::parse_yaml_to_json(profile_yaml).ok();
+    collect_proxy_groups_from_doc(doc.as_ref())
+}
+
+/// Parse both base rules and proxy target names from `profile_yaml` in a single YAML parse.
+pub fn parse_profile_rules_and_targets_from_yaml(
+    profile_yaml: &str,
+) -> (Vec<VisualRuleItem>, Vec<String>) {
+    let doc = crate::config_builder::parse_yaml_to_json(profile_yaml).ok();
+    let base = doc
+        .as_ref()
+        .map(super::merge::parse_base_rules_from_doc)
+        .unwrap_or_default();
+    let targets = collect_proxy_groups_from_doc(doc.as_ref());
+    (base, targets)
 }

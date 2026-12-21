@@ -845,6 +845,7 @@ impl AppState {
                         if is_proxy {
                             s.fetch_proxies(cx);
                         } else {
+                            s.providers_version = s.providers_version.wrapping_add(1);
                             s.fetch_rules(cx);
                         }
                     }

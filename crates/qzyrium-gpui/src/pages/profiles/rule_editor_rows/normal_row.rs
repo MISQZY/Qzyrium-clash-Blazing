@@ -60,7 +60,7 @@ fn render_normal_row_actions(
                         if s.rule_editor_saving {
                             return;
                         }
-                        if let Some(item) = s.visual_rules.get_mut(orig_idx) {
+                        if let Some(item) = std::sync::Arc::make_mut(&mut s.visual_rules).get_mut(orig_idx) {
                             item.enabled = !item.enabled;
                             s.sync_rule_editor_dirty();
                             cx.notify();
@@ -122,15 +122,13 @@ fn render_normal_row_actions(
                         }
                         if let Some(p_idx) = s.visual_rules.iter().position(|x| x.id == rule_id_del)
                         {
-                            if s.visual_rules[p_idx].is_custom
-                                && s.visual_rules[p_idx].source_rule.is_none()
-                            {
-                                s.visual_rules.remove(p_idx);
+                            let list = std::sync::Arc::make_mut(&mut s.visual_rules);
+                            if list[p_idx].is_custom && list[p_idx].source_rule.is_none() {
+                                list.remove(p_idx);
                                 removed_or_deleted = true;
                             } else {
-                                s.visual_rules[p_idx].is_deleted =
-                                    !s.visual_rules[p_idx].is_deleted;
-                                removed_or_deleted = s.visual_rules[p_idx].is_deleted;
+                                list[p_idx].is_deleted = !list[p_idx].is_deleted;
+                                removed_or_deleted = list[p_idx].is_deleted;
                             }
                             s.sync_rule_editor_dirty();
                             cx.notify();
@@ -243,21 +241,21 @@ pub(super) fn render_normal_rule_row(
                         }
                         let len = s.visual_rules.len();
                         if from < len && to < len {
-                            let mut moved = s.visual_rules.remove(from);
+                            let list = std::sync::Arc::make_mut(&mut s.visual_rules);
+                            let mut moved = list.remove(from);
                             moved.is_moved = true;
                             if moved.source_rule.is_none() {
-                                let match_idx = s
-                                    .visual_rules
+                                let match_idx = list
                                     .iter()
                                     .rposition(|r| r.rule_type.eq_ignore_ascii_case("MATCH"))
-                                    .unwrap_or(s.visual_rules.len());
+                                    .unwrap_or(list.len());
                                 if to >= match_idx {
                                     moved.position = Some("bottom".to_string());
                                 } else {
                                     moved.position = Some("top".to_string());
                                 }
                             }
-                            s.visual_rules.insert(to, moved);
+                            list.insert(to, moved);
                             s.sync_rule_editor_dirty();
                             cx.notify();
                         }

@@ -110,6 +110,7 @@ pub struct ProfilesPageView {
     rule_search_input: Entity<InputState>,
     rule_list_state: ListState,
     rule_list_key: Option<(usize, String)>,
+    rule_filter_cache: Option<(u64, String, std::rc::Rc<Vec<usize>>, usize, usize)>,
     rule_create_expanded_narrow: bool,
     // Inline row editing state (mirrors original RuleEditRow)
     editing_rule_id: Option<String>,
@@ -257,6 +258,7 @@ impl ProfilesPageView {
             rule_search_input,
             rule_list_state: ListState::new(0, ListAlignment::Top, px(160.0)),
             rule_list_key: None,
+            rule_filter_cache: None,
             rule_create_expanded_narrow: false,
             editing_rule_id: None,
             edit_open_t: 1.0,

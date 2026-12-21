@@ -134,10 +134,11 @@ pub struct AppState {
     pub rule_search: String,
     pub log_search: String,
     pub rule_type_filter: String,
-    pub visual_rules: Vec<VisualRuleItem>,
+    pub visual_rules: Arc<Vec<VisualRuleItem>>,
+    pub visual_rules_version: u64,
     pub visual_base_rules: Vec<VisualRuleItem>,
     pub visual_rules_initial_fingerprint: u64,
-    pub rule_editor_targets: Vec<String>,
+    pub rule_editor_targets: Arc<Vec<String>>,
     pub rule_editor_dirty: bool,
     pub rule_editor_saving: bool,
     pub(crate) rule_editor_session_gen: u64,
@@ -195,6 +196,7 @@ pub struct AppState {
     file_dialog_open: bool,
     pub(crate) geodata_downloading: HashSet<String>,
     pub(crate) geodata_version: u64,
+    pub(crate) providers_version: u64,
 }
 
 impl EventEmitter<StateChanged> for AppState {}
@@ -309,14 +311,15 @@ impl AppState {
             rule_search: String::new(),
             log_search: String::new(),
             rule_type_filter: "all".to_string(),
-            visual_rules: Vec::new(),
+            visual_rules: Arc::default(),
+            visual_rules_version: 0,
             visual_base_rules: Vec::new(),
             visual_rules_initial_fingerprint: 0,
-            rule_editor_targets: vec![
+            rule_editor_targets: Arc::new(vec![
                 "DIRECT".into(),
                 "REJECT".into(),
                 "PROXY".into(),
-            ],
+            ]),
             rule_editor_dirty: false,
             rule_editor_saving: false,
             rule_editor_session_gen: 0,
@@ -367,6 +370,7 @@ impl AppState {
             file_dialog_open: false,
             geodata_downloading: HashSet::new(),
             geodata_version: 0,
+            providers_version: 0,
         }
     }
 

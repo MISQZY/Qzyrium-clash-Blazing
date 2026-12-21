@@ -27,16 +27,39 @@ impl RulesPageView {
         let (key, services) = {
             let s = self.state.read(cx);
             let prof_id = s.active_profile().map(|p| p.id.clone());
-            ((s.rules_version, prof_id), s.services.clone())
+            let core_running = s.core_status == crate::state::CoreState::Running;
+            (
+                (
+                    s.rules_version,
+                    s.geodata_version,
+                    s.providers_version,
+                    prof_id,
+                    core_running,
+                ),
+                s.services.clone(),
+            )
         };
-        if self.provider_load_key.as_ref() == Some(&key) {
+        if self.provider_requested_key.as_ref() == Some(&key)
+            || self.provider_loaded_key.as_ref() == Some(&key)
+        {
             return;
         }
-        self.provider_load_key = Some(key.clone());
+        if let Some((ref failed_key, at)) = self.provider_failed_at {
+            if failed_key == &key && at.elapsed() < std::time::Duration::from_secs(5) {
+                return;
+            }
+        }
+        // Drop any stale index from a previous profile/GeoIP/provider revision so matches
+        // are never cached against mismatched data while the new index is loading.
+        self.provider_index = None;
+        self.provider_loaded_key = None;
+        self.matcher_cache = None;
+        self.provider_requested_key = Some(key.clone());
         let handle = services.tokio.clone();
         let data_dir = services.data_dir.clone();
         let profiles = services.profiles.clone();
-        let prof_id = key.1.clone();
+        let prof_id = key.3.clone();
+        let use_run_config = key.4;
 
         cx.spawn(async move |this, cx| {
             let loaded = handle
@@ -47,9 +70,10 @@ impl RulesPageView {
                     };
                     tokio::task::spawn_blocking(move || {
                         let run_dir = data_dir.join("run");
-                        Arc::new(RuleProviderIndex::load_from_run_dir(
+                        Arc::new(RuleProviderIndex::load_from_run_dir_with_mode(
                             &run_dir,
                             fallback_yaml.as_deref(),
+                            use_run_config,
                         ))
                     })
                     .await
@@ -59,15 +83,25 @@ impl RulesPageView {
                 .ok()
                 .flatten();
 
-            if let Some(index) = loaded {
-                let _ = this.update(cx, |this, cx| {
-                    if this.provider_load_key.as_ref() == Some(&key) {
+            let _ = this.update(cx, |this, cx| {
+                if this.provider_requested_key.as_ref() != Some(&key) {
+                    return;
+                }
+                match loaded {
+                    Some(index) => {
                         this.provider_index = Some(index);
+                        this.provider_loaded_key = Some(key);
+                        this.provider_failed_at = None;
                         this.matcher_cache = None;
                         cx.notify();
                     }
-                });
-            }
+                    None => {
+                        // Allow retrying after a short cooldown instead of pinning the key forever.
+                        this.provider_requested_key = None;
+                        this.provider_failed_at = Some((key, std::time::Instant::now()));
+                    }
+                }
+            });
         })
         .detach();
     }
@@ -169,10 +203,13 @@ impl RulesPageView {
         };
         let matched = if !has_input {
             None
+        } else if self.provider_loaded_key.is_none() {
+            // Providers are still loading; avoid caching an incomplete result under a stale key.
+            match_rules_with_providers(live_rules.as_slice(), &query, None)
         } else {
             let cache_key = RuleMatcherCacheKey {
                 rules_version,
-                provider_load_key: self.provider_load_key.clone(),
+                provider_loaded_key: self.provider_loaded_key.clone(),
                 target_type: target_type.clone(),
                 target_raw,
                 port_raw,

@@ -136,15 +136,15 @@ impl ProfilesPageView {
             validation_error: None,
         };
         self.state.update(cx, |s, cx| {
+            let list = std::sync::Arc::make_mut(&mut s.visual_rules);
             if position == "top" {
-                s.visual_rules.insert(0, item);
+                list.insert(0, item);
             } else {
-                let match_idx = s
-                    .visual_rules
+                let match_idx = list
                     .iter()
                     .rposition(|r| r.rule_type.eq_ignore_ascii_case("MATCH"))
-                    .unwrap_or(s.visual_rules.len());
-                s.visual_rules.insert(match_idx, item);
+                    .unwrap_or(list.len());
+                list.insert(match_idx, item);
             }
             s.sync_rule_editor_dirty();
             cx.notify();
@@ -190,9 +190,15 @@ impl ProfilesPageView {
 
     fn find_filtered_rule_pos(&self, rule_id: &str, cx: &App) -> Option<usize> {
         let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
-        self.state
-            .read(cx)
-            .visual_rules
+        let s = self.state.read(cx);
+        if let Some((v, q, indices, _, _)) = self.rule_filter_cache.as_ref() {
+            if *v == s.visual_rules_version && q == &search_q {
+                return indices
+                    .iter()
+                    .position(|&orig_idx| s.visual_rules.get(orig_idx).is_some_and(|item| item.id == rule_id));
+            }
+        }
+        s.visual_rules
             .iter()
             .filter(|item| {
                 search_q.is_empty()
@@ -372,7 +378,7 @@ impl ProfilesPageView {
         // Preserve existing rule proxy target even if it comes from a proxy-provider or external group
         self.state.update(cx, |s, _| {
             if !r.proxy.trim().is_empty() && !s.rule_editor_targets.iter().any(|t| t == &r.proxy) {
-                s.rule_editor_targets.push(r.proxy.clone());
+                std::sync::Arc::make_mut(&mut s.rule_editor_targets).push(r.proxy.clone());
             }
         });
         self.edit_rule_type = r.rule_type.clone();
@@ -457,7 +463,8 @@ impl ProfilesPageView {
         }
 
         self.state.update(cx, |s, cx| {
-            if let Some(item) = s.visual_rules.iter_mut().find(|r| r.id == rule_id) {
+            let list = std::sync::Arc::make_mut(&mut s.visual_rules);
+            if let Some(item) = list.iter_mut().find(|r| r.id == rule_id) {
                 let changed = inline_edit_differs(
                     item,
                     &rule_type_name,

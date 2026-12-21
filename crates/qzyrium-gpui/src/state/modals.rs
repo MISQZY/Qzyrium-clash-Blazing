@@ -417,9 +417,10 @@ impl AppState {
                 self.rule_editor_session_gen = self.rule_editor_session_gen.wrapping_add(1);
                 self.profiles_ui.rule_editor_profile_id = None;
                 self.visual_base_rules = Default::default();
-                self.visual_rules = Default::default();
+                self.visual_rules = Arc::default();
+                self.visual_rules_version = self.visual_rules_version.wrapping_add(1);
                 self.visual_rules_initial_fingerprint = 0;
-                self.rule_editor_targets = Default::default();
+                self.rule_editor_targets = Arc::default();
                 self.rule_editor_dirty = false;
                 self.rule_editor_error = None;
             }

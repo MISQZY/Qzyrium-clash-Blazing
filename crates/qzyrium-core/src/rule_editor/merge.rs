@@ -27,17 +27,22 @@ fn build_base_visual_rules<'a>(
     out
 }
 
-/// Build base VisualRuleItems from raw profile YAML rules list (tracking sourceRule + occurrence).
-pub fn parse_base_rules_from_yaml(profile_yaml: &str) -> Vec<VisualRuleItem> {
-    let Ok(doc) = crate::config_builder::parse_yaml_to_json(profile_yaml) else {
-        return Vec::new();
-    };
+/// Build base VisualRuleItems from an already-parsed profile JSON document.
+pub(crate) fn parse_base_rules_from_doc(doc: &serde_json::Value) -> Vec<VisualRuleItem> {
     let Some(arr) = doc.get("rules").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
     build_base_visual_rules(arr.iter().filter_map(|e| e.as_str()), |_| {
         uuid::Uuid::new_v4().to_string()
     })
+}
+
+/// Build base VisualRuleItems from raw profile YAML rules list (tracking sourceRule + occurrence).
+pub fn parse_base_rules_from_yaml(profile_yaml: &str) -> Vec<VisualRuleItem> {
+    let Ok(doc) = crate::config_builder::parse_yaml_to_json(profile_yaml) else {
+        return Vec::new();
+    };
+    parse_base_rules_from_doc(&doc)
 }
 
 /// Merge base profile rules with non-destructive CustomRuleItem overrides.
@@ -165,11 +170,19 @@ fn insert_rule_overrides(
         .collect();
     indexed.sort_by_key(|(idx, seq, _)| (*idx, *seq));
 
+    let mut merged = Vec::with_capacity(total);
+    let mut base_iter = result.into_iter();
     for (idx, _, item) in indexed {
-        let pos = idx.min(result.len());
-        result.insert(pos, item);
+        while merged.len() < idx {
+            match base_iter.next() {
+                Some(b) => merged.push(b),
+                None => break,
+            }
+        }
+        merged.push(item);
     }
-    result
+    merged.extend(base_iter);
+    merged
 }
 
 /// Convert visual list back into minimal non-destructive `CustomRuleItem` overrides.
@@ -525,5 +538,73 @@ rules:
             ]
         );
         assert!(!merged[2].is_moved);
+    }
+
+    #[test]
+    fn linear_merge_handles_large_positioned_and_bottom_and_oob_offsets() {
+        let mut base = Vec::with_capacity(10_000);
+        for i in 0..10_000 {
+            let mut item = parse_rule_string_with_id(&format!("DOMAIN,b{i}.example,DIRECT"), false, format!("b{i}"));
+            item.source_rule = Some(format!("DOMAIN,b{i}.example,DIRECT"));
+            item.source_occurrence = Some(0);
+            base.push(item);
+        }
+        let mut overrides = Vec::with_capacity(1_002);
+        for i in 0..1_000 {
+            overrides.push(CustomRuleItem {
+                id: format!("t{i}"),
+                rule_type: "DOMAIN".into(),
+                payload: format!("t{i}.example"),
+                proxy: "PROXY".into(),
+                additional_params: Vec::new(),
+                position: Some("top".into()),
+                offset: Some(i),
+                source_rule: None,
+                source_occurrence: None,
+                replacement_rule: None,
+                is_deleted: false,
+                enabled: true,
+                validation_error: None,
+            });
+        }
+        // Bottom offset 0 and out-of-bounds top offset
+        overrides.push(CustomRuleItem {
+            id: "bot0".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "bot.example".into(),
+            proxy: "REJECT".into(),
+            additional_params: Vec::new(),
+            position: Some("bottom".into()),
+            offset: Some(0),
+            source_rule: None,
+            source_occurrence: None,
+            replacement_rule: None,
+            is_deleted: false,
+            enabled: true,
+            validation_error: None,
+        });
+        overrides.push(CustomRuleItem {
+            id: "oob".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "oob.example".into(),
+            proxy: "DIRECT".into(),
+            additional_params: Vec::new(),
+            position: Some("top".into()),
+            offset: Some(999_999),
+            source_rule: None,
+            source_occurrence: None,
+            replacement_rule: None,
+            is_deleted: false,
+            enabled: true,
+            validation_error: None,
+        });
+
+        let merged = merge_rule_overrides(&base, &overrides);
+        assert_eq!(merged.len(), 11_002);
+        assert_eq!(merged[0].id, "t0");
+        assert_eq!(merged[999].id, "t999");
+        assert_eq!(merged[1000].id, "b0");
+        assert_eq!(merged[11_000].id, "bot0");
+        assert_eq!(merged[11_001].id, "oob");
     }
 }

@@ -59,18 +59,44 @@ pub fn parse_mihomo_rule_error(output: &str) -> Option<(usize, String)> {
     None
 }
 
-/// Validate custom rules against Mihomo (`mihomo -t`) in a quarantine loop:
+const MAX_QUARANTINE_ITERS: usize = 16;
+const MAX_QUARANTINE_PER_RUN_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_QUARANTINE_TOTAL_BUDGET: Duration = Duration::from_secs(45);
+
+/// Validate custom rules against Mihomo (`mihomo -t`) in a bounded quarantine loop:
 /// 1. Locally validates enabled custom/replaced rules first (quarantining syntax/type errors).
 /// 2. Iteratively runs `mihomo -t` on the synthesized config; if Mihomo reports a `rules[N]`
 ///    error pointing to a user-owned rule, assigns `validation_error` to that rule and retries
 ///    so valid rules still apply and the faulty rule is safely preserved in quarantine.
-/// 3. Base-profile, provider, timeout, or non-rule Mihomo failures remain fatal errors.
+/// 3. Enforces a hard iteration cap and total wall-clock budget so bulk invalid edits cannot
+///    hang validation indefinitely; unvalidated rules are never treated as valid on budget exhaustion.
 pub async fn validate_rules_with_mihomo(
     builder: &crate::config_builder::ActiveConfigBuilder,
     profile_yaml: &str,
     rules: Vec<CustomRuleItem>,
     mihomo_binary: &Path,
     run_dir: &Path,
+) -> Result<Vec<CustomRuleItem>> {
+    validate_rules_with_mihomo_budgeted(
+        builder,
+        profile_yaml,
+        rules,
+        mihomo_binary,
+        run_dir,
+        MAX_QUARANTINE_ITERS,
+        MAX_QUARANTINE_TOTAL_BUDGET,
+    )
+    .await
+}
+
+async fn validate_rules_with_mihomo_budgeted(
+    builder: &crate::config_builder::ActiveConfigBuilder,
+    profile_yaml: &str,
+    rules: Vec<CustomRuleItem>,
+    mihomo_binary: &Path,
+    run_dir: &Path,
+    max_iters_cap: usize,
+    total_budget: Duration,
 ) -> Result<Vec<CustomRuleItem>> {
     let mut rules = quarantine_invalid_rules_local(rules);
     if !mihomo_binary.exists() {
@@ -81,10 +107,18 @@ pub async fn validate_rules_with_mihomo(
         .await
         .with_context(|| format!("Failed to create validation directory {:?}", run_dir))?;
 
-    let max_iters = rules.len().saturating_add(2);
+    let max_iters = rules.len().saturating_add(2).min(max_iters_cap.max(1));
+    let deadline = tokio::time::Instant::now() + total_budget;
     let mut quarantined_ids: HashSet<String> = HashSet::new();
 
     for _ in 0..max_iters {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            bail!(
+                "Rule validation time budget exceeded after identifying {} invalid rule(s)",
+                quarantined_ids.len()
+            );
+        }
         let (rendered, rule_ids) = builder.render_with_rule_ids(profile_yaml, &rules)?;
         let dir_owned = run_dir.to_path_buf();
         let temp_file =
@@ -104,13 +138,9 @@ pub async fn validate_rules_with_mihomo(
             .await
             .context("Validation config write task panicked")??;
 
-        let output = run_mihomo_config_test(
-            mihomo_binary,
-            run_dir,
-            temp_file.path(),
-            Duration::from_secs(15),
-        )
-        .await?;
+        let run_timeout = remaining.min(MAX_QUARANTINE_PER_RUN_TIMEOUT);
+        let output =
+            run_mihomo_config_test(mihomo_binary, run_dir, temp_file.path(), run_timeout).await?;
         drop(temp_file);
 
         if output.status.success() {
@@ -139,5 +169,34 @@ pub async fn validate_rules_with_mihomo(
         );
     }
 
-    bail!("Rule validation exceeded maximum quarantine iterations")
+    bail!(
+        "Rule validation exceeded maximum quarantine iterations ({}) after identifying {} invalid rule(s)",
+        max_iters,
+        quarantined_ids.len()
+    )
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn quarantine_budget_zero_fails_closed_when_binary_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_bin = dir.path().join("mihomo.exe");
+        std::fs::write(&fake_bin, b"").unwrap();
+        let builder = crate::config_builder::ActiveConfigBuilder::from_settings(serde_json::json!({}));
+        let err = validate_rules_with_mihomo_budgeted(
+            &builder,
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+            Vec::new(),
+            &fake_bin,
+            dir.path(),
+            4,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("budget exceeded"));
+    }
 }

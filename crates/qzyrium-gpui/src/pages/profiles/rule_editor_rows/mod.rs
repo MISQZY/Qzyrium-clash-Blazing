@@ -25,9 +25,9 @@ use std::sync::Arc;
 
 struct RuleRowContext {
     palette: QzyriumPalette,
-    rules: Rc<Vec<VisualRuleItem>>,
+    rules: Arc<Vec<VisualRuleItem>>,
     indices: Rc<Vec<usize>>,
-    targets: Rc<Vec<String>>,
+    targets: Arc<Vec<String>>,
     state: Entity<AppState>,
     page_entity: Entity<ProfilesPageView>,
     page_weak: WeakEntity<ProfilesPageView>,
@@ -82,10 +82,11 @@ fn rule_row_action_btn(
 fn swap_visual_rules(state: &Entity<AppState>, from: usize, to: usize, cx: &mut App) {
     state.update(cx, |s, cx| {
         if from < s.visual_rules.len() && to < s.visual_rules.len() {
-            s.visual_rules.swap(from, to);
-            s.visual_rules[to].is_moved = true;
+            let list = Arc::make_mut(&mut s.visual_rules);
+            list.swap(from, to);
+            list[to].is_moved = true;
             if from.abs_diff(to) > 1 {
-                s.visual_rules[from].is_moved = true;
+                list[from].is_moved = true;
             }
             s.sync_rule_editor_dirty();
             cx.notify();
@@ -172,18 +173,18 @@ fn render_closing_rule_row(
 impl ProfilesPageView {
     pub(super) fn render_rule_editor_list(
         &self,
-        rules: &[VisualRuleItem],
-        filtered_indices: Vec<usize>,
-        targets: &[String],
+        rules: Arc<Vec<VisualRuleItem>>,
+        filtered_indices: Rc<Vec<usize>>,
+        targets: Arc<Vec<String>>,
         emoji_paths: Arc<HashMap<String, PathBuf>>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let page_entity = cx.entity().clone();
         let row_ctx = RuleRowContext {
             palette: cx.palette().clone(),
-            rules: Rc::new(rules.to_vec()),
-            indices: Rc::new(filtered_indices),
-            targets: Rc::new(targets.to_vec()),
+            rules,
+            indices: filtered_indices,
+            targets,
             state: self.state.clone(),
             page_weak: page_entity.downgrade(),
             page_entity,

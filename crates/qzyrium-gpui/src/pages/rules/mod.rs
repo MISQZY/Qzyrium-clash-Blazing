@@ -29,10 +29,12 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub(super) type MatcherProviderKey = (u64, u64, u64, Option<String>, bool);
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct RuleMatcherCacheKey {
     pub rules_version: u64,
-    pub provider_load_key: Option<(u64, Option<String>)>,
+    pub provider_loaded_key: Option<MatcherProviderKey>,
     pub target_type: String,
     pub target_raw: String,
     pub port_raw: String,
@@ -50,7 +52,9 @@ pub struct RulesPageView {
     matcher_network: String,
     highlighted_rule_idx: Option<usize>,
     provider_index: Option<Arc<RuleProviderIndex>>,
-    provider_load_key: Option<(u64, Option<String>)>,
+    provider_requested_key: Option<MatcherProviderKey>,
+    provider_loaded_key: Option<MatcherProviderKey>,
+    provider_failed_at: Option<(MatcherProviderKey, std::time::Instant)>,
     matcher_cache: Option<(RuleMatcherCacheKey, Option<RuleMatchResult>)>,
     split_entries: Vec<crate::state::rules::SplitTunnelEntry>,
     split_profile_id: Option<String>,
@@ -115,7 +119,9 @@ impl RulesPageView {
             matcher_network: "any".to_string(),
             highlighted_rule_idx: None,
             provider_index: None,
-            provider_load_key: None,
+            provider_requested_key: None,
+            provider_loaded_key: None,
+            provider_failed_at: None,
             matcher_cache: None,
             split_entries: Vec::new(),
             split_profile_id: None,

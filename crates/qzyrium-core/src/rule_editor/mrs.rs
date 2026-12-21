@@ -295,6 +295,15 @@ impl RuleProviderIndex {
     /// Load all `rule-providers:` referenced by `run_dir/config.yaml` (or `fallback_profile_yaml`
     /// if `config.yaml` does not exist yet), plus optional `Country.mmdb` in `run_dir`.
     pub fn load_from_run_dir(run_dir: &Path, fallback_profile_yaml: Option<&str>) -> Self {
+        Self::load_from_run_dir_with_mode(run_dir, fallback_profile_yaml, true)
+    }
+
+    /// Same as [`load_from_run_dir`], but skips stale `run_dir/config.yaml` when `use_run_config` is `false`.
+    pub fn load_from_run_dir_with_mode(
+        run_dir: &Path,
+        fallback_profile_yaml: Option<&str>,
+        use_run_config: bool,
+    ) -> Self {
         let mut index = Self::default();
 
         #[cfg(feature = "geo-mmdb")]
@@ -316,10 +325,14 @@ impl RuleProviderIndex {
             }
         }
 
-        let cfg_path = run_dir.join("config.yaml");
-        let yaml_text = std::fs::read_to_string(&cfg_path)
-            .ok()
-            .or_else(|| fallback_profile_yaml.map(ToOwned::to_owned));
+        let yaml_text = if use_run_config {
+            let cfg_path = run_dir.join("config.yaml");
+            std::fs::read_to_string(&cfg_path)
+                .ok()
+                .or_else(|| fallback_profile_yaml.map(ToOwned::to_owned))
+        } else {
+            fallback_profile_yaml.map(ToOwned::to_owned)
+        };
         let Some(yaml) = yaml_text else {
             return index;
         };

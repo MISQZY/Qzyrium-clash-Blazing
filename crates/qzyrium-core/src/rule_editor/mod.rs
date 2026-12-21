@@ -31,5 +31,6 @@ pub use validator::{
     validate_additional_params, validate_rule_payload, validate_rule_proxy, validate_visual_rule,
 };
 pub use yaml::{
-    collect_proxy_groups_from_yaml, parse_yaml_to_visual_rules, serialize_rules_to_yaml,
+    collect_proxy_groups_from_yaml, parse_profile_rules_and_targets_from_yaml,
+    parse_yaml_to_visual_rules, serialize_rules_to_yaml,
 };

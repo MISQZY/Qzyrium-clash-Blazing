@@ -35,30 +35,47 @@ impl ProfilesPageView {
 
         let s = self.state.read(cx);
         let rules = s.visual_rules.clone();
+        let rules_version = s.visual_rules_version;
         let targets = s.rule_editor_targets.clone();
         let emoji_paths = s.emoji_paths.clone();
         let rule_editor_error = s.rule_editor_error.clone();
         let discard_confirm = self.rule_discard_confirm;
         let yaml_mode = self.rule_yaml_mode;
         let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
-        let custom_count = rules.iter().filter(|r| r.is_custom && !r.is_deleted).count();
-        let deleted_count = rules.iter().filter(|r| r.is_deleted).count();
 
-        let filtered_indices: Vec<usize> = rules
-            .iter()
-            .enumerate()
-            .filter_map(|(orig_idx, r)| {
-                if search_q.is_empty()
-                    || convert_visual_rule_to_string(r)
-                        .to_ascii_lowercase()
-                        .contains(&search_q)
-                {
-                    Some(orig_idx)
-                } else {
-                    None
+        let (filtered_indices, custom_count, deleted_count) = match self.rule_filter_cache.as_ref() {
+            Some((v, q, idx, cc, dc)) if *v == rules_version && q == &search_q => {
+                (idx.clone(), *cc, *dc)
+            }
+            _ => {
+                let mut custom_count = 0usize;
+                let mut deleted_count = 0usize;
+                let mut indices = Vec::with_capacity(rules.len());
+                for (orig_idx, r) in rules.iter().enumerate() {
+                    if r.is_deleted {
+                        deleted_count += 1;
+                    } else if r.is_custom {
+                        custom_count += 1;
+                    }
+                    if search_q.is_empty()
+                        || convert_visual_rule_to_string(r)
+                            .to_ascii_lowercase()
+                            .contains(&search_q)
+                    {
+                        indices.push(orig_idx);
+                    }
                 }
-            })
-            .collect();
+                let rc = std::rc::Rc::new(indices);
+                self.rule_filter_cache = Some((
+                    rules_version,
+                    search_q.clone(),
+                    rc.clone(),
+                    custom_count,
+                    deleted_count,
+                ));
+                (rc, custom_count, deleted_count)
+            }
+        };
         let list_len = filtered_indices.len();
         let new_list_key = (list_len, search_q.clone());
         if self.rule_list_key.as_ref() != Some(&new_list_key) {
@@ -165,7 +182,7 @@ impl ProfilesPageView {
                                             match parse_yaml_to_visual_rules(&yaml, &base) {
                                                 Ok(parsed) => {
                                                     this.state.update(cx, |s, cx| {
-                                                        s.visual_rules = parsed;
+                                                        s.visual_rules = std::sync::Arc::new(parsed);
                                                         s.sync_rule_editor_dirty();
                                                         cx.notify();
                                                     });
@@ -331,9 +348,9 @@ impl ProfilesPageView {
                                             .flex_shrink_0(),
                                     )
                                     .child(self.render_rule_editor_list(
-                                        &rules,
+                                        rules.clone(),
                                         filtered_indices,
-                                        &targets,
+                                        targets.clone(),
                                         emoji_paths.clone(),
                                         cx,
                                     )),
@@ -416,7 +433,9 @@ impl ProfilesPageView {
                                 match parse_yaml_to_visual_rules(&yaml, &base) {
                                     Ok(parsed) => {
                                         st_save.update(cx, |s, cx| {
-                                            s.visual_rules = parsed;
+                                            s.visual_rules = std::sync::Arc::new(parsed);
+                                            s.visual_rules_version =
+                                                s.visual_rules_version.wrapping_add(1);
                                             s.save_profile_visual_rules(cx);
                                         });
                                     }
