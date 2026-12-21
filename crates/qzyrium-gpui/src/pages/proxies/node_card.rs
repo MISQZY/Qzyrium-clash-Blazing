@@ -47,6 +47,7 @@ pub(super) fn render_proxy_node_card(
     border_pulse: f32,
 ) -> impl IntoElement {
     let is_selected = active_node == node_name;
+    let is_pinned = st_read.proxies_ui.pinned_nodes.contains(node_name);
     let node_meta = st_read.proxies_ui.nodes.get(node_name);
     let group_meta = st_read
         .proxies_ui
@@ -85,8 +86,10 @@ pub(super) fn render_proxy_node_card(
     let nname_sel = node_name.to_string();
     let nname_ping = node_name.to_string();
     let nname_svc = node_name.to_string();
+    let nname_pin = node_name.to_string();
     let st_sel = state_entity.clone();
     let st_ping = state_entity.clone();
+    let st_pin = state_entity.clone();
     let st_svc = state_entity;
     let p_c = p.clone();
     let p_h = p.clone();
@@ -96,6 +99,7 @@ pub(super) fn render_proxy_node_card(
     let id = SharedString::from(format!("proxy-node-{}", node_key));
     let mono = crate::theme::mono_font(cx);
     let show_services = running && node_meta.is_some() && !is_builtin && !is_nested_group;
+    let show_pin = !is_builtin;
     let view_h = view.clone();
     let key_h = node_key.clone();
     div()
@@ -113,6 +117,8 @@ pub(super) fn render_proxy_node_card(
         .border_1()
         .border_color(if is_selected {
             p_c.primary
+        } else if is_pinned {
+            p_c.primary.opacity(0.45)
         } else {
             p_c.border.opacity(0.75)
         })
@@ -131,14 +137,22 @@ pub(super) fn render_proxy_node_card(
             let p_act = p_h.clone();
             card.hover(move |st| {
                 st.bg(crate::theme::mix_hsla(p_h.muted, 0.72, p_h.card))
-                    .border_color(p_h.border)
+                    .border_color(if is_pinned {
+                        p_h.primary.opacity(0.65)
+                    } else {
+                        p_h.border
+                    })
             })
             .active(move |st| {
                 st.bg(crate::theme::mix_hsla(p_act.muted, 0.92, p_act.card))
-                    .border_color(p_act.border)
+                    .border_color(if is_pinned {
+                        p_act.primary.opacity(0.8)
+                    } else {
+                        p_act.border
+                    })
             })
         })
-        .when(show_services, |card| {
+        .when(show_services || show_pin, |card| {
             card.on_hover(move |hovered, _, cx| {
                 view_h.update(cx, |this, cx| {
                     this.set_node_hover(key_h.clone(), *hovered, cx);
@@ -248,6 +262,56 @@ pub(super) fn render_proxy_node_card(
                         })
                         .child(lucide_icon("globe", px(14.0), p_c.muted_foreground));
                     row.child(wrap_svc_check_spring(&node_key, is_hovered, svc_btn))
+                })
+                .when(show_pin, |row| {
+                    let p_pin = p_c.clone();
+                    let p_pin_h = p_c.clone();
+                    let pin_color = if is_pinned {
+                        p_c.primary
+                    } else {
+                        p_c.muted_foreground
+                    };
+                    let pin_tooltip = cx.t("proxies", if is_pinned { "unpinNode" } else { "pinNode" });
+                    let pin_btn = div()
+                        .id(SharedString::from(format!(
+                            "pin-node-{}:{}",
+                            group_name, nname_pin
+                        )))
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.0))
+                        .when(is_pinned, |b| b.bg(p_pin.primary.opacity(0.10)))
+                        .cursor_pointer()
+                        .tooltip(app_tooltip(pin_tooltip))
+                        .hover(move |st| {
+                            st.bg(if is_pinned {
+                                p_pin_h.primary.opacity(0.18)
+                            } else {
+                                p_pin_h.muted
+                            })
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            st_pin.update(cx, |s, cx| {
+                                s.toggle_pin_proxy(nname_pin.clone(), cx);
+                            });
+                        })
+                        .child(lucide_icon("pin", px(14.0), pin_color));
+                    if is_pinned {
+                        row.child(div().ml(px(4.0)).flex_shrink_0().child(pin_btn))
+                    } else {
+                        row.child(hover_reveal_spring(
+                            SharedString::from(format!("proxy-pin-spring-{node_key}")),
+                            26.0,
+                            4.0,
+                            is_hovered,
+                            pin_btn,
+                        ))
+                    }
                 }),
         )
 }

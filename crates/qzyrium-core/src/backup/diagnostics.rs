@@ -158,6 +158,14 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
                 );
             }
         }
+        if let Some(pinned) = g.get("pinnedProxies").and_then(|v| v.as_array()) {
+            if !pinned.is_empty() {
+                g.insert(
+                    "pinnedProxies".to_string(),
+                    json!(format!("[REDACTED: {} entries]", pinned.len())),
+                );
+            }
+        }
     }
     if let Some(k) = redacted.get_mut("kernel").and_then(|v| v.as_object_mut()) {
         k.insert("controllerSecret".to_string(), json!("[REDACTED]"));
@@ -343,6 +351,7 @@ mod tests {
             "url": "https://sentinel.corp.internal/ping",
             "expected": "200"
         }]);
+        cfg["general"]["pinnedProxies"] = json!(["Sentinel-Pinned-Node"]);
         cfg["kernel"]["controllerSecret"] = json!("SENTINEL_CTRL_SECRET");
         cfg["kernel"]["coreDownloadMirror"] = json!("https://sentinel-mirror.example");
         cfg["kernel"]["coreCustomRepo"] = json!("sentinel-org/sentinel-core");
@@ -364,6 +373,7 @@ mod tests {
             "v9.9.9-sentinel-tag",
             "sentinel.pac",
             "Sentinel-Node",
+            "Sentinel-Pinned-Node",
         ] {
             assert!(
                 !serialized.contains(sentinel),

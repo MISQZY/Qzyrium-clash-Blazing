@@ -98,6 +98,7 @@ pub fn default_app_config_json() -> Value {
             "delayTestTimeout": 5000,
             "delayTestConcurrency": 6,
             "serviceCheckTargets": [],
+            "pinnedProxies": [],
             "userAgent": "",
             "autoUpdateProfiles": false,
             "subscriptionNotifications": true,
@@ -411,8 +412,35 @@ pub fn subscription_user_agent(value: Option<&str>) -> String {
     trimmed.to_string()
 }
 
+fn normalize_pinned_proxies(val: &Value) -> Value {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(arr) = val.as_array() {
+        for item in arr {
+            let Some(s) = item.as_str() else {
+                continue;
+            };
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 256 {
+                continue;
+            }
+            if seen.insert(trimmed.to_string()) {
+                out.push(Value::String(trimmed.to_string()));
+                if out.len() >= 256 {
+                    break;
+                }
+            }
+        }
+    }
+    Value::Array(out)
+}
+
 fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
     if let Some(gen) = val.get_mut("general").and_then(|v| v.as_object_mut()) {
+        if let Some(pinned) = gen.get("pinnedProxies") {
+            let normalized = normalize_pinned_proxies(pinned);
+            gen.insert("pinnedProxies".to_string(), normalized);
+        }
         if let Some(ua) = gen.get("userAgent").and_then(|v| v.as_str()) {
             let normalized = subscription_user_agent(Some(ua));
             gen.insert("userAgent".to_string(), Value::String(normalized));
@@ -544,5 +572,52 @@ impl SettingService {
         let out = base.clone();
         *lock = base;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn normalize_settings_dedups_trims_filters_and_caps_pinned_proxies() {
+        let too_long = "x".repeat(257);
+        let max_ok = "y".repeat(256);
+        let mut raw = json!({
+            "general": {
+                "pinnedProxies": [
+                    "  Node A  ",
+                    "",
+                    "   ",
+                    123,
+                    null,
+                    "Node B",
+                    "Node A",
+                    "  Node B",
+                    too_long,
+                    max_ok,
+                    "Node C"
+                ]
+            }
+        });
+
+        let normalized = normalize_settings(&raw).expect("valid settings");
+        assert_eq!(
+            normalized["general"]["pinnedProxies"],
+            json!(["Node A", "Node B", max_ok, "Node C"])
+        );
+
+        let many: Vec<String> = (0..300).map(|i| format!("node-{i:03}")).collect();
+        raw["general"]["pinnedProxies"] = json!(many);
+        let capped = normalize_settings(&raw).expect("valid settings");
+        let arr = capped["general"]["pinnedProxies"].as_array().unwrap();
+        assert_eq!(arr.len(), 256);
+        assert_eq!(arr[0], "node-000");
+        assert_eq!(arr[255], "node-255");
+
+        raw["general"]["pinnedProxies"] = json!("not-an-array");
+        let fallback = normalize_settings(&raw).expect("valid settings");
+        assert_eq!(fallback["general"]["pinnedProxies"], json!([]));
     }
 }

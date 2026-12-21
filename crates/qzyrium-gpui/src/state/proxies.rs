@@ -326,6 +326,24 @@ impl AppState {
         );
     }
 
+    pub fn toggle_pin_proxy(&mut self, node_name: String, cx: &mut Context<Self>) {
+        let trimmed = node_name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 256 {
+            return;
+        }
+        if !self.proxies_ui.pinned_nodes.remove(trimmed) {
+            if self.proxies_ui.pinned_nodes.len() >= 256 {
+                return;
+            }
+            self.proxies_ui.pinned_nodes.insert(trimmed.to_string());
+        }
+        self.proxies_version = self.proxies_version.wrapping_add(1);
+        let mut list: Vec<String> = self.proxies_ui.pinned_nodes.iter().cloned().collect();
+        list.sort();
+        self.save_settings_patch(json!({ "general": { "pinnedProxies": list } }), cx);
+        cx.notify();
+    }
+
     pub fn select_proxy(&mut self, group: String, proxy: String, cx: &mut Context<Self>) {
         let prev_now = self
             .proxies_ui

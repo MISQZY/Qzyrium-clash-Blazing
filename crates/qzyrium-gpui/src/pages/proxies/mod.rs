@@ -42,6 +42,7 @@ struct ProxiesFilterCacheKey {
     search_query: String,
     sort_mode: ProxySortMode,
     only_available: bool,
+    only_pinned: bool,
 }
 
 struct CachedProxiesFilter {
@@ -152,6 +153,8 @@ impl ProxiesPageView {
         let search_query = s.proxies_ui.search_query.trim().to_ascii_lowercase();
         let sort_mode = s.proxies_ui.sort_mode;
         let only_available = s.proxies_ui.only_available;
+        let only_pinned = s.proxies_ui.only_pinned;
+        let pinned = &s.proxies_ui.pinned_nodes;
 
         let cache_key = ProxiesFilterCacheKey {
             proxies_version: s.proxies_version,
@@ -160,6 +163,7 @@ impl ProxiesPageView {
             search_query: search_query.clone(),
             sort_mode,
             only_available,
+            only_pinned,
         };
         if let Some(ref cached) = self.rows_cache {
             if cached.expanded_snapshot != s.proxies_ui.expanded_groups {
@@ -210,6 +214,9 @@ impl ProxiesPageView {
                         {
                             return false;
                         }
+                        if only_pinned && !pinned.contains(*name) {
+                            return false;
+                        }
                         if only_available {
                             matches!(s.proxies_ui.delays.get(*name).copied(), Some(d) if d > 0)
                         } else {
@@ -219,7 +226,9 @@ impl ProxiesPageView {
                     .cloned()
                     .collect();
 
-                if filtered_nodes.is_empty() && (!search_query.is_empty() || only_available) {
+                if filtered_nodes.is_empty()
+                    && (!search_query.is_empty() || only_available || only_pinned)
+                {
                     continue;
                 }
 
@@ -238,6 +247,10 @@ impl ProxiesPageView {
                         });
                     }
                     ProxySortMode::Default => {}
+                }
+
+                if !pinned.is_empty() {
+                    filtered_nodes.sort_by_key(|name| !pinned.contains(name));
                 }
 
                 group_nodes.push((group_idx, filtered_nodes));
@@ -504,6 +517,7 @@ impl ProxiesPageView {
         let s = self.state.read(cx);
         let sort_mode = s.proxies_ui.sort_mode;
         let only_available = s.proxies_ui.only_available;
+        let only_pinned = s.proxies_ui.only_pinned;
 
         let expand_toggle_lbl = if all_expanded {
             cx.t("proxies", "collapseAll")
@@ -511,6 +525,7 @@ impl ProxiesPageView {
             cx.t("proxies", "expandAll")
         };
         let only_avail_lbl = cx.t("proxies", "onlyAvailable");
+        let only_pinned_lbl = cx.t("proxies", "pinnedOnly");
         let sort_lbl = match sort_mode {
             ProxySortMode::Default => cx.t("proxies", "sortDefault"),
             ProxySortMode::Latency => cx.t("proxies", "sortLatency"),
@@ -520,6 +535,7 @@ impl ProxiesPageView {
         let st_exp_toggle = self.state.clone();
         let st_sort = self.state.clone();
         let st_avail = self.state.clone();
+        let st_pinned = self.state.clone();
 
         search_toolbar(
             p,
@@ -590,6 +606,18 @@ impl ProxiesPageView {
                     move |_, _, cx| {
                         st_avail.update(cx, |s, cx| {
                             s.proxies_ui.only_available = !s.proxies_ui.only_available;
+                            cx.notify();
+                        });
+                    },
+                ))
+                .child(toolbar_checkbox_pill(
+                    p,
+                    "proxies-pinned-toggle",
+                    only_pinned,
+                    only_pinned_lbl,
+                    move |_, _, cx| {
+                        st_pinned.update(cx, |s, cx| {
+                            s.proxies_ui.only_pinned = !s.proxies_ui.only_pinned;
                             cx.notify();
                         });
                     },

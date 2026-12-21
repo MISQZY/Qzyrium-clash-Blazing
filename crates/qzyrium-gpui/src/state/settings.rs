@@ -131,6 +131,17 @@ impl AppState {
         self.log_auto_scroll = settings["general"]["logsAutoScroll"]
             .as_bool()
             .unwrap_or(true);
+        self.proxies_ui.pinned_nodes = settings["general"]["pinnedProxies"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty() && s.chars().count() <= 256)
+                    .take(256)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         // Update effective core summary & cached service check targets without re-parsing YAML
         self.refresh_effective_core();
