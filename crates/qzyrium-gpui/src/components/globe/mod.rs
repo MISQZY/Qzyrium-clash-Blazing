@@ -48,6 +48,96 @@ fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla)
 
 const REVEAL_SECONDS: f32 = 2.5;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RouteAnimationFrame {
+    pub(super) draw: f32,
+    pub(super) alpha: f32,
+    pub(super) fade: f32,
+    pub(super) dest_alpha: f32,
+    pub(super) hop_base: f32,
+    pub(super) retracting: bool,
+}
+
+pub(super) fn route_animation_frame(
+    r_age: f32,
+    start_pos: f32,
+    running: bool,
+    is_active: bool,
+    active_age: f32,
+) -> RouteAnimationFrame {
+    if running {
+        let markers = super::ease_ui(r_age / 0.35);
+        let t = (r_age - 0.35) / 1.6;
+        let draw = super::ease_ui(if is_active { active_age.min(t) } else { t });
+        let alpha = if is_active {
+            0.2 + 0.75 * draw
+        } else if t < 0.2 {
+            0.8 * super::ease_ui(t / 0.2)
+        } else {
+            0.8 - 0.45 * super::ease_ui((t - 0.2) / 0.8)
+        };
+        let fade = super::cubic_bezier((r_age - 1.7) / 0.8, 0., 0., 0.58, 1.);
+        RouteAnimationFrame {
+            draw,
+            alpha,
+            fade,
+            dest_alpha: markers,
+            hop_base: markers,
+            retracting: false,
+        }
+    } else {
+        let start_markers = super::ease_ui(start_pos / 0.35);
+        let start_t = ((start_pos - 0.35) / 1.6).clamp(0.0, 1.0);
+        let start_draw = super::ease_ui(if is_active {
+            active_age.min(start_t)
+        } else {
+            start_t
+        });
+        let start_alpha = if is_active {
+            0.2 + 0.75 * start_draw
+        } else if start_t < 0.2 {
+            0.8 * super::ease_ui(start_t / 0.2)
+        } else {
+            0.8 - 0.45 * super::ease_ui((start_t - 0.2) / 0.8)
+        };
+        let start_fade = super::cubic_bezier(((start_pos - 1.7) / 0.8).clamp(0.0, 1.0), 0., 0., 0.58, 1.);
+
+        let retract = if start_pos > 0.0 {
+            (1.0 - (r_age / start_pos).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let fade = start_fade * (1.0 - super::ease_ui((retract / 0.25).clamp(0.0, 1.0)));
+        let dest_alpha = start_markers * (1.0 - super::ease_ui((retract / 0.30).clamp(0.0, 1.0)));
+        let draw = start_draw * (1.0 - super::ease_ui(((retract - 0.04) / 0.82).clamp(0.0, 1.0)));
+        let taper_ref = start_draw.clamp(0.0001, 0.20);
+        let alpha = start_alpha * super::ease_ui((draw / taper_ref).clamp(0.0, 1.0));
+        RouteAnimationFrame {
+            draw,
+            alpha,
+            fade,
+            dest_alpha,
+            hop_base: start_markers,
+            retracting: true,
+        }
+    }
+}
+
+pub(super) fn segment_draw_fraction(draw: f32, seg_idx: usize, seg_count: usize) -> f32 {
+    if seg_count == 0 {
+        return 0.0;
+    }
+    (draw * seg_count as f32 - seg_idx as f32).clamp(0.0, 1.0)
+}
+
+pub(super) fn hop_marker_alpha(frame: &RouteAnimationFrame, hop_idx: usize, seg_count: usize) -> f32 {
+    if !frame.retracting {
+        return frame.hop_base;
+    }
+    let u = (hop_idx + 1) as f32 / seg_count.max(1) as f32;
+    frame.hop_base * ((frame.draw - (u - 0.08)) / 0.14).clamp(0.0, 1.0)
+}
+
 // Both directions sample the same timeline, including interrupted transitions.
 struct Reveal {
     since: Instant,
@@ -322,19 +412,21 @@ impl Render for GlobeView {
         let now = Instant::now();
         let power = self.globe_reveal.frame(now, running, animate) / REVEAL_SECONDS;
         let origin_age = self.origin_reveal.frame(now, running, animate);
-        let route_ages: Vec<f32> = self
+        let route_states: Vec<(f32, f32)> = self
             .geom
             .routes
             .iter()
             .map(|route| {
-                self.route_reveals
+                let rev = self
+                    .route_reveals
                     .entry(route.id.clone())
-                    .or_insert_with(|| Reveal::new(now))
-                    .frame(now, running, animate)
+                    .or_insert_with(|| Reveal::new(now));
+                let age = rev.frame(now, running, animate);
+                (age, rev.position)
             })
             .collect();
-        let any_route_visible = route_ages.iter().any(|&a| a > 0.);
-        let any_route_animating = route_ages.iter().any(|&a| a < REVEAL_SECONDS);
+        let any_route_visible = route_states.iter().any(|&(a, _)| a > 0.);
+        let any_route_animating = route_states.iter().any(|&(a, _)| a < REVEAL_SECONDS);
         if !running
             && origin_age == 0.
             && !any_route_visible
@@ -490,7 +582,9 @@ impl Render for GlobeView {
                         }
 
                         let mut endpoints: Vec<Endpoint> = Vec::new();
-                        for (route, r_age) in geom.routes.iter().zip(route_ages.iter().copied()) {
+                        for (route, (r_age, start_pos)) in
+                            geom.routes.iter().zip(route_states.iter().copied())
+                        {
                             if r_age <= 0. {
                                 continue;
                             }
@@ -499,37 +593,38 @@ impl Render for GlobeView {
                                 .map(|id| id == route.id)
                                 .unwrap_or(false);
                             let has_highlight = highlight_id.is_some();
-                            let r_markers = super::ease_ui(r_age / 0.35);
-                            let base_col =
-                                globe_route_color(route.color_index, is_dark).opacity(r_markers);
-                            let t = (r_age - 0.35) / 1.6;
-                            let draw = super::ease_ui(if is_active { active_age.min(t) } else { t });
-                            let alpha = if is_active {
-                                0.2 + 0.75 * draw
-                            } else if t < 0.2 {
-                                0.8 * super::ease_ui(t / 0.2)
-                            } else {
-                                0.8 - 0.45 * super::ease_ui((t - 0.2) / 0.8)
-                            };
-                            let fade = super::cubic_bezier((r_age - 1.7) / 0.8, 0., 0., 0.58, 1.);
+                            let frame = route_animation_frame(
+                                r_age,
+                                start_pos,
+                                running,
+                                is_active,
+                                active_age,
+                            );
+                            let route_color = globe_route_color(route.color_index, is_dark);
+                            let arc_base = route_color.opacity(frame.hop_base);
                             let tint = if has_highlight && !is_active {
-                                base_col.opacity(0.35)
+                                arc_base.opacity(0.35)
                             } else {
-                                base_col
+                                arc_base
                             };
                             let shift = if is_active {
                                 (active_age.min(4.8) / 1.6).fract() * 20.
                             } else {
                                 0.
                             };
-                            for seg_pts in &route.arc_segments {
+                            let seg_count = route.arc_segments.len();
+                            for (seg_idx, seg_pts) in route.arc_segments.iter().enumerate() {
+                                let seg_draw = segment_draw_fraction(frame.draw, seg_idx, seg_count);
+                                if seg_draw <= 0.0 {
+                                    continue;
+                                }
                                 let mut arc =
                                     PathBuilder::stroke(px(if is_active { 2.8 } else { 1.8 }));
                                 let mut dash =
                                     PathBuilder::stroke(px(if is_active { 3.2 } else { 2.2 }));
                                 let mut previous = None;
                                 let mut distance = 0.0f32;
-                                let limit = draw * seg_pts.len().saturating_sub(1) as f32;
+                                let limit = seg_draw * seg_pts.len().saturating_sub(1) as f32;
                                 for (i, &pt) in seg_pts.iter().enumerate() {
                                     if i as f32 > limit.ceil() {
                                         break;
@@ -550,7 +645,7 @@ impl Render for GlobeView {
                                         if len.is_finite() && len > 0.0 {
                                             let mut offset = 0.0f32;
                                             let mut iters = 0usize;
-                                            while fade > 0. && offset < len && iters < 2000 {
+                                            while frame.fade > 0. && offset < len && iters < 2000 {
                                                 iters += 1;
                                                 let phase =
                                                     (distance + offset - shift).rem_euclid(20.);
@@ -574,58 +669,73 @@ impl Render for GlobeView {
                                     }
                                     previous = Some(end);
                                 }
-                                if let Ok(path) = arc.build() {
-                                    window.paint_path(path, tint.opacity(alpha));
+                                if frame.alpha > 0.002 {
+                                    if let Ok(path) = arc.build() {
+                                        window.paint_path(path, tint.opacity(frame.alpha));
+                                    }
                                 }
-                                if fade > 0. {
+                                if frame.fade > 0.002 {
                                     if let Ok(path) = dash.build() {
-                                        window.paint_path(path, tint.opacity(fade));
+                                        window.paint_path(path, tint.opacity(frame.fade));
                                     }
                                 }
                             }
 
                             // Intermediate hops
-                            for &hop in &route.hop_vecs {
+                            for (hop_idx, &hop) in route.hop_vecs.iter().enumerate() {
+                                let h_alpha = hop_marker_alpha(&frame, hop_idx, seg_count);
+                                if h_alpha <= 0.005 {
+                                    continue;
+                                }
                                 if let Some((sx, sy, _)) =
                                     proj.project_front(hop, cx_pt, cy_pt, radius)
                                 {
-                                    paint_circle_quad(window, sx, sy, 2.8, base_col.opacity(0.88));
+                                    paint_circle_quad(
+                                        window,
+                                        sx,
+                                        sy,
+                                        2.8,
+                                        route_color.opacity(0.88 * h_alpha),
+                                    );
                                 }
                             }
 
                             // Destination endpoint marker
-                            if let Some((ex, ey, depth)) =
-                                proj.project_front(route.dest_vec, cx_pt, cy_pt, radius)
-                            {
-                                let r_core = if is_active { 5.0 } else { 3.5 };
-                                paint_circle_quad(
-                                    window,
-                                    ex,
-                                    ey,
-                                    r_core + 4.0,
-                                    base_col.opacity(0.24),
-                                );
-                                paint_circle_quad(window, ex, ey, r_core, base_col);
-                                if let Some(group) =
-                                    endpoints.iter_mut().find(|e| e.x == ex && e.y == ey)
+                            if frame.dest_alpha > 0.005 {
+                                if let Some((ex, ey, depth)) =
+                                    proj.project_front(route.dest_vec, cx_pt, cy_pt, radius)
                                 {
-                                    group.count += 1;
-                                    group.alpha = group.alpha.max(r_markers);
-                                    if is_active {
-                                        group.active = true;
-                                        group.color = base_col;
+                                    let dest_col = route_color.opacity(frame.dest_alpha);
+                                    let r_core = if is_active { 5.0 } else { 3.5 };
+                                    paint_circle_quad(
+                                        window,
+                                        ex,
+                                        ey,
+                                        r_core + 4.0,
+                                        dest_col.opacity(0.24),
+                                    );
+                                    paint_circle_quad(window, ex, ey, r_core, dest_col);
+                                    if let Some(group) =
+                                        endpoints.iter_mut().find(|e| e.x == ex && e.y == ey)
+                                    {
+                                        group.count += 1;
+                                        group.alpha = group.alpha.max(frame.dest_alpha);
+                                        if is_active {
+                                            group.active = true;
+                                            group.color = dest_col;
+                                        }
+                                    } else {
+                                        endpoints.push(Endpoint {
+                                            x: ex,
+                                            y: ey,
+                                            depth,
+                                            active: is_active,
+                                            color: dest_col,
+                                            alpha: frame.dest_alpha,
+                                            name: &route.destination,
+                                            count: 1,
+                                        });
                                     }
-                                } else {
-                                    endpoints.push(Endpoint {
-                                        x: ex,
-                                        y: ey,
-                                        depth,
-                                        active: is_active,
-                                        color: base_col,
-                                        alpha: r_markers,
-                                        name: &route.destination,
-                                        count: 1,
-                                    });
                                 }
                             }
                         }

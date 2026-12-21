@@ -273,4 +273,82 @@ mod reveal_tests {
         assert_eq!(reveals["b"].sample(t4, true), 0.);
         assert_eq!(reveals["a"].sample(t4, true), 1.);
     }
+
+    #[test]
+    fn disconnect_starts_continuously_and_retracts_from_endpoint_to_origin() {
+        use super::super::{hop_marker_alpha, route_animation_frame, segment_draw_fraction};
+
+        // Zero jump at the exact instant disconnect starts (steady state and mid-connect).
+        for start_pos in [REVEAL_SECONDS, 1.0_f32, 0.45_f32] {
+            for is_active in [false, true] {
+                let before = route_animation_frame(start_pos, start_pos, true, is_active, 5.0);
+                let after = route_animation_frame(start_pos, start_pos, false, is_active, 5.0);
+                assert!((before.draw - after.draw).abs() < 1e-5);
+                assert!((before.alpha - after.alpha).abs() < 1e-5);
+                assert!((before.fade - after.fade).abs() < 1e-5);
+                assert!((before.dest_alpha - after.dest_alpha).abs() < 1e-5);
+            }
+        }
+
+        let start = route_animation_frame(REVEAL_SECONDS, REVEAL_SECONDS, false, false, 5.0);
+        // No initial freeze: after 0.25s of disconnect, draw has already noticeably retracted.
+        let early = route_animation_frame(REVEAL_SECONDS - 0.25, REVEAL_SECONDS, false, false, 5.0);
+        assert!(early.draw < start.draw - 0.05);
+        assert!(early.alpha <= start.alpha + 1e-5);
+
+        let mut prev_draw = start.draw;
+        for step in 1..=25 {
+            let r_age = REVEAL_SECONDS - step as f32 * 0.1;
+            let f = route_animation_frame(r_age, REVEAL_SECONDS, false, false, 5.0);
+            assert!(f.draw <= prev_draw + 1e-5);
+            assert!(f.alpha <= start.alpha + 1e-5);
+            prev_draw = f.draw;
+        }
+
+        // Dashes and destination marker release before the arc finishes retracting.
+        let at_35pct = route_animation_frame(
+            REVEAL_SECONDS * (1.0 - 0.35),
+            REVEAL_SECONDS,
+            false,
+            false,
+            5.0,
+        );
+        assert_eq!(at_35pct.fade, 0.0);
+        assert_eq!(at_35pct.dest_alpha, 0.0);
+        assert!(at_35pct.draw > 0.0);
+
+        // At retract >= 0.86, arc has completely reached origin while origin_age > 0 fades last.
+        let origin_age = REVEAL_SECONDS * (1.0 - 0.86);
+        let at_86pct = route_animation_frame(origin_age, REVEAL_SECONDS, false, false, 5.0);
+        assert_eq!(at_86pct.draw, 0.0);
+        assert_eq!(at_86pct.alpha, 0.0);
+        assert!(origin_age > 0.3);
+
+        // Multi-hop: outer segment retracts to 0 before inner segment begins retracting,
+        // and intermediate hop fades as draw crosses u = 0.5.
+        assert_eq!(segment_draw_fraction(0.75, 0, 2), 1.0);
+        assert!((segment_draw_fraction(0.75, 1, 2) - 0.5).abs() < 1e-5);
+        assert_eq!(segment_draw_fraction(0.4, 1, 2), 0.0);
+        assert!((segment_draw_fraction(0.4, 0, 2) - 0.8).abs() < 1e-5);
+
+        let mid_outer = super::super::RouteAnimationFrame {
+            draw: 0.75,
+            alpha: 0.35,
+            fade: 0.0,
+            dest_alpha: 0.0,
+            hop_base: 1.0,
+            retracting: true,
+        };
+        let crossing_hop = super::super::RouteAnimationFrame {
+            draw: 0.49,
+            ..mid_outer
+        };
+        let past_hop = super::super::RouteAnimationFrame {
+            draw: 0.40,
+            ..mid_outer
+        };
+        assert_eq!(hop_marker_alpha(&mid_outer, 0, 2), 1.0);
+        assert!((hop_marker_alpha(&crossing_hop, 0, 2) - 0.5).abs() < 1e-5);
+        assert_eq!(hop_marker_alpha(&past_hop, 0, 2), 0.0);
+    }
 }

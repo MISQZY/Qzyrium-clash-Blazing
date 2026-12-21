@@ -93,9 +93,15 @@ fun QzyriumGlobe(
     val dashPhaseState = remember { mutableFloatStateOf(0f) }
 
     val connectedRef = remember { booleanArrayOf(connected) }
+    val wasConnectedRef = remember { booleanArrayOf(connected) }
+    val retractStartAgeRef = remember { floatArrayOf(REVEAL_SECONDS) }
     val hasRoutesRef = remember { booleanArrayOf(geom.routes.isNotEmpty()) }
     val autoRotateRef = remember { booleanArrayOf(autoRotate) }
     val prevRouteIdsHolder = remember { arrayOf<List<String>>(emptyList()) }
+    if (wasConnectedRef[0] && !connected) {
+        retractStartAgeRef[0] = routeRevealState.floatValue.coerceAtLeast(0.01f)
+    }
+    wasConnectedRef[0] = connected
     connectedRef[0] = connected
     hasRoutesRef[0] = geom.routes.isNotEmpty()
     autoRotateRef[0] = autoRotate
@@ -451,10 +457,11 @@ fun QzyriumGlobe(
                         }
 
                         // 3. Origin marker (also visible while disconnected / DIRECT mode), plus 3D tunnel arcs & country labels
-                        val activeGeom = if (connected) geom else displayedGeomHolder[0]
+                        val isConnectedNow = connectedRef[0]
+                        val activeGeom = if (isConnectedNow) geom else displayedGeomHolder[0]
                         val originVec = activeGeom.originVec ?: geom.originVec
                         if (originVec != null) {
-                            val originAlpha = if (connected && routeAge > 0.01f) markersAlpha else 0.78f
+                            val originAlpha = if (isConnectedNow && routeAge > 0.01f) markersAlpha else 0.78f
                             val ox = originVec[0]
                             val oy = originVec[1]
                             val oz = originVec[2]
@@ -470,14 +477,44 @@ fun QzyriumGlobe(
                         }
 
                         if (routeAge > 0.01f && activeGeom.routes.isNotEmpty()) {
-                            val tDraw = ((routeAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
-                            val drawProgress = easeOutCubic(tDraw)
-                            val baseArcAlpha = if (tDraw < 0.2f) {
-                                0.80f * easeOutCubic(tDraw / 0.2f)
+                            val drawProgress: Float
+                            val baseArcAlpha: Float
+                            val dashFade: Float
+                            val destAlpha: Float
+                            val hopBase: Float
+                            val retracting = !isConnectedNow
+
+                            if (isConnectedNow) {
+                                val tDraw = ((routeAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
+                                drawProgress = easeOutCubic(tDraw)
+                                baseArcAlpha = if (tDraw < 0.2f) {
+                                    0.80f * easeOutCubic(tDraw / 0.2f)
+                                } else {
+                                    0.80f - 0.36f * easeOutCubic((tDraw - 0.2f) / 0.8f)
+                                }
+                                dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
+                                destAlpha = markersAlpha
+                                hopBase = markersAlpha
                             } else {
-                                0.80f - 0.36f * easeOutCubic((tDraw - 0.2f) / 0.8f)
+                                val startAge = retractStartAgeRef[0].coerceAtLeast(0.01f)
+                                val startMarkers = easeOutCubic((startAge / 0.35f).coerceIn(0f, 1f))
+                                val startT = ((startAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
+                                val startDraw = easeOutCubic(startT)
+                                val startAlpha = if (startT < 0.2f) {
+                                    0.80f * easeOutCubic(startT / 0.2f)
+                                } else {
+                                    0.80f - 0.36f * easeOutCubic((startT - 0.2f) / 0.8f)
+                                }
+                                val startDashFade = easeOutCubic(((startAge - 1.35f) / 0.75f).coerceIn(0f, 1f))
+
+                                val retract = (1f - (routeAge / startAge).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                                dashFade = startDashFade * (1f - easeOutCubic((retract / 0.25f).coerceIn(0f, 1f)))
+                                destAlpha = startMarkers * (1f - easeOutCubic((retract / 0.30f).coerceIn(0f, 1f)))
+                                drawProgress = startDraw * (1f - easeOutCubic(((retract - 0.04f) / 0.82f).coerceIn(0f, 1f)))
+                                val taperRef = startDraw.coerceIn(0.0001f, 0.20f)
+                                baseArcAlpha = startAlpha * easeOutCubic((drawProgress / taperRef).coerceIn(0f, 1f))
+                                hopBase = startMarkers
                             }
-                            val dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
                             val dashShift = (dashPhase * 0.25f)
 
                             var endpointCount = 0
@@ -487,16 +524,20 @@ fun QzyriumGlobe(
                                 val rgb = routeArgb and 0x00FFFFFF
 
                                 // Tunnel arcs drawn via flat batched drawLines (zero Skia Path/DashPathEffect GPU mask stalls!)
-                                val arcAlphaByte = (baseArcAlpha * markersAlpha * 255f).toInt().coerceIn(0, 255)
+                                val arcAlphaByte = (baseArcAlpha * hopBase * 255f).toInt().coerceIn(0, 255)
                                 arcPaint.color = (arcAlphaByte shl 24) or rgb
-                                val dashAlphaByte = (dashFade * markersAlpha * 245f).toInt().coerceIn(0, 255)
+                                val dashAlphaByte = (dashFade * hopBase * 245f).toInt().coerceIn(0, 255)
                                 dashPaint.color = (dashAlphaByte shl 24) or rgb
                                 val drawDashes = dashFade > 0.02f && dashAlphaByte > 4
 
-                                for (seg in route.arcSegments) {
+                                val segCount = route.arcSegments.size
+                                for (segIdx in 0 until segCount) {
+                                    val segDraw = (drawProgress * segCount - segIdx).coerceIn(0f, 1f)
+                                    if (segDraw <= 0.001f) continue
+                                    val seg = route.arcSegments[segIdx]
                                     val segVertCount = seg.size / 3
                                     if (segVertCount < 2) continue
-                                    val limit = drawProgress * (segVertCount - 1)
+                                    val limit = segDraw * (segVertCount - 1)
                                     var arcOut = 0
                                     var dashOut = 0
                                     var hasPrev = false
@@ -523,7 +564,7 @@ fun QzyriumGlobe(
                                             val frac = (limit + 1f - i.toFloat()).coerceIn(0f, 1f)
                                             val endX = prevX + (px - prevX) * frac
                                             val endY = prevY + (py - prevY) * frac
-                                            if (arcOut + 4 <= arcLinesBuf.size) {
+                                            if (arcAlphaByte > 0 && arcOut + 4 <= arcLinesBuf.size) {
                                                 arcLinesBuf[arcOut++] = prevX
                                                 arcLinesBuf[arcOut++] = prevY
                                                 arcLinesBuf[arcOut++] = endX
@@ -554,9 +595,18 @@ fun QzyriumGlobe(
                                 }
 
                                 // Intermediate hops
-                                val hopAlphaByte = (0.88f * markersAlpha * 255f).toInt().coerceIn(0, 255)
-                                markerPaint.color = (hopAlphaByte shl 24) or rgb
-                                for (hv in route.hopVecs) {
+                                val hopSegDenom = segCount.coerceAtLeast(1).toFloat()
+                                for (hopIdx in route.hopVecs.indices) {
+                                    val hopAlpha = if (retracting) {
+                                        val u = (hopIdx + 1).toFloat() / hopSegDenom
+                                        hopBase * ((drawProgress - (u - 0.08f)) / 0.14f).coerceIn(0f, 1f)
+                                    } else {
+                                        hopBase
+                                    }
+                                    if (hopAlpha <= 0.005f) continue
+                                    val hopAlphaByte = (0.88f * hopAlpha * 255f).toInt().coerceIn(0, 255)
+                                    markerPaint.color = (hopAlphaByte shl 24) or rgb
+                                    val hv = route.hopVecs[hopIdx]
                                     val hx = hv[0]
                                     val hy = hv[1]
                                     val hz = hv[2]
@@ -569,58 +619,60 @@ fun QzyriumGlobe(
                                 }
 
                                 // Destination endpoint marker (halo + core)
-                                val dv = route.destVec
-                                val dx = dv[0]
-                                val dy = dv[1]
-                                val dz = dv[2]
-                                val depth = -spct * dx + st * dy + cpct * dz
-                                if (depth >= 0.0f) {
-                                    val ex = cx + (cp * dx + sp * dz) * radius
-                                    val ey = cy - (spst * dx + ct * dy - cpst * dz) * radius
-                                    val coreR = 3.8f * this.density
-                                    val haloAlpha = (0.26f * markersAlpha * 255f).toInt().coerceIn(0, 255)
-                                    markerPaint.color = (haloAlpha shl 24) or rgb
-                                    nc.drawCircle(ex, ey, coreR + 4.2f * this.density, markerPaint)
+                                if (destAlpha > 0.01f) {
+                                    val dv = route.destVec
+                                    val dx = dv[0]
+                                    val dy = dv[1]
+                                    val dz = dv[2]
+                                    val depth = -spct * dx + st * dy + cpct * dz
+                                    if (depth >= 0.0f) {
+                                        val ex = cx + (cp * dx + sp * dz) * radius
+                                        val ey = cy - (spst * dx + ct * dy - cpst * dz) * radius
+                                        val coreR = 3.8f * this.density
+                                        val haloAlpha = (0.26f * destAlpha * 255f).toInt().coerceIn(0, 255)
+                                        markerPaint.color = (haloAlpha shl 24) or rgb
+                                        nc.drawCircle(ex, ey, coreR + 4.2f * this.density, markerPaint)
 
-                                    val coreAlpha = (markersAlpha * 255f).toInt().coerceIn(0, 255)
-                                    markerPaint.color = (coreAlpha shl 24) or rgb
-                                    nc.drawCircle(ex, ey, coreR, markerPaint)
+                                        val coreAlpha = (destAlpha * 255f).toInt().coerceIn(0, 255)
+                                        markerPaint.color = (coreAlpha shl 24) or rgb
+                                        nc.drawCircle(ex, ey, coreR, markerPaint)
 
-                                    // Group endpoints sharing the same coordinates
-                                    var merged = false
-                                    for (epIdx in 0 until endpointCount) {
-                                        val ep = endpointsPool[epIdx]
-                                        if (abs(ep.x - ex) < 2f && abs(ep.y - ey) < 2f) {
-                                            ep.count++
-                                            merged = true
-                                            break
+                                        // Group endpoints sharing the same coordinates
+                                        var merged = false
+                                        for (epIdx in 0 until endpointCount) {
+                                            val ep = endpointsPool[epIdx]
+                                            if (abs(ep.x - ex) < 2f && abs(ep.y - ey) < 2f) {
+                                                ep.count++
+                                                merged = true
+                                                break
+                                            }
                                         }
-                                    }
-                                    if (!merged) {
-                                        val ep = if (endpointCount < endpointsPool.size) {
-                                            endpointsPool[endpointCount]
-                                        } else {
-                                            ProjectedEndpoint().also { endpointsPool.add(it) }
+                                        if (!merged) {
+                                            val ep = if (endpointCount < endpointsPool.size) {
+                                                endpointsPool[endpointCount]
+                                            } else {
+                                                ProjectedEndpoint().also { endpointsPool.add(it) }
+                                            }
+                                            ep.x = ex
+                                            ep.y = ey
+                                            ep.depth = depth
+                                            ep.colorArgb = routeArgb
+                                            ep.route = route
+                                            ep.count = 1
+                                            endpointCount++
                                         }
-                                        ep.x = ex
-                                        ep.y = ey
-                                        ep.depth = depth
-                                        ep.colorArgb = routeArgb
-                                        ep.route = route
-                                        ep.count = 1
-                                        endpointCount++
                                     }
                                 }
                             }
 
                             // Country destination labels with leader lines & overlap avoidance (matches `globe.rs`)
-                            if (endpointCount > 0 && markersAlpha > 0.15f) {
+                            if (endpointCount > 0 && destAlpha > 0.15f) {
                                 drawDestinationLabels(
                                     nc = nc,
                                     w = w,
                                     h = h,
                                     density = this.density,
-                                    markersAlpha = markersAlpha,
+                                    markersAlpha = destAlpha,
                                     labelTextArgb = labelTextColor.toArgb(),
                                     endpointCount = endpointCount,
                                     endpointsPool = endpointsPool,
