@@ -264,11 +264,7 @@ pub trait DesktopHooks: Send + Sync {
         Ok(())
     }
     fn open_external_url(&self, url: String) -> Result<()> {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
-            anyhow::bail!("Empty URL");
-        }
-        let target = trimmed.to_string();
+        let target = qzyrium_core::net::validate_external_open_url(&url)?;
         std::thread::spawn(move || {
             if let Err(e) = open::that(&target) {
                 tracing::warn!("Failed to open external URL {}: {}", target, e);

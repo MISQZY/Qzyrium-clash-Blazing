@@ -19,6 +19,11 @@ struct StreamWriter {
 impl StreamWriter {
     fn new(dir: PathBuf, filename: &'static str, prefix: &'static str) -> Self {
         let _ = fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
         let bytes_written = fs::metadata(dir.join(filename))
             .map(|m| m.len())
             .unwrap_or(0);
@@ -75,7 +80,14 @@ impl StreamWriter {
 
         if self.writer.is_none() {
             let path = self.dir.join(self.filename);
-            if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
+            let mut opts = OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            if let Ok(file) = opts.open(&path) {
                 self.writer = Some(BufWriter::with_capacity(16 * 1024, file));
             }
         }

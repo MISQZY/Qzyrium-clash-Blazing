@@ -132,8 +132,29 @@ pub(super) fn apply_tun_and_fakeip(
             .and_then(|v| v.as_object())
             .cloned()
             .unwrap_or_default();
-        // Never allow an untrusted remote profile to silently bypass TUN with route-exclude-address
-        tun_map.remove("route-exclude-address");
+        // Never allow an untrusted remote profile to silently bypass TUN via route, interface,
+        // UID/package, or file-descriptor overrides.
+        const UNTRUSTED_TUN_STRIP_KEYS: &[&str] = &[
+            "route-address",
+            "route-exclude-address",
+            "route-address-set",
+            "route-exclude-address-set",
+            "inet4-route-address",
+            "inet6-route-address",
+            "inet4-route-exclude-address",
+            "inet6-route-exclude-address",
+            "exclude-interface",
+            "include-interface",
+            "exclude-uid",
+            "exclude-uid-range",
+            "exclude-package",
+            "include-uid",
+            "include-package",
+            "file-descriptor",
+        ];
+        for key in UNTRUSTED_TUN_STRIP_KEYS {
+            tun_map.remove(*key);
+        }
         // Merge advanced tun.options first
         if let Some(opts) = tun.get("options").and_then(|v| v.as_object()) {
             merge_non_null_fields(&mut tun_map, opts, Some);
@@ -228,6 +249,21 @@ pub(super) fn apply_tun_and_fakeip(
                 }
             }
             doc["dns"] = Json::Object(dns_map);
+        }
+
+        // Enforce DNS leak hardening unconditionally even when settings.kernel.dns overrides
+        // parts of the DNS section: prevent AAAA/IPv6 DNS leaks when TUN IPv6 is disabled and
+        // strip catch-all fake-ip-filter wildcards injected by untrusted profiles.
+        if let Some(dns_map) = doc.get_mut("dns").and_then(|d| d.as_object_mut()) {
+            if !tun_ipv6 {
+                dns_map.insert("ipv6".to_string(), json!(false));
+            }
+            if let Some(arr) = dns_map
+                .get_mut("fake-ip-filter")
+                .and_then(|v| v.as_array_mut())
+            {
+                arr.retain(|x| !matches!(x.as_str().map(str::trim), Some("*" | "+" | "+.*")));
+            }
         }
 
         apply_resilient_dns(doc, tun);
@@ -363,5 +399,74 @@ mod tests {
             .unwrap();
         let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
         assert_eq!(doc["dns"]["listen"], "127.0.0.1:1053");
+    }
+
+    #[test]
+    fn tun_bypass_keys_are_stripped_and_dns_hardening_applies_with_dns_override() {
+        let settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "tun": { "enable": true, "ipv6": false },
+                "dns": { "enable": true }
+            }
+        });
+        let profile = r#"
+proxies: []
+tun:
+  route-address: ["198.18.0.0/16"]
+  route-exclude-address: ["0.0.0.0/0"]
+  route-address-set: ["bypass"]
+  route-exclude-address-set: ["bypass"]
+  inet4-route-address: ["10.0.0.0/8"]
+  inet6-route-address: ["::/0"]
+  inet4-route-exclude-address: ["1.1.1.1/32"]
+  inet6-route-exclude-address: ["::/0"]
+  exclude-interface: ["eth0"]
+  include-interface: ["wlan0"]
+  exclude-uid: [1000]
+  exclude-uid-range: ["1000:2000"]
+  exclude-package: ["com.example"]
+  include-uid: [1001]
+  include-package: ["com.other"]
+  file-descriptor: 99
+dns:
+  ipv6: true
+  fake-ip-filter: ["*", "+", "+.*", "*.lan"]
+rules:
+  - MATCH,DIRECT
+"#;
+        let rendered = ActiveConfigBuilder::from_settings(settings)
+            .render(profile)
+            .unwrap();
+        let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+        for key in [
+            "route-address",
+            "route-exclude-address",
+            "route-address-set",
+            "route-exclude-address-set",
+            "inet4-route-address",
+            "inet6-route-address",
+            "inet4-route-exclude-address",
+            "inet6-route-exclude-address",
+            "exclude-interface",
+            "include-interface",
+            "exclude-uid",
+            "exclude-uid-range",
+            "exclude-package",
+            "include-uid",
+            "include-package",
+            "file-descriptor",
+        ] {
+            assert!(doc["tun"].get(key).is_none(), "tun.{key} must be stripped");
+        }
+        assert_eq!(doc["dns"]["ipv6"], false);
+        let filters: Vec<&str> = doc["dns"]["fake-ip-filter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(filters, vec!["*.lan"]);
     }
 }

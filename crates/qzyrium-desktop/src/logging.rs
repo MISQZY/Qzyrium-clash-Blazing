@@ -174,9 +174,19 @@ pub(crate) fn install_panic_hook() {
         eprintln!("{}", msg);
         let log_dir = get_app_data_dir().join("logs").join("app");
         let _ = std::fs::create_dir_all(&log_dir);
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&log_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let _ = opts
             .open(log_dir.join("panic.log"))
             .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
     }));

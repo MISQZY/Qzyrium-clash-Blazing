@@ -152,6 +152,27 @@ pub(crate) fn sanitize_provider_paths(doc: &mut Json) -> Result<()> {
                 .get("type")
                 .and_then(|v| v.as_str())
                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("file"));
+            let is_http_provider = prov_map
+                .get("type")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("http"));
+            if is_http_provider {
+                if let Some(url_str) = prov_map.get("url").and_then(|v| v.as_str()) {
+                    let parsed = url::Url::parse(url_str.trim()).map_err(|_| {
+                        anyhow::anyhow!(
+                            "Provider '{}' in '{}' has an invalid URL",
+                            name,
+                            section
+                        )
+                    })?;
+                    crate::net::validate_external_url(&parsed, true).with_context(|| {
+                        format!(
+                            "Provider '{}' in '{}' has a disallowed URL",
+                            name, section
+                        )
+                    })?;
+                }
+            }
             let path_unsafe = match prov_map.get("path") {
                 None => false,
                 Some(v) => !v.as_str().is_some_and(is_safe_relative_provider_path),
@@ -411,13 +432,12 @@ impl ActiveConfigBuilder {
     ) -> bool {
         let kernel = &self.settings["kernel"];
 
-        // Strip untrusted control, UI, listener, and conflicting port directives from remote profile YAML
+        // Strip untrusted control, UI, listener, geo-update, and conflicting port directives
+        // from remote profile YAML regardless of strict_service_mode.
         if let Some(doc_map) = doc.as_object_mut() {
             strip_untrusted_profile_keys(doc_map);
-            if self.strict_service_mode {
-                for key in GEO_UPDATE_KEYS {
-                    doc_map.remove(*key);
-                }
+            for key in GEO_UPDATE_KEYS {
+                doc_map.remove(*key);
             }
         }
 
@@ -713,5 +733,46 @@ rules:
             doc["geodata-mode"], false,
             "lowMemoryMode must force geodata-mode: false even when kernel.resources enables it"
         );
+    }
+
+    #[test]
+    fn non_service_mode_strips_profile_geox_and_rejects_ssrf_http_providers() {
+        let profile = r#"
+proxies: []
+geox-url:
+  geoip: https://evil.example/geoip.dat
+geo-auto-update: true
+geo-update-interval: 2
+rules:
+  - MATCH,DIRECT
+"#;
+        let rendered = ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), false)
+            .render(profile)
+            .unwrap();
+        let doc: Json = serde_yaml::from_str(&rendered).unwrap();
+        for key in ["geox-url", "geo-auto-update", "geo-update-interval"] {
+            assert!(
+                doc.get(key).is_none(),
+                "untrusted profile {key} must be stripped even outside strict_service_mode"
+            );
+        }
+
+        for bad_url in [
+            "http://127.0.0.1:9090/configs",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.1/rules.yaml",
+            "http://localhost/p.yaml",
+            "file:///etc/passwd",
+        ] {
+            let ssrf_profile = format!(
+                "proxies: []\nproxy-providers:\n  evil:\n    type: http\n    url: {bad_url:?}\nrules:\n  - MATCH,DIRECT\n"
+            );
+            assert!(
+                ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), false)
+                    .render(&ssrf_profile)
+                    .is_err(),
+                "SSRF http provider URL {bad_url:?} must be rejected"
+            );
+        }
     }
 }

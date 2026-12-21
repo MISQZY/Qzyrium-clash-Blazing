@@ -216,6 +216,11 @@ pub async fn import_backup_json(
     }
 
     let mut normalized = SettingService::normalize(&archive.settings)?;
+    for profile in &mut archive.profiles {
+        if let Some(raw_url) = profile.support_url.as_deref() {
+            profile.support_url = crate::net::validate_external_open_url(raw_url).ok();
+        }
+    }
     let active_id = match &normalized["activeProfileId"] {
         Value::Null => archive.profiles.first().map(|p| p.id.clone()),
         Value::String(id) if archive.profiles.iter().any(|p| p.id == *id) => Some(id.clone()),

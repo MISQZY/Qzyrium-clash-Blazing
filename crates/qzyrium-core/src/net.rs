@@ -297,6 +297,36 @@ pub fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
     Ok(())
 }
 
+/// Validate a user-clickable external URL before passing it to an OS shell handler.
+/// Permits only `https`, `http`, and `tg` schemes with no control characters or credentials.
+pub fn validate_external_open_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("Empty URL");
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(SecurityPolicyError::new("URL contains control characters").into());
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(SecurityPolicyError::new("Network/UNC paths are not allowed").into());
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| SecurityPolicyError::new("Invalid external URL"))?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "https" | "http" | "tg") {
+        return Err(
+            SecurityPolicyError::new(format!("Disallowed URL scheme: {scheme}")).into(),
+        );
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SecurityPolicyError::new("URLs with embedded credentials are blocked").into());
+    }
+    if matches!(scheme, "https" | "http") && parsed.host_str().is_none_or(str::is_empty) {
+        return Err(SecurityPolicyError::new("URL is missing hostname").into());
+    }
+    Ok(trimmed.to_string())
+}
+
 pub async fn resolve_and_validate_external_url(
     url: &Url,
     allow_http: bool,
@@ -779,5 +809,35 @@ mod tests {
             "proxy must never be contacted for blocked IPs"
         );
         proxy_task.abort();
+    }
+
+    #[test]
+    fn validate_external_open_url_allows_safe_schemes_and_blocks_dangerous_ones() {
+        for ok in [
+            "https://example.com/support",
+            "http://example.com/docs",
+            "tg://resolve?domain=qzyrium",
+        ] {
+            assert!(
+                validate_external_open_url(ok).is_ok(),
+                "expected {ok:?} to be allowed"
+            );
+        }
+        for bad in [
+            "",
+            "file:///C:/Windows/System32/cmd.exe",
+            r"\\attacker\share\payload.exe",
+            "//attacker/share/payload.exe",
+            "javascript:alert(1)",
+            "ms-msdt:/id PCWDiagnostic",
+            "https://user:pass@example.com/",
+            "https://example.com/\r\nInjected: 1",
+            "https://",
+        ] {
+            assert!(
+                validate_external_open_url(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
     }
 }
