@@ -14,6 +14,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.qzyrium.vpn.R
@@ -23,6 +24,7 @@ import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -48,6 +50,7 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 /**
  * Android VpnService hosting the TUN interface, per-app Split Tunneling,
@@ -61,6 +64,9 @@ class QzyriumVpnService : VpnService() {
         const val ACTION_START = "com.qzyrium.vpn.action.START"
         const val ACTION_STOP = "com.qzyrium.vpn.action.STOP"
         const val ACTION_RELOAD = "com.qzyrium.vpn.action.RELOAD"
+
+        private val CRASH_RETRY_BACKOFF_MS = longArrayOf(1_000L, 3_000L, 8_000L)
+        private const val HEALTHY_UPTIME_RESET_MS = 60_000L
 
         private val _snapshot = MutableStateFlow(VpnServiceSnapshot())
         val snapshot: StateFlow<VpnServiceSnapshot> = _snapshot.asStateFlow()
@@ -207,7 +213,9 @@ class QzyriumVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
     private val tunLock = Any()
+    private val recoveryLock = Any()
     private val isDestroyed = AtomicBoolean(false)
+    private val isStopping = AtomicBoolean(false)
     private lateinit var repository: AppRepository
     private lateinit var processManager: MihomoProcessManager
     private lateinit var apiClient: MihomoApiClient
@@ -236,6 +244,22 @@ class QzyriumVpnService : VpnService() {
 
     @Volatile
     private var activeTransitionJob: Job? = null
+
+    @Volatile
+    private var crashRecoveryJob: Job? = null
+
+    @Volatile
+    private var crashRetryCount: Int = 0
+
+    @Volatile
+    private var lastConnectedElapsedMs: Long = 0L
+
+    private fun cancelCrashRecovery() {
+        synchronized(recoveryLock) {
+            crashRecoveryJob?.cancel()
+            crashRecoveryJob = null
+        }
+    }
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -301,6 +325,13 @@ class QzyriumVpnService : VpnService() {
             screenReceiverRegistered = true
         }
         notificationHelper.createChannel()
+        scope.launch {
+            val lang = runCatching { repository.loadSettings().language }.getOrDefault("")
+            if (lang.isNotEmpty()) {
+                notificationHelper.setLanguage(lang)
+                notificationHelper.createChannel()
+            }
+        }
     }
 
     private val ipcHandler = Handler(Looper.getMainLooper()) { msg ->
@@ -425,20 +456,26 @@ class QzyriumVpnService : VpnService() {
         latestStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
+                isStopping.set(true)
                 val myGen = transitionGen.incrementAndGet()
+                cancelCrashRecovery()
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
+                        crashRetryCount = 0
                         stopTunnelLocked(stopSelfService = true, expectedGen = myGen, stopStartId = startId)
                     }
                 }
                 return START_NOT_STICKY
             }
             ACTION_RELOAD -> {
+                isStopping.set(false)
                 val myGen = transitionGen.incrementAndGet()
+                cancelCrashRecovery()
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
+                        crashRetryCount = 0
                         val curState = _snapshot.value.state
                         if (curState.isActive) {
                             stopTunnelLocked(stopSelfService = false, expectedGen = myGen, stopStartId = startId)
@@ -453,8 +490,13 @@ class QzyriumVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START, VpnService.SERVICE_INTERFACE -> {
+                isStopping.set(false)
                 val myGen = transitionGen.incrementAndGet()
-                val entered = notificationHelper.enterForeground(getString(R.string.vpn_status_connecting), "")
+                cancelCrashRecovery()
+                val entered = notificationHelper.enterForeground(
+                    notificationHelper.getString(R.string.vpn_status_connecting),
+                    "",
+                )
                 if (!entered) {
                     val msg = "Failed to enter foreground service state; aborting VPN startup"
                     appendLog("error", msg, "app")
@@ -474,6 +516,7 @@ class QzyriumVpnService : VpnService() {
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
+                        crashRetryCount = 0
                         if (transitionGen.get() == myGen) {
                             startTunnelLocked(expectedGen = myGen)
                         }
@@ -490,7 +533,9 @@ class QzyriumVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        isStopping.set(true)
         val myGen = transitionGen.incrementAndGet()
+        cancelCrashRecovery()
         activeTransitionJob?.cancel()
         // Synchronously reset state & tile before super.onRevoke() -> stopSelf() -> onDestroy() cancels scope.
         val cur = _snapshot.value
@@ -507,6 +552,7 @@ class QzyriumVpnService : VpnService() {
         }
         activeTransitionJob = scope.launch {
             lifecycleMutex.withLock {
+                crashRetryCount = 0
                 stopTunnelLocked(stopSelfService = true, expectedGen = myGen, stopStartId = latestStartId)
             }
         }
@@ -514,8 +560,10 @@ class QzyriumVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        isStopping.set(true)
         isDestroyed.set(true)
         transitionGen.incrementAndGet()
+        cancelCrashRecovery()
         activeTransitionJob?.cancel()
         networkMonitor.unregister()
         if (screenReceiverRegistered) {
@@ -567,6 +615,8 @@ class QzyriumVpnService : VpnService() {
             teardownMediaLocked()
         }
         val settings = repository.loadSettings()
+        notificationHelper.setLanguage(settings.language)
+        notificationHelper.createChannel()
         val activePair = repository.getActiveProfileWithYaml()
         if (activePair == null) {
             failAndStopLocked("No active profile configured", settings, "", expectedGen)
@@ -585,51 +635,26 @@ class QzyriumVpnService : VpnService() {
                 mode = settings.mode,
             ),
         )
+        notificationHelper.update(
+            title = notificationHelper.getString(R.string.vpn_status_connecting),
+            detail = profile.name,
+        )
         QzyriumTileService.requestTileSync(applicationContext)
         appendLog("info", "Starting Qzyrium VPN with profile '${profile.name}'", "app")
 
         // Start Mihomo first so 127.0.0.1:mixedPort is accepting traffic before TUN routes activate
-        val started = processManager.start(
-            runDir = repository.runDir,
-            profileYaml = yaml,
+        val started = startMihomoAndAwaitControllerLocked(
+            yaml = yaml,
             settings = settings,
             customRules = profile.customRules,
-            onLogLine = { lvl, line ->
-                if (isScreenInteractive || logSubscribers.isNotEmpty() || MihomoProcessManager.isHighSeverityLogLevel(lvl)) {
-                    appendLog(lvl, line, "mihomo")
-                }
-            },
-            shouldAcceptVerboseLogs = { isScreenInteractive || logSubscribers.isNotEmpty() },
-            onUnexpectedExit = { code ->
-                scope.launch {
-                    lifecycleMutex.withLock {
-                        val cur = _snapshot.value
-                        if (cur.state == VpnConnectionState.CONNECTED && transitionGen.get() == expectedGen) {
-                            val msg = "VPN core exited unexpectedly (code $code)"
-                            appendLog("error", msg, "app")
-                            teardownMediaLocked()
-                            publishSnapshot(
-                                VpnServiceSnapshot(
-                                    state = VpnConnectionState.ERROR,
-                                    activeProfileName = cur.activeProfileName,
-                                    mode = cur.mode,
-                                    errorMessage = msg,
-                                ),
-                            )
-                            QzyriumTileService.requestTileSync(applicationContext)
-                            if (transitionGen.get() == expectedGen) {
-                                stopForeground(STOP_FOREGROUND_REMOVE)
-                                stopSelf(latestStartId)
-                            }
-                        }
-                    }
-                }
-            },
+            expectedGen = expectedGen,
         )
 
         if (started.isFailure) {
+            val err = started.exceptionOrNull()
+            if (err is CancellationException) throw err
             failAndStopLocked(
-                started.exceptionOrNull()?.message ?: "Core failed to start",
+                err?.message ?: "Core failed to start",
                 settings,
                 profile.name,
                 expectedGen,
@@ -637,103 +662,18 @@ class QzyriumVpnService : VpnService() {
             return
         }
 
-        // Wait up to 8s for Clash External Controller readiness
-        var ready = false
-        repeat(32) {
-            if (!processManager.isRunning()) return@repeat
-            if (apiClient.getVersion() != null) {
-                ready = true
-                return@repeat
-            }
-            delay(250)
-        }
-
-        if (!processManager.isRunning()) {
-            failAndStopLocked("VPN core exited during startup. Check Logs for details.", settings, profile.name, expectedGen)
-            return
-        }
-
-        if (!ready) {
-            appendLog("warning", "VPN core controller did not respond in time; continuing monitor", "app")
-        } else {
-            for ((group, node) in settings.selectedGroupProxies) {
-                if (node.isNotBlank()) {
-                    apiClient.selectProxy(group, node)
-                }
-            }
-            apiClient.setMode(settings.mode)
-        }
-
         if (settings.enableTun) {
-            if (isDestroyed.get() || transitionGen.get() != expectedGen) {
-                teardownMediaLocked()
+            if (!ensureTunAndBridgeLocked(settings, profile.name, expectedGen)) {
                 return
             }
-            var establishedFd = -1
-            var tunFailed = false
-            var bridgeFailed = false
-            var aborted = false
-            synchronized(tunLock) {
-                if (isDestroyed.get() || transitionGen.get() != expectedGen) {
-                    aborted = true
-                } else {
-                    val pfd = establishTunInterfaceLocked(settings)
-                    if (pfd == null) {
-                        if (isDestroyed.get() || transitionGen.get() != expectedGen) {
-                            aborted = true
-                        } else {
-                            tunFailed = true
-                        }
-                    } else if (isDestroyed.get() || transitionGen.get() != expectedGen) {
-                        runCatching { pfd.close() }
-                        if (vpnInterface === pfd) vpnInterface = null
-                        aborted = true
-                    } else {
-                        val bridged = HevTunBridge.start(
-                            runDir = repository.runDir,
-                            tunFd = pfd.fd,
-                            socksPort = settings.mixedPort,
-                            mtu = AppConstants.TUN_MTU,
-                            enableIpv6 = settings.ipv6,
-                        )
-                        if (!bridged) {
-                            HevTunBridge.stop()
-                            runCatching { pfd.close() }
-                            if (vpnInterface === pfd) vpnInterface = null
-                            bridgeFailed = true
-                        } else {
-                            establishedFd = pfd.fd
-                        }
-                    }
-                }
-            }
-            if (aborted) {
-                teardownMediaLocked()
-                return
-            }
-            if (tunFailed) {
-                failAndStopLocked("Failed to establish Android TUN interface", settings, profile.name, expectedGen)
-                return
-            }
-            if (bridgeFailed) {
-                // Never leave an unbridged default-route TUN open (it black-holes all device traffic).
-                failAndStopLocked(
-                    "TUN bridge (libhev-socks5-tunnel.so) failed to start. Switch to Proxy mode in Settings or rebuild APK with TUN library.",
-                    settings,
-                    profile.name,
-                    expectedGen,
-                )
-                return
-            }
-            networkMonitor.register()
-            appendLog("info", "HevTunBridge active: TUN fd=$establishedFd -> 127.0.0.1:${settings.mixedPort}", "app")
         }
 
-        if (isDestroyed.get() || transitionGen.get() != expectedGen) {
+        if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
             teardownMediaLocked()
             return
         }
 
+        lastConnectedElapsedMs = SystemClock.elapsedRealtime()
         publishTraffic(VpnTrafficSnapshot())
         publishSnapshot(
             VpnServiceSnapshot(
@@ -753,6 +693,315 @@ class QzyriumVpnService : VpnService() {
             trafficMonitor.open()
         }
         QzyriumTileService.requestTileSync(applicationContext)
+    }
+
+    private suspend fun startMihomoAndAwaitControllerLocked(
+        yaml: String,
+        settings: AppSettings,
+        customRules: List<CustomRuleItem>,
+        expectedGen: Long,
+    ): Result<Unit> {
+        val started = processManager.start(
+            runDir = repository.runDir,
+            profileYaml = yaml,
+            settings = settings,
+            customRules = customRules,
+            onLogLine = { lvl, line ->
+                if (isScreenInteractive || logSubscribers.isNotEmpty() || MihomoProcessManager.isHighSeverityLogLevel(lvl)) {
+                    appendLog(lvl, line, "mihomo")
+                }
+            },
+            shouldAcceptVerboseLogs = { isScreenInteractive || logSubscribers.isNotEmpty() },
+            onUnexpectedExit = { code ->
+                handleUnexpectedCoreExit(code, expectedGen)
+            },
+        )
+        if (started.isFailure) {
+            return Result.failure(started.exceptionOrNull() ?: IllegalStateException("Core failed to start"))
+        }
+
+        // Wait up to 8s for Clash External Controller readiness
+        var ready = false
+        repeat(32) {
+            if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+                return Result.failure(CancellationException("VPN startup cancelled"))
+            }
+            if (!processManager.isRunning()) return@repeat
+            if (apiClient.getVersion() != null) {
+                ready = true
+                return@repeat
+            }
+            delay(250)
+        }
+
+        if (!processManager.isRunning()) {
+            return Result.failure(
+                IllegalStateException("VPN core exited during startup. Check Logs for details."),
+            )
+        }
+
+        if (!ready) {
+            appendLog("warning", "VPN core controller did not respond in time; continuing monitor", "app")
+        } else {
+            for ((group, node) in settings.selectedGroupProxies) {
+                if (node.isNotBlank()) {
+                    apiClient.selectProxy(group, node)
+                }
+            }
+            apiClient.setMode(settings.mode)
+        }
+        return Result.success(Unit)
+    }
+
+    private fun ensureTunAndBridgeLocked(
+        settings: AppSettings,
+        profileName: String,
+        expectedGen: Long,
+    ): Boolean {
+        if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+            teardownMediaLocked()
+            return false
+        }
+        var establishedFd = -1
+        var tunFailed = false
+        var bridgeFailed = false
+        var aborted = false
+        synchronized(tunLock) {
+            if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+                aborted = true
+            } else {
+                val pfd = establishTunInterfaceLocked(settings)
+                if (pfd == null) {
+                    if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+                        aborted = true
+                    } else {
+                        tunFailed = true
+                    }
+                } else if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+                    runCatching { pfd.close() }
+                    if (vpnInterface === pfd) vpnInterface = null
+                    aborted = true
+                } else {
+                    val bridged = HevTunBridge.start(
+                        runDir = repository.runDir,
+                        tunFd = pfd.fd,
+                        socksPort = settings.mixedPort,
+                        mtu = AppConstants.TUN_MTU,
+                        enableIpv6 = settings.ipv6,
+                    )
+                    if (!bridged) {
+                        HevTunBridge.stop()
+                        runCatching { pfd.close() }
+                        if (vpnInterface === pfd) vpnInterface = null
+                        bridgeFailed = true
+                    } else {
+                        establishedFd = pfd.fd
+                    }
+                }
+            }
+        }
+        if (aborted) {
+            teardownMediaLocked()
+            return false
+        }
+        if (tunFailed) {
+            failAndStopLocked("Failed to establish Android TUN interface", settings, profileName, expectedGen)
+            return false
+        }
+        if (bridgeFailed) {
+            // Never leave an unbridged default-route TUN open (it black-holes all device traffic).
+            failAndStopLocked(
+                "TUN bridge (libhev-socks5-tunnel.so) failed to start. Switch to Proxy mode in Settings or rebuild APK with TUN library.",
+                settings,
+                profileName,
+                expectedGen,
+            )
+            return false
+        }
+        networkMonitor.register()
+        appendLog("info", "HevTunBridge active: TUN fd=$establishedFd -> 127.0.0.1:${settings.mixedPort}", "app")
+        return true
+    }
+
+    private fun handleUnexpectedCoreExit(code: Int, expectedGen: Long) {
+        if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) return
+        synchronized(recoveryLock) {
+            if (crashRecoveryJob?.isActive == true) return
+            crashRecoveryJob = scope.launch {
+                recoverFromUnexpectedExit(code, expectedGen)
+            }
+        }
+    }
+
+    private suspend fun recoverFromUnexpectedExit(initialCode: Int, expectedGen: Long) {
+        try {
+            var activeProfileName = ""
+            var shouldRetry = false
+            lifecycleMutex.withLock {
+                if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) return
+                val cur = _snapshot.value
+                if (cur.state != VpnConnectionState.CONNECTED) return
+                activeProfileName = cur.activeProfileName
+
+                val uptimeMs = SystemClock.elapsedRealtime() - lastConnectedElapsedMs
+                if (lastConnectedElapsedMs > 0L && uptimeMs >= HEALTHY_UPTIME_RESET_MS) {
+                    crashRetryCount = 0
+                }
+
+                if (crashRetryCount >= CRASH_RETRY_BACKOFF_MS.size) {
+                    val msg = "VPN core exited unexpectedly (code $initialCode) after ${CRASH_RETRY_BACKOFF_MS.size} restart attempts"
+                    appendLog("error", msg, "app")
+                    teardownMediaLocked()
+                    publishSnapshot(
+                        VpnServiceSnapshot(
+                            state = VpnConnectionState.ERROR,
+                            activeProfileName = cur.activeProfileName,
+                            mode = cur.mode,
+                            errorMessage = msg,
+                        ),
+                    )
+                    QzyriumTileService.requestTileSync(applicationContext)
+                    if (transitionGen.get() == expectedGen) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf(latestStartId)
+                    }
+                    return
+                }
+
+                // Keep tun0 and HevTunBridge intact during bounded restart attempts to avoid
+                // traffic leaks and unnecessary TUN teardown; close controller traffic WebSocket only.
+                trafficMonitor.close("Core crashed; restarting")
+                publishSnapshot(
+                    VpnServiceSnapshot(
+                        state = VpnConnectionState.CONNECTING,
+                        activeProfileName = cur.activeProfileName,
+                        mode = cur.mode,
+                    ),
+                )
+                notificationHelper.update(
+                    title = notificationHelper.getString(R.string.vpn_status_connecting),
+                    detail = cur.activeProfileName,
+                    force = true,
+                )
+                QzyriumTileService.requestTileSync(applicationContext)
+                shouldRetry = true
+            }
+            if (!shouldRetry) return
+
+            while (crashRetryCount < CRASH_RETRY_BACKOFF_MS.size) {
+                if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) return
+                val attemptIndex = crashRetryCount
+                val backoffMs = CRASH_RETRY_BACKOFF_MS[attemptIndex]
+                crashRetryCount = attemptIndex + 1
+                val attemptNum = attemptIndex + 1
+                val maxAttempts = CRASH_RETRY_BACKOFF_MS.size
+                appendLog(
+                    "warning",
+                    "VPN core exited unexpectedly (code $initialCode); restarting in ${backoffMs / 1000}s (attempt $attemptNum/$maxAttempts)",
+                    "app",
+                )
+
+                delay(backoffMs)
+
+                if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) return
+
+                var recovered = false
+                var restartFinishedPermanently = false
+                lifecycleMutex.withLock {
+                    if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) return
+                    val settings = repository.loadSettings()
+                    notificationHelper.setLanguage(settings.language)
+                    val activePair = repository.getActiveProfileWithYaml()
+                    if (activePair == null) {
+                        failAndStopLocked("No active profile configured", settings, activeProfileName, expectedGen)
+                        restartFinishedPermanently = true
+                        return@withLock
+                    }
+                    val (profile, yaml) = activePair
+                    activeProfileName = profile.name
+                    apiClient.port = settings.controllerPort
+
+                    val restartResult = startMihomoAndAwaitControllerLocked(
+                        yaml = yaml,
+                        settings = settings,
+                        customRules = profile.customRules,
+                        expectedGen = expectedGen,
+                    )
+                    if (restartResult.isSuccess) {
+                        if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+                            teardownMediaLocked()
+                            restartFinishedPermanently = true
+                            return@withLock
+                        }
+                        if (settings.enableTun) {
+                            val tunStillHealthy = synchronized(tunLock) {
+                                vpnInterface != null && HevTunBridge.isRunning && activeMixedPort == settings.mixedPort
+                            }
+                            if (!tunStillHealthy && !ensureTunAndBridgeLocked(settings, profile.name, expectedGen)) {
+                                restartFinishedPermanently = true
+                                return@withLock
+                            }
+                        }
+                        activeControllerPort = settings.controllerPort
+                        activeEnableTun = settings.enableTun
+                        activeMixedPort = settings.mixedPort
+                        lastConnectedElapsedMs = SystemClock.elapsedRealtime()
+                        publishSnapshot(
+                            VpnServiceSnapshot(
+                                state = VpnConnectionState.CONNECTED,
+                                activeProfileName = profile.name,
+                                mode = settings.mode,
+                                connectedSinceMs = System.currentTimeMillis(),
+                            ),
+                        )
+                        notificationHelper.updateConnected(
+                            profileName = profile.name,
+                            mode = settings.mode,
+                            enableTun = settings.enableTun,
+                            mixedPort = settings.mixedPort,
+                        )
+                        if (isScreenInteractive && trafficSubscribers.isNotEmpty()) {
+                            trafficMonitor.open()
+                        }
+                        QzyriumTileService.requestTileSync(applicationContext)
+                        appendLog("info", "VPN core recovered (attempt $attemptNum/$maxAttempts)", "app")
+                        synchronized(recoveryLock) {
+                            if (crashRecoveryJob === coroutineContext[Job]) {
+                                crashRecoveryJob = null
+                            }
+                        }
+                        recovered = true
+                    } else {
+                        val err = restartResult.exceptionOrNull()
+                        if (err is CancellationException) throw err
+                        val reason = err?.message ?: "Core failed to restart"
+                        val isPermanentBinaryError = reason.contains("not found or not executable", ignoreCase = true)
+                        if (isPermanentBinaryError || crashRetryCount >= CRASH_RETRY_BACKOFF_MS.size) {
+                            failAndStopLocked(
+                                "VPN core exited unexpectedly (code $initialCode): $reason",
+                                settings,
+                                profile.name,
+                                expectedGen,
+                            )
+                            restartFinishedPermanently = true
+                        } else {
+                            appendLog(
+                                "warning",
+                                "VPN core restart attempt $attemptNum/$maxAttempts failed: $reason",
+                                "app",
+                            )
+                        }
+                    }
+                }
+                if (recovered || restartFinishedPermanently) return
+            }
+        } finally {
+            synchronized(recoveryLock) {
+                if (crashRecoveryJob === coroutineContext[Job]) {
+                    crashRecoveryJob = null
+                }
+            }
+        }
     }
 
     private fun failAndStopLocked(message: String, settings: AppSettings, profileName: String, expectedGen: Long) {
