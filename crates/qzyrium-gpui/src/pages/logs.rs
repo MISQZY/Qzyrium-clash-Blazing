@@ -231,62 +231,56 @@ impl Render for LogsPageView {
                             .items_center()
                             .justify_end()
                             .gap(px(8.0))
-                            .child(
-                                crate::components::toolbar::toolbar_btn_el(
-                                    &p,
-                                    "logs-copy-redacted-btn",
-                                    None,
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(lucide_icon(
-                                            if logs_redacted_copied {
-                                                "check"
-                                            } else {
-                                                "shield-check"
-                                            },
-                                            px(14.0),
-                                            if logs_redacted_copied {
-                                                p.success
-                                            } else {
-                                                p.muted_foreground
-                                            },
-                                        ))
-                                        .child(cx.t("logs", "copyRedacted")),
-                                )
-                                .when(logs_redacted_copied, |b| {
-                                    b.border_color(p.success.opacity(0.45)).text_color(p.success)
-                                })
-                                .when(visible_count == 0, |b| b.opacity(0.45))
-                                .when(visible_count > 0, |b| {
-                                    b.on_click(move |_, _, cx| {
-                                        let raw_text: String = entries_for_redacted
-                                            .iter()
-                                            .map(|e| {
-                                                format!(
-                                                    "[{}] {} {}",
-                                                    e.time,
-                                                    normalize_level(&e.log_type)
-                                                        .to_ascii_uppercase(),
-                                                    e.payload
-                                                )
+                            .child(if logs_redacted_copied {
+                                div()
+                                    .id("logs-copy-redacted-btn")
+                                    .size(px(32.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.90))
+                                    .border_1()
+                                    .border_color(p.success.opacity(0.45))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .child(lucide_icon("check", px(14.0), p.success))
+                                    .into_any_element()
+                            } else {
+                                icon_btn(&p, "logs-copy-redacted-btn", "shield-check", 32.0)
+                                    .when(visible_count == 0, |b| b.opacity(0.45))
+                                    .when(visible_count > 0, |b| {
+                                        b.tooltip(app_tooltip(cx.t("logs", "copyRedacted")))
+                                            .on_click(move |_, _, cx| {
+                                                let raw_text: String = entries_for_redacted
+                                                    .iter()
+                                                    .map(|e| {
+                                                        format!(
+                                                            "[{}] {} {}",
+                                                            e.time,
+                                                            normalize_level(&e.log_type)
+                                                                .to_ascii_uppercase(),
+                                                            e.payload
+                                                        )
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                let redacted =
+                                                    qzyrium_core::backup::redact_diagnostic_text(
+                                                        &raw_text,
+                                                    );
+                                                let msg = cx.t("logs", "copied");
+                                                copy_with_feedback(
+                                                    &st_copy_redacted,
+                                                    "logs:redacted",
+                                                    redacted,
+                                                    msg,
+                                                    cx,
+                                                );
                                             })
-                                            .collect::<Vec<_>>()
-                                            .join("\n");
-                                        let redacted =
-                                            qzyrium_core::backup::redact_diagnostic_text(&raw_text);
-                                        let msg = cx.t("logs", "copied");
-                                        copy_with_feedback(
-                                            &st_copy_redacted,
-                                            "logs:redacted",
-                                            redacted,
-                                            msg,
-                                            cx,
-                                        );
                                     })
-                                }),
-                            )
+                                    .into_any_element()
+                            })
                             .child(if logs_copied {
                                 div()
                                     .id("logs-copy-btn")
