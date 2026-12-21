@@ -43,6 +43,26 @@ pub(crate) fn primary_selector_group(
         })
 }
 
+/// Build `(selected_id, [(id, name), ...])` for the compact header profile switcher.
+/// Returns `None` when there are fewer than two profiles.
+pub(super) fn profile_switcher_items(
+    items: &[qzyrium_core::ProfileItem],
+    active_id: Option<&str>,
+) -> Option<(String, Vec<(String, String)>)> {
+    if items.len() <= 1 {
+        return None;
+    }
+    let selected_id = active_id
+        .filter(|id| items.iter().any(|item| item.id == *id))
+        .unwrap_or(items[0].id.as_str())
+        .to_string();
+    let pairs = items
+        .iter()
+        .map(|item| (item.id.clone(), item.name.clone()))
+        .collect();
+    Some((selected_id, pairs))
+}
+
 /// Compact floating tray hover window matching Electron `TrayPopup.tsx` 1-to-1.
 pub struct TrayPopupView {
     pub(super) state: Entity<AppState>,
@@ -91,6 +111,8 @@ impl Render for TrayPopupView {
             .active_profile()
             .map(|pr| pr.name.clone())
             .unwrap_or_else(|| cx.t("dashboard", "noProfileSelected"));
+        let profile_switcher =
+            profile_switcher_items(&s.profiles_ui.items, s.profiles_ui.active_id.as_deref());
 
         let (dot_color, status_text) = match status {
             VpnStatusKind::Starting => (p.warning, cx.t("common", "vpnStarting")),
@@ -146,12 +168,16 @@ impl Render for TrayPopupView {
             .gap(px(5.0))
             .child(self.render_header(
                 &p,
-                profile_title_el,
-                dot_color,
-                status_text,
-                power_visual,
-                down_rate,
-                up_rate,
+                sections::HeaderViewProps {
+                    profile_title_el,
+                    profile_switcher,
+                    busy,
+                    dot_color,
+                    status_text,
+                    power_visual,
+                    down_rate,
+                    up_rate,
+                },
                 cx,
             ))
             .child(self.render_controls(
@@ -164,5 +190,64 @@ impl Render for TrayPopupView {
                 cx,
             ))
             .child(self.render_footer(&p, busy, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::profile_switcher_items;
+    use qzyrium_core::ProfileItem;
+
+    fn make_profile(id: &str, name: &str) -> ProfileItem {
+        ProfileItem {
+            id: id.to_string(),
+            name: name.to_string(),
+            profile_type: "remote".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn profile_switcher_returns_none_for_zero_or_one_profile() {
+        assert_eq!(profile_switcher_items(&[], None), None);
+        assert_eq!(profile_switcher_items(&[], Some("p1")), None);
+        assert_eq!(
+            profile_switcher_items(&[make_profile("p1", "Primary")], Some("p1")),
+            None
+        );
+    }
+
+    #[test]
+    fn profile_switcher_uses_valid_active_id_for_multiple_profiles() {
+        let items = vec![
+            make_profile("p1", "Alpha"),
+            make_profile("p2", "Beta"),
+            make_profile("p3", "Gamma"),
+        ];
+        assert_eq!(
+            profile_switcher_items(&items, Some("p2")),
+            Some((
+                "p2".to_string(),
+                vec![
+                    ("p1".to_string(), "Alpha".to_string()),
+                    ("p2".to_string(), "Beta".to_string()),
+                    ("p3".to_string(), "Gamma".to_string()),
+                ],
+            ))
+        );
+    }
+
+    #[test]
+    fn profile_switcher_falls_back_to_first_when_active_missing_or_stale() {
+        let items = vec![make_profile("p1", "Alpha"), make_profile("p2", "Beta")];
+        let expected = Some((
+            "p1".to_string(),
+            vec![
+                ("p1".to_string(), "Alpha".to_string()),
+                ("p2".to_string(), "Beta".to_string()),
+            ],
+        ));
+        assert_eq!(profile_switcher_items(&items, None), expected);
+        assert_eq!(profile_switcher_items(&items, Some("deleted-id")), expected);
     }
 }

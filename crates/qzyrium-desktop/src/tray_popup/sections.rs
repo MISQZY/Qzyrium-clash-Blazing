@@ -1,27 +1,61 @@
 use super::TrayPopupView;
 use gpui::prelude::*;
 use gpui::{div, px, Context, SharedString};
-use qzyrium_gpui::components::form::{emoji_select, SelectConfig};
+use qzyrium_gpui::components::form::{emoji_select, emoji_select_pairs, SelectConfig};
 use qzyrium_gpui::components::power_button::{neumorphic_power_button, PowerButtonVisual};
 use qzyrium_gpui::components::{lucide_icon, reduced_motion};
 use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::theme::QzyriumPalette;
 use qzyrium_gpui::TunnelMode;
 
+pub(super) struct HeaderViewProps {
+    pub(super) profile_title_el: gpui::AnyElement,
+    pub(super) profile_switcher: Option<(String, Vec<(String, String)>)>,
+    pub(super) busy: bool,
+    pub(super) dot_color: gpui::Hsla,
+    pub(super) status_text: String,
+    pub(super) power_visual: PowerButtonVisual,
+    pub(super) down_rate: String,
+    pub(super) up_rate: String,
+}
+
 impl TrayPopupView {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_header(
         &self,
         p: &QzyriumPalette,
-        profile_title_el: gpui::AnyElement,
-        dot_color: gpui::Hsla,
-        status_text: String,
-        power_visual: PowerButtonVisual,
-        down_rate: String,
-        up_rate: String,
+        props: HeaderViewProps,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let st_power = self.state.clone();
+        let title_slot = match props.profile_switcher {
+            Some((active_id, pairs)) => {
+                let st_prof = self.state.clone();
+                let emoji_paths = self.state.read(cx).emoji_paths.clone();
+                emoji_select_pairs(
+                    "tp-profile-select",
+                    active_id,
+                    pairs,
+                    emoji_paths,
+                    SelectConfig {
+                        height: px(24.0),
+                        menu_min_w: px(220.0),
+                        menu_max_h: px(160.0),
+                        disabled: props.busy,
+                        ..Default::default()
+                    },
+                    move |id, cx| st_prof.update(cx, |s, cx| s.activate_profile(id, cx)),
+                )
+                .into_any_element()
+            }
+            None => div()
+                .text_sm()
+                .line_height(px(18.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(props.profile_title_el)
+                .into_any_element(),
+        };
         div()
             .flex()
             .flex_col()
@@ -39,15 +73,7 @@ impl TrayPopupView {
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .line_height(px(18.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(profile_title_el),
-                            )
+                            .child(title_slot)
                             .child(
                                 div()
                                     .flex()
@@ -56,14 +82,14 @@ impl TrayPopupView {
                                     .text_size(px(11.0))
                                     .line_height(px(15.0))
                                     .text_color(p.muted_foreground)
-                                    .child(div().size(px(7.0)).rounded_full().bg(dot_color))
-                                    .child(status_text),
+                                    .child(div().size(px(7.0)).rounded_full().bg(props.dot_color))
+                                    .child(props.status_text),
                             ),
                     )
                     .child(neumorphic_power_button(
                         "tray-popup-power",
                         34.0,
-                        power_visual,
+                        props.power_visual,
                         !reduced_motion(),
                         p,
                         None,
@@ -88,14 +114,14 @@ impl TrayPopupView {
                         p,
                         "arrow-down",
                         cx.t("dashboard", "download"),
-                        down_rate,
+                        props.down_rate,
                         true,
                     ))
                     .child(traffic_stat_cell(
                         p,
                         "arrow-up",
                         cx.t("dashboard", "upload"),
-                        up_rate,
+                        props.up_rate,
                         false,
                     )),
             )
