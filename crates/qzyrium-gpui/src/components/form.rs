@@ -637,7 +637,7 @@ pub fn settings_select_disabled<T: AsRef<str> + Clone + 'static>(
 }
 
 /// Sizing and scroll configuration for `plain_select`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SelectConfig {
     pub width: Option<Pixels>,
     pub min_width: Option<Pixels>,
@@ -646,6 +646,7 @@ pub struct SelectConfig {
     pub menu_max_h: Pixels,
     pub scrollable: bool,
     pub disabled: bool,
+    pub font_family: Option<gpui::SharedString>,
 }
 
 impl Default for SelectConfig {
@@ -658,6 +659,7 @@ impl Default for SelectConfig {
             menu_max_h: px(280.0),
             scrollable: true,
             disabled: false,
+            font_family: None,
         }
     }
 }
@@ -696,12 +698,21 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
         })
         .collect();
     let btn = Button::new(id)
+        .xsmall()
         .h(cfg.height)
         .px(px(10.))
-        .text_xs()
         .outline()
         .dropdown_caret(true)
-        .label(label);
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_xs()
+                .font_normal()
+                .when_some(cfg.font_family, |d, f| d.font_family(f))
+                .child(label),
+        );
     let btn = match cfg.width {
         Some(w) => btn.w(w).flex_shrink_0(),
         None if cfg.min_width.is_some() => btn.flex_shrink_0(),
@@ -755,9 +766,9 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
     let on_select = Rc::new(on_select);
     let trigger = render_emoji_text(&trigger_label, &emoji_paths, 13.0);
     let btn = Button::new(id)
+        .xsmall()
         .h(cfg.height)
         .px(px(10.))
-        .text_xs()
         .outline()
         .dropdown_caret(true);
     let btn = match cfg.width {
@@ -769,7 +780,16 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
         Some(mw) => btn.min_w(mw),
         None => btn,
     };
-    let btn = btn.child(div().flex_1().min_w(px(0.)).overflow_hidden().child(trigger));
+    let btn = btn.child(
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_xs()
+            .font_normal()
+            .when_some(cfg.font_family, |d, f| d.font_family(f))
+            .child(trigger),
+    );
     if cfg.disabled {
         return btn.disabled(true).into_any_element();
     }

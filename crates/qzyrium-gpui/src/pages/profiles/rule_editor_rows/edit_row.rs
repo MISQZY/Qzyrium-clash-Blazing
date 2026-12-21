@@ -50,16 +50,16 @@ pub(super) fn render_inline_edit_row(
                 .when(open_t < 0.995, |el| {
                     el.max_h(px(36.0 + 118.0 * open_t))
                         .overflow_hidden()
-                        .opacity(0.35 + 0.65 * open_t)
+                        .opacity(0.85 + 0.15 * open_t)
                 })
-                .p(px(10.0))
+                .p(px(8.0))
                 .rounded(px(8.0))
-                .border_2()
-                .border_color(p_c.primary.opacity(0.65))
-                .bg(p_c.primary.opacity(0.06))
+                .border_1()
+                .border_color(p_c.primary.opacity(0.55))
+                .bg(crate::theme::mix_hsla(p_c.primary, 0.06, p_c.card))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 // Row 1: Type + Payload + Proxy Target
                 .child(
                     div()
@@ -72,10 +72,11 @@ pub(super) fn render_inline_edit_row(
                             edit_type_upper,
                             edit_type_items,
                             SelectConfig {
-                                width: Some(px(142.0)),
-                                height: px(30.0),
+                                width: Some(px(148.0)),
+                                height: px(32.0),
                                 menu_min_w: px(200.0),
                                 menu_max_h: px(240.0),
+                                font_family: Some(ctx.mono.clone()),
                                 ..Default::default()
                             },
                             move |name, cx| {
@@ -96,9 +97,11 @@ pub(super) fn render_inline_edit_row(
                             row.child(
                                 div().flex_1().min_w(px(130.0)).child(
                                     Input::new(&ctx.edit_payload_input)
+                                        .focus_bordered(false)
                                         .text_xs()
-                                        .py(px(3.0))
-                                        .min_h(px(30.0)),
+                                        .font_family(ctx.mono.clone())
+                                        .py(px(4.0))
+                                        .min_h(px(32.0)),
                                 ),
                             )
                         })
@@ -108,10 +111,11 @@ pub(super) fn render_inline_edit_row(
                             (*ctx.targets).clone(),
                             ctx.emoji_paths.clone(),
                             SelectConfig {
-                                width: Some(px(154.0)),
-                                height: px(30.0),
+                                width: Some(px(136.0)),
+                                height: px(32.0),
                                 menu_min_w: px(210.0),
                                 menu_max_h: px(260.0),
+                                font_family: Some(ctx.mono.clone()),
                                 ..Default::default()
                             },
                             move |_, chosen, cx| {
@@ -130,9 +134,11 @@ pub(super) fn render_inline_edit_row(
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .pt(px(6.0))
-                        .border_t_1()
-                        .border_color(p_c.border.opacity(0.45))
+                        .when(show_nr || show_src, |row| {
+                            row.pt(px(6.0))
+                                .border_t_1()
+                                .border_color(p_c.border.opacity(0.45))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -181,14 +187,19 @@ pub(super) fn render_inline_edit_row(
                                 .items_center()
                                 .gap(px(6.0))
                                 .child({
-                                    let cancel_hover_bg = p_c.muted.opacity(0.8);
+                                    let cancel_hover_bg = p_c.muted;
                                     div()
                                         .id(("re-ed-cancel", orig_idx))
+                                        .h(px(26.0))
                                         .px(px(10.0))
-                                        .py(px(4.0))
                                         .rounded(px(6.0))
-                                        .bg(p_c.muted)
+                                        .bg(p_c.card)
+                                        .border_1()
+                                        .border_color(p_c.border)
+                                        .flex()
+                                        .items_center()
                                         .text_xs()
+                                        .font_normal()
                                         .text_color(p_c.foreground)
                                         .cursor_pointer()
                                         .hover(move |st| st.bg(cancel_hover_bg))
@@ -203,10 +214,12 @@ pub(super) fn render_inline_edit_row(
                                     let save_hover_bg = p_c.primary.opacity(0.88);
                                     div()
                                         .id(("re-ed-save", orig_idx))
+                                        .h(px(26.0))
                                         .px(px(12.0))
-                                        .py(px(4.0))
                                         .rounded(px(6.0))
                                         .bg(p_c.primary)
+                                        .flex()
+                                        .items_center()
                                         .text_xs()
                                         .font_medium()
                                         .text_color(p_c.primary_foreground)

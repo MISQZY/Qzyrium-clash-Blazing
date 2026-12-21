@@ -11,7 +11,8 @@ use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use edit_row::render_inline_edit_row;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, px,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    div, list, px,
 };
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement as _;
@@ -53,6 +54,7 @@ struct RuleRowContext {
     edit_payload_input: Entity<InputState>,
     drag_source_idx: Option<usize>,
     emoji_paths: Arc<HashMap<String, PathBuf>>,
+    mono: SharedString,
 }
 
 fn rule_row_action_btn(
@@ -207,6 +209,7 @@ impl ProfilesPageView {
             edit_payload_input: self.edit_rule_payload_input.clone(),
             drag_source_idx: self.rule_drag_source_idx,
             emoji_paths,
+            mono: crate::theme::mono_font(cx),
         };
 
         div()
