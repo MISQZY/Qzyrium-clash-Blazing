@@ -37,6 +37,8 @@ use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::settings::DEFAULT_SUBSCRIPTION_USER_AGENT;
 use serde_json::json;
 
+type RuleFilterCache = (u64, String, std::rc::Rc<Vec<usize>>, usize, usize);
+
 #[derive(Clone)]
 struct DraggedRule {
     index: usize,
@@ -110,7 +112,7 @@ pub struct ProfilesPageView {
     rule_search_input: Entity<InputState>,
     rule_list_state: ListState,
     rule_list_key: Option<(usize, String)>,
-    rule_filter_cache: Option<(u64, String, std::rc::Rc<Vec<usize>>, usize, usize)>,
+    rule_filter_cache: Option<RuleFilterCache>,
     rule_create_expanded_narrow: bool,
     // Inline row editing state (mirrors original RuleEditRow)
     editing_rule_id: Option<String>,

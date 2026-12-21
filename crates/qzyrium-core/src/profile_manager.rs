@@ -1129,7 +1129,7 @@ mod tests {
             updated_at: 1_700_000_000,
             ..Default::default()
         };
-        mgr.save_profile_pair(&[initial_item.clone()], "r1", orig_yaml)
+        mgr.save_profile_pair(std::slice::from_ref(&initial_item), "r1", orig_yaml)
             .await
             .unwrap();
         *mgr.profiles.lock().await = vec![initial_item.clone()];

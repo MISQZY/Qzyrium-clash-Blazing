@@ -499,7 +499,10 @@ fn compute_profile_auto_update_secs(s: &qzyrium_gpui::AppState) -> Option<u64> {
     Some(interval_mins * 60)
 }
 
-fn compute_profile_schedule_key(s: &qzyrium_gpui::AppState) -> (bool, Option<u32>, Vec<(String, Option<u32>, Option<u32>, Option<bool>, i64)>) {
+type ProfileScheduleEntry = (String, Option<u32>, Option<u32>, Option<bool>, i64);
+type ProfileScheduleKey = (bool, Option<u32>, Vec<ProfileScheduleEntry>);
+
+fn compute_profile_schedule_key(s: &qzyrium_gpui::AppState) -> ProfileScheduleKey {
     let loaded = s.initial_profiles_loaded;
     let global_mins = compute_profile_auto_update_secs(s).map(|secs| (secs / 60) as u32);
     let profiles = s
