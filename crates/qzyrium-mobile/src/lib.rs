@@ -2,6 +2,7 @@
 
 pub mod android;
 pub mod bridge;
+pub mod process_fd;
 #[cfg(not(target_os = "android"))]
 pub mod ios;
 

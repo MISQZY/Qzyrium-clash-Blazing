@@ -435,6 +435,57 @@ mod jni_exports {
             Some(bridge_run_service_checks_result(port, &node, &targets))
         })
     }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_spawnProcessWithInheritedFd(
+        mut env: JNIEnv,
+        _: JClass,
+        binary_path: JString,
+        args_json: JString,
+        env_json: JString,
+        source_fd: jint,
+        target_fd: jint,
+    ) -> jstring {
+        jni_catch_string!(env, {
+            let bin = jni_req_str!(env, binary_path);
+            let args = jni_str_arg!(env, args_json, "[]");
+            let envs = jni_str_arg!(env, env_json, "{}");
+            Some(crate::process_fd::bridge_spawn_process_with_inherited_fd(
+                &bin, &args, &envs, source_fd, target_fd,
+            ))
+        })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_waitProcessExit(
+        _env: JNIEnv,
+        _: JClass,
+        pid: jint,
+    ) -> jint {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::process_fd::bridge_wait_process_exit(pid)
+        }))
+        .unwrap_or(-1)
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_signalProcess(
+        _env: JNIEnv,
+        _: JClass,
+        pid: jint,
+        sig: jint,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            jboolean::from(crate::process_fd::bridge_signal_process(pid, sig))
+        }))
+        .unwrap_or(0)
+    }
 }
 
 #[cfg(target_os = "android")]

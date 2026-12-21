@@ -29,6 +29,12 @@ enum class SplitTunnelMode {
 }
 
 @Serializable
+enum class TunEngine {
+    HEV,
+    MIHOMO_DIRECT,
+}
+
+@Serializable
 enum class ThemePreference {
     DARK,
     LIGHT,
@@ -164,6 +170,7 @@ data class AppSettings(
     val uriImportAutoGroup: Boolean = false,
     val autoTestIntervalSec: Int = 600,
     val autoTestMaxNodes: Int = 0,
+    val tunEngine: TunEngine = TunEngine.HEV,
 )
 
 @Serializable
@@ -358,6 +365,7 @@ data class VpnDiagnosticsSnapshot(
     val readinessProbes: Long = 0L,
     val reloads: Long = 0L,
     val trafficMonitorActiveMs: Long = 0L,
+    val activeTunEngine: String = "",
 )
 
 data class VpnServiceSnapshot(

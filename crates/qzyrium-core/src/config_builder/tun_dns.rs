@@ -127,6 +127,10 @@ pub(super) fn apply_tun_and_fakeip(
     let mobile_power_save = kernel["mobilePowerSave"].as_bool().unwrap_or(false);
 
     if tun_enable {
+        let direct_fd = tun
+            .get("fileDescriptor")
+            .and_then(|v| v.as_u64())
+            .filter(|&fd| fd >= 3);
         let mut dns_hijack: Vec<String> = tun
             .get("dnsHijack")
             .and_then(|v| v.as_array())
@@ -181,21 +185,38 @@ pub(super) fn apply_tun_and_fakeip(
             "stack".to_string(),
             json!(tun["stack"].as_str().unwrap_or("gvisor")),
         );
-        tun_map.insert(
-            "auto-route".to_string(),
-            json!(tun["autoRoute"].as_bool().unwrap_or(true)),
-        );
-        tun_map.insert(
-            "strict-route".to_string(),
-            json!(tun["strictRoute"].as_bool().unwrap_or(true)),
-        );
-        tun_map
-            .entry("auto-detect-interface".to_string())
-            .or_insert_with(|| json!(true));
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        tun_map
-            .entry("device".to_string())
-            .or_insert_with(|| json!("Qzyrium"));
+        if let Some(fd) = direct_fd {
+            // Trusted VpnService FD inherited from parent process via native spawner:
+            // Android VpnService owns routing and excludes this app's UID from tun0.
+            tun_map.insert("file-descriptor".to_string(), json!(fd));
+            tun_map.insert("auto-route".to_string(), json!(false));
+            tun_map.insert("strict-route".to_string(), json!(false));
+            tun_map.insert("auto-detect-interface".to_string(), json!(false));
+            tun_map
+                .entry("inet4-address".to_string())
+                .or_insert_with(|| json!(["198.18.0.1/30"]));
+            if tun_ipv6 {
+                tun_map
+                    .entry("inet6-address".to_string())
+                    .or_insert_with(|| json!(["fdfe:dcba:9876::1/126"]));
+            }
+        } else {
+            tun_map.insert(
+                "auto-route".to_string(),
+                json!(tun["autoRoute"].as_bool().unwrap_or(true)),
+            );
+            tun_map.insert(
+                "strict-route".to_string(),
+                json!(tun["strictRoute"].as_bool().unwrap_or(true)),
+            );
+            tun_map
+                .entry("auto-detect-interface".to_string())
+                .or_insert_with(|| json!(true));
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            tun_map
+                .entry("device".to_string())
+                .or_insert_with(|| json!("Qzyrium"));
+        }
         tun_map.insert("dns-hijack".to_string(), json!(dns_hijack));
         if let Some(mtu) = tun.get("mtu").and_then(|v| v.as_u64()) {
             if mtu >= 1280 {
@@ -223,7 +244,13 @@ pub(super) fn apply_tun_and_fakeip(
             dns_map.insert("enhanced-mode".to_string(), json!("fake-ip"));
             dns_map
                 .entry("fake-ip-range".to_string())
-                .or_insert_with(|| json!("198.18.0.1/16"));
+                .or_insert_with(|| {
+                    if direct_fd.is_some() {
+                        json!("198.19.0.1/16")
+                    } else {
+                        json!("198.18.0.1/16")
+                    }
+                });
             dns_map
                 .entry("fake-ip-range6".to_string())
                 .or_insert_with(|| json!("fc00::/18"));
@@ -272,6 +299,16 @@ pub(super) fn apply_tun_and_fakeip(
         // parts of the DNS section: prevent AAAA/IPv6 DNS leaks when TUN IPv6 is disabled and
         // strip catch-all fake-ip-filter wildcards injected by untrusted profiles.
         if let Some(dns_map) = doc.get_mut("dns").and_then(|d| d.as_object_mut()) {
+            if direct_fd.is_some() {
+                dns_map.insert("enable".to_string(), json!(true));
+                let overlaps_tun = matches!(
+                    dns_map.get("fake-ip-range").and_then(|v| v.as_str()),
+                    None | Some("198.18.0.1/16") | Some("198.18.0.0/16")
+                );
+                if overlaps_tun {
+                    dns_map.insert("fake-ip-range".to_string(), json!("198.19.0.1/16"));
+                }
+            }
             if !tun_ipv6 {
                 dns_map.insert("ipv6".to_string(), json!(false));
             }
@@ -585,6 +622,52 @@ rules:
             .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
             .unwrap();
         let desktop_doc: serde_json::Value = serde_yaml::from_str(&rendered_desktop).unwrap();
+        assert_eq!(desktop_doc["sniffer"]["enable"], true);
         assert!(desktop_doc["sniffer"]["sniff"].get("QUIC").is_some());
+    }
+
+    #[test]
+    fn trusted_direct_tun_fd_configures_mihomo_without_overlapping_fake_ip() {
+        let settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "mobilePowerSave": true,
+                "tun": {
+                    "enable": true,
+                    "stack": "gvisor",
+                    "fileDescriptor": 3,
+                    "autoRoute": true,
+                    "strictRoute": true,
+                    "ipv6": false
+                }
+            }
+        });
+        let profile = r#"
+proxies: []
+tun:
+  file-descriptor: 99
+dns:
+  enable: false
+  fake-ip-range: 198.18.0.1/16
+rules:
+  - MATCH,DIRECT
+"#;
+        let rendered = ActiveConfigBuilder::from_settings(settings)
+            .render(profile)
+            .unwrap();
+        let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(doc["tun"]["enable"], true);
+        assert_eq!(doc["tun"]["file-descriptor"], 3);
+        assert_eq!(doc["tun"]["stack"], "gvisor");
+        assert_eq!(doc["tun"]["auto-route"], false);
+        assert_eq!(doc["tun"]["strict-route"], false);
+        assert_eq!(doc["tun"]["auto-detect-interface"], false);
+        assert_eq!(doc["tun"]["inet4-address"], json!(["198.18.0.1/30"]));
+        assert_eq!(doc["tun"]["inet6-address"], json!([]));
+        assert!(doc["tun"].get("device").is_none());
+        assert_eq!(doc["dns"]["enable"], true);
+        assert_eq!(doc["dns"]["fake-ip-range"], "198.19.0.1/16");
+        assert_eq!(doc["dns"]["cache-algorithm"], "arc");
     }
 }

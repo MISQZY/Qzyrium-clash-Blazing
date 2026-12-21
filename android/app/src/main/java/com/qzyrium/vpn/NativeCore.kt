@@ -282,6 +282,89 @@ class NativeCore {
         @JvmStatic
         external fun sanitizeSettingsJson(rawJson: String): String?
 
+        @JvmStatic
+        external fun spawnProcessWithInheritedFd(
+            binaryPath: String,
+            argsJson: String,
+            envJson: String,
+            sourceFd: Int,
+            targetFd: Int,
+        ): String?
+
+        @JvmStatic
+        external fun waitProcessExit(pid: Int): Int
+
+        @JvmStatic
+        external fun signalProcess(pid: Int, sig: Int): Boolean
+
+        data class NativeSpawnResult(val pid: Int, val stdoutFd: Int)
+
+        fun safeSpawnProcessWithInheritedFd(
+            binaryPath: String,
+            args: List<String>,
+            env: Map<String, String>,
+            sourceFd: Int,
+            targetFd: Int,
+        ): Result<NativeSpawnResult> {
+            if (!isLoaded) {
+                return Result.failure(IllegalStateException("Native core library not loaded"))
+            }
+            val raw = try {
+                spawnProcessWithInheritedFd(
+                    binaryPath = binaryPath,
+                    argsJson = json.encodeToString(args),
+                    envJson = json.encodeToString(env),
+                    sourceFd = sourceFd,
+                    targetFd = targetFd,
+                )
+            } catch (_: UnsatisfiedLinkError) {
+                return Result.failure(IllegalStateException("Native FD spawner not available in libqzyrium_mobile.so"))
+            } catch (t: Throwable) {
+                return Result.failure(t)
+            }
+            if (raw.isNullOrBlank()) {
+                return Result.failure(IllegalStateException("Empty response from native FD spawner"))
+            }
+            val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+                ?: return Result.failure(IllegalStateException("Malformed response from native FD spawner"))
+            return if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+                val pid = obj["pid"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                val stdoutFd = obj["stdoutFd"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                if (pid != null && pid > 1 && stdoutFd != null && stdoutFd >= 0) {
+                    Result.success(NativeSpawnResult(pid = pid, stdoutFd = stdoutFd))
+                } else {
+                    Result.failure(IllegalStateException("Invalid pid/stdoutFd from native FD spawner"))
+                }
+            } else {
+                val err = obj["error"]?.jsonPrimitive?.contentOrNull ?: "Native FD spawn failed"
+                Result.failure(IllegalStateException(err))
+            }
+        }
+
+        fun safeWaitProcessExit(pid: Int): Int {
+            if (!isLoaded || pid <= 1) return -1
+            return try {
+                waitProcessExit(pid)
+            } catch (_: UnsatisfiedLinkError) {
+                -1
+            } catch (t: Throwable) {
+                Log.w(TAG, "waitProcessExit failed: ${t.message}")
+                -1
+            }
+        }
+
+        fun safeSignalProcess(pid: Int, sig: Int): Boolean {
+            if (!isLoaded || pid <= 1 || sig < 0) return false
+            return try {
+                signalProcess(pid, sig)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            } catch (t: Throwable) {
+                Log.w(TAG, "signalProcess failed: ${t.message}")
+                false
+            }
+        }
+
         private fun <T> callNativeOrNull(name: String, block: () -> T): T? {
             if (!isLoaded) return null
             return try {

@@ -48,6 +48,7 @@ import com.qzyrium.vpn.R
 import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.ProfileAutoTestSummary
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.TunEngine
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatDuration
@@ -93,6 +94,7 @@ internal fun SettingsMihomoCoreCard(
     onSetUriImportAutoGroup: (Boolean) -> Unit,
     onSetAutoTestIntervalSec: (Int) -> Unit,
     onSetAutoTestMaxNodes: (Int) -> Unit,
+    onSetTunEngine: (TunEngine) -> Unit,
     onOpenConfigPreview: () -> Unit,
     onOpenTvPortsDialog: () -> Unit,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String, delayTimeoutMs: Int) -> Boolean,
@@ -179,7 +181,7 @@ internal fun SettingsMihomoCoreCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "Builder: ${if (NativeCore.isLoaded) "JNI" else "Fallback"} · HEV: ${if (hevAvailable) "on" else "off"} · Mihomo: ${mihomoVersion ?: "—"}",
+                text = "Builder: ${if (NativeCore.isLoaded) "JNI" else "Fallback"} · Engine: ${vpnDiagnostics.activeTunEngine.ifBlank { s.tunEngine.name.lowercase() }} · HEV: ${if (hevAvailable) "on" else "off"} · Mihomo: ${mihomoVersion ?: "—"}",
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 color = c.mutedForeground,
@@ -215,6 +217,25 @@ internal fun SettingsMihomoCoreCard(
             selectedId = currentLogLevel,
             options = logLevelOptions,
             onSelect = onSetLogLevel,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        val tunEngineOptions = listOf(
+            "hev" to tr("HEV (Стабильный)", "HEV (Stable)"),
+            "direct" to tr("Direct Mihomo TUN (Beta · Батарея)", "Direct Mihomo TUN (Beta · Battery)"),
+        )
+        DesktopSelectSettingRow(
+            title = tr("Движок TUN", "TUN Engine"),
+            hint = tr(
+                "Direct Mihomo TUN обходит hev-socks5-tunnel, его таймер 250 мс и loopback-копирование (с автооткатом на HEV при ошибке).",
+                "Direct Mihomo TUN bypasses hev-socks5-tunnel, its 250ms timer, and loopback copies (auto-falls back to HEV if unsupported).",
+            ),
+            selectedId = if (s.tunEngine == TunEngine.MIHOMO_DIRECT) "direct" else "hev",
+            options = tunEngineOptions,
+            onSelect = { id ->
+                onSetTunEngine(if (id == "direct") TunEngine.MIHOMO_DIRECT else TunEngine.HEV)
+            },
         )
 
         Spacer(Modifier.height(10.dp))

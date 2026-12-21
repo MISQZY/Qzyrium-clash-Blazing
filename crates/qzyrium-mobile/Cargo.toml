@@ -16,3 +16,6 @@ serde_json = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
