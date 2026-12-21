@@ -3,7 +3,7 @@
 //! and optional local `Country.mmdb` GeoIP lookup.
 
 use super::matcher::{eval_rule_with_providers, NormalizedQuery};
-use super::parser::split_rule_fields;
+use super::parser::{split_rule_fields, split_rule_line};
 use serde_yaml::Value as YamlValue;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -33,11 +33,11 @@ impl MrsDomainSet {
         if ver != MRS_INNER_VERSION {
             return None;
         }
-        let leaves_len = read_i64_be(data, pos)? as usize;
+        let leaves_len = usize::try_from(read_i64_be(data, pos)?).ok()?;
         let leaves = read_u64_be_vec(data, pos, leaves_len)?;
-        let lb_len = read_i64_be(data, pos)? as usize;
+        let lb_len = usize::try_from(read_i64_be(data, pos)?).ok()?;
         let label_bitmap = read_u64_be_vec(data, pos, lb_len)?;
-        let labels_len = read_i64_be(data, pos)? as usize;
+        let labels_len = usize::try_from(read_i64_be(data, pos)?).ok()?;
         if labels_len > data.len().saturating_sub(*pos) {
             return None;
         }
@@ -194,13 +194,34 @@ pub struct MrsIpCidrSet {
 }
 
 impl MrsIpCidrSet {
+    fn normalize_ranges(mut ranges: Vec<(u128, u128)>) -> Vec<(u128, u128)> {
+        ranges.retain(|&(from, to)| from <= to);
+        if ranges.len() <= 1 {
+            return ranges;
+        }
+        ranges.sort_unstable_by_key(|&(from, to)| (from, to));
+        let mut merged: Vec<(u128, u128)> = Vec::with_capacity(ranges.len());
+        for (from, to) in ranges {
+            if let Some(last) = merged.last_mut() {
+                if from <= last.1.saturating_add(1) {
+                    if to > last.1 {
+                        last.1 = to;
+                    }
+                    continue;
+                }
+            }
+            merged.push((from, to));
+        }
+        merged
+    }
+
     fn from_payload(data: &[u8], pos: &mut usize) -> Option<Self> {
         let ver = *data.get(*pos)?;
         *pos += 1;
         if ver != MRS_INNER_VERSION {
             return None;
         }
-        let len = read_i64_be(data, pos)? as usize;
+        let len = usize::try_from(read_i64_be(data, pos)?).ok()?;
         let bytes_needed = len.checked_mul(32)?;
         if bytes_needed > data.len().saturating_sub(*pos) {
             return None;
@@ -212,8 +233,9 @@ impl MrsIpCidrSet {
             *pos += 32;
             ranges.push((from, to));
         }
-        ranges.sort_unstable_by_key(|r| r.0);
-        Some(Self { ranges })
+        Some(Self {
+            ranges: Self::normalize_ranges(ranges),
+        })
     }
 
     fn from_cidrs(cidrs: &[String]) -> Self {
@@ -223,30 +245,15 @@ impl MrsIpCidrSet {
                 ranges.push(pair);
             }
         }
-        ranges.sort_unstable_by_key(|r| r.0);
-        Self { ranges }
+        Self {
+            ranges: Self::normalize_ranges(ranges),
+        }
     }
 
     pub fn matches(&self, ip: IpAddr) -> bool {
         let key = ip_to_u128_mapped(ip);
         let idx = self.ranges.partition_point(|r| r.0 <= key);
-        if idx == 0 {
-            return false;
-        }
-        let prev = self.ranges[idx - 1];
-        if key <= prev.1 {
-            return true;
-        }
-        // Handle overlapping ranges defensively (rare in normalized MRS).
-        for &(from, to) in self.ranges[..idx - 1].iter().rev() {
-            if key <= to {
-                return true;
-            }
-            if from < key.saturating_sub(1 << 48) {
-                break;
-            }
-        }
-        false
+        idx > 0 && key <= self.ranges[idx - 1].1
     }
 }
 
@@ -346,9 +353,9 @@ impl RuleProviderIndex {
                 };
                 let parts = split_rule_fields(line.trim());
                 if parts.len() >= 4
-                    && parts
-                        .last()
-                        .is_some_and(|p| p.trim().eq_ignore_ascii_case("no-resolve"))
+                    && parts[3..]
+                        .iter()
+                        .any(|p| p.trim().eq_ignore_ascii_case("no-resolve"))
                 {
                     let rt = super::matcher::normalize_rule_type(parts[0].trim());
                     let payload = parts[1].trim();
@@ -471,9 +478,10 @@ impl RuleProviderIndex {
         #[cfg(feature = "geo-mmdb")]
         {
             if let Some(ref geo) = self.geoip {
-                let pt = geo.lookup_ip(&ip.to_string())?;
-                let cc = pt.country_code?;
-                return Some(cc.eq_ignore_ascii_case(target_code));
+                return Some(
+                    geo.lookup_country_code(ip)
+                        .is_some_and(|cc| cc.eq_ignore_ascii_case(target_code)),
+                );
             }
         }
         None
@@ -502,7 +510,7 @@ pub fn parse_mrs_bytes(compressed: &[u8]) -> Option<(MrsBehavior, MrsRuleData)> 
     let behavior_byte = raw[pos];
     pos += 1;
     let _count = read_i64_be(&raw, &mut pos)?;
-    let extra_len = read_i64_be(&raw, &mut pos)? as usize;
+    let extra_len = usize::try_from(read_i64_be(&raw, &mut pos)?).ok()?;
     if extra_len > raw.len().saturating_sub(pos) {
         return None;
     }
@@ -549,16 +557,12 @@ fn load_single_provider(
         .to_ascii_lowercase();
 
     if ptype == "inline" {
-        let items: Vec<String> = spec
-            .get("payload")
-            .and_then(|v| v.as_sequence())
-            .map(|seq| {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let seq = spec.get("payload")?.as_sequence()?;
+        let items: Vec<String> = seq
+            .iter()
+            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .map(ToOwned::to_owned)
+            .collect();
         return Some(build_text_provider(&behavior, items));
     }
 
@@ -609,17 +613,13 @@ fn load_single_provider(
             .map(ToOwned::to_owned)
             .collect()
     } else if let Ok(YamlValue::Mapping(m)) = serde_yaml::from_str::<YamlValue>(&text) {
-        m.get("payload")
-            .and_then(|v| v.as_sequence())
-            .map(|seq| {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
+        let seq = m.get("payload")?.as_sequence()?;
+        seq.iter()
+            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .map(ToOwned::to_owned)
+            .collect()
     } else {
-        Vec::new()
+        return None;
     };
 
     Some(build_text_provider(&behavior, items))
@@ -633,12 +633,18 @@ fn build_text_provider(behavior: &str, items: Vec<String>) -> RuleProviderSet {
             let parsed = items
                 .into_iter()
                 .filter_map(|line| {
-                    let parts = split_rule_fields(&line);
+                    let parts = split_rule_line(&line);
                     if parts.len() < 2 {
                         return None;
                     }
                     let rt = super::matcher::normalize_rule_type(parts[0].trim());
-                    let payload = parts[1].trim().to_string();
+                    let mut payload = parts[1].trim().to_string();
+                    if parts[2..]
+                        .iter()
+                        .any(|p| p.trim().eq_ignore_ascii_case("no-resolve"))
+                    {
+                        payload.push_str(",no-resolve");
+                    }
                     Some((rt, payload))
                 })
                 .collect();
@@ -828,5 +834,105 @@ rules:
         assert_eq!(res.rule_index, 3);
         assert_eq!(res.proxy, "VPN");
         assert_eq!(res.skipped_dynamic_rules, 0);
+    }
+
+    #[test]
+    fn ipcidr_merges_overlapping_ipv6_and_adjacent_ranges_without_cutoff() {
+        let set = MrsIpCidrSet::from_cidrs(&[
+            "2000::/3".into(),
+            "2400:1234::/64".into(),
+            "2606:4700::/32".into(),
+            "2800::/16".into(),
+            "10.0.0.0/25".into(),
+            "10.0.0.128/25".into(),
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe/128".into(),
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128".into(),
+        ]);
+        // Overlapping IPv6 ranges merge to 1, adjacent IPv4 /25s merge to 1,
+        // adjacent u128::MAX boundary IPv6 /128s merge to 1.
+        assert_eq!(set.ranges.len(), 3);
+        // Far past any narrower range inside 2000::/3 (distance >> 1 << 48).
+        assert!(set.matches("3ffe:abcd::1".parse().unwrap()));
+        assert!(set.matches("2400:1234::5".parse().unwrap()));
+        assert!(set.matches("2606:4700::1111".parse().unwrap()));
+        assert!(!set.matches("1fff::1".parse().unwrap()));
+        assert!(!set.matches("4000::1".parse().unwrap()));
+        assert!(set.matches("10.0.0.127".parse().unwrap()));
+        assert!(set.matches("10.0.0.128".parse().unwrap()));
+        assert!(set.matches("ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe".parse().unwrap()));
+        assert!(set.matches("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap()));
+    }
+
+    #[test]
+    fn inherits_no_resolve_before_src_and_preserves_classical_no_resolve() {
+        let yaml = r#"
+rule-providers:
+  classical-mixed:
+    type: inline
+    behavior: classical
+    payload:
+      - IP-CIDR,198.51.100.0/24,no-resolve,src
+      - PROCESS-NAME-REGEX,(?i)myproc
+rules:
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve,src
+  - DOMAIN-SUFFIX,example.org,VPN
+"#;
+        let mut index = RuleProviderIndex::default();
+        index.load_providers_from_yaml(yaml, Path::new("."));
+        assert!(index.is_no_resolve_ipcidr("172.16.0.0/12"));
+
+        let rules = vec![
+            RuleItem {
+                rule_type: "RuleSet".to_string(),
+                payload: "classical-mixed".to_string(),
+                proxy: "MIX".to_string(),
+            },
+            RuleItem {
+                rule_type: "IPCIDR".to_string(),
+                payload: "172.16.0.0/12".to_string(),
+                proxy: "DIRECT".to_string(),
+            },
+            RuleItem {
+                rule_type: "DomainSuffix".to_string(),
+                payload: "example.org".to_string(),
+                proxy: "VPN".to_string(),
+            },
+        ];
+
+        let query = parse_match_target("example.org");
+        let res = match_rules_with_providers(&rules, &query, Some(&index))
+            .expect("should match DOMAIN-SUFFIX");
+        assert_eq!(res.rule_index, 2);
+        assert_eq!(res.skipped_dynamic_rules, 0);
+    }
+
+    #[test]
+    fn load_single_provider_rejects_invalid_yaml_or_missing_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bad.yaml"), "payload: [unclosed").unwrap();
+        std::fs::write(dir.path().join("missing.yaml"), "other: []\n").unwrap();
+        std::fs::write(dir.path().join("not_seq.yaml"), "payload: oops\n").unwrap();
+
+        let yaml = r#"
+rule-providers:
+  bad:
+    type: file
+    behavior: domain
+    path: bad.yaml
+  missing:
+    type: file
+    behavior: domain
+    path: missing.yaml
+  not_seq:
+    type: file
+    behavior: domain
+    path: not_seq.yaml
+  inline_missing:
+    type: inline
+    behavior: domain
+"#;
+        let mut index = RuleProviderIndex::default();
+        index.load_providers_from_yaml(yaml, dir.path());
+        assert_eq!(index.provider_count(), 0);
     }
 }

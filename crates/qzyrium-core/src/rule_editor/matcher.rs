@@ -193,7 +193,10 @@ pub fn match_rules_with_providers(
 }
 
 fn is_always_dynamic_rule(norm_type: &str) -> bool {
-    matches!(norm_type, "GEOSITE" | "IPASN" | "SUBRULE" | "SRCIPASN")
+    matches!(
+        norm_type,
+        "GEOSITE" | "IPASN" | "SUBRULE" | "SRCIPASN" | "SRCGEOIP"
+    )
 }
 
 /// Evaluate a single normalized rule clause using 3-valued logic:
@@ -251,7 +254,7 @@ pub(super) fn eval_rule_with_providers(
         "IPCIDR" => {
             let (cidr, no_resolve) = split_payload_and_no_resolve(p);
             match q.target_ip {
-                Some(ip) => Some(match_ipv4_cidr(ip, cidr)),
+                Some(ip) => Some(match_ip_cidr(ip, cidr)),
                 None => {
                     let effective_no_resolve =
                         no_resolve || providers.is_some_and(|idx| idx.is_no_resolve_ipcidr(cidr));
@@ -278,13 +281,53 @@ pub(super) fn eval_rule_with_providers(
                 }
             }
         }
+        "IPSUFFIX" => {
+            let (spec, no_resolve) = split_payload_and_no_resolve(p);
+            match q.target_ip {
+                Some(ip) => Some(match_ip_suffix(ip, spec)),
+                None => {
+                    let effective_no_resolve =
+                        no_resolve || providers.is_some_and(|idx| idx.is_no_resolve_ipcidr(spec));
+                    if effective_no_resolve {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
         "RULESET" => {
             let (name, no_resolve) = split_payload_and_no_resolve(p);
             providers.and_then(|idx| idx.eval_rule_set(name, no_resolve, q, depth))
         }
         "GEOIP" => {
             let (code, no_resolve) = split_payload_and_no_resolve(p);
-            providers.and_then(|idx| idx.eval_geoip(code, no_resolve, q))
+            if let Some(idx) = providers {
+                idx.eval_geoip(code, no_resolve, q)
+            } else {
+                let target_code = code.trim();
+                if target_code.is_empty() {
+                    return Some(false);
+                }
+                match q.target_ip {
+                    None => {
+                        if no_resolve {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    }
+                    Some(ip) => {
+                        if target_code.eq_ignore_ascii_case("LAN")
+                            || target_code.eq_ignore_ascii_case("PRIVATE")
+                        {
+                            Some(crate::net::is_blocked_ip(ip))
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
         }
         "DSTPORT" => Some(q.port.is_some_and(|port| match_port_spec(port, p))),
         "NETWORK" => Some(q.network.is_some_and(|net| net.eq_ignore_ascii_case(p))),
@@ -440,6 +483,64 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+fn match_ip_cidr(target: IpAddr, cidr: &str) -> bool {
+    match target {
+        IpAddr::V4(_) => match_ipv4_cidr(target, cidr),
+        IpAddr::V6(_) => match_ipv6_cidr(target, cidr),
+    }
+}
+
+fn match_ip_suffix(target: IpAddr, spec: &str) -> bool {
+    match target {
+        IpAddr::V4(ip) => {
+            let (addr_str, suffix_bits) = match spec.split_once('/') {
+                Some((a, p)) => {
+                    let Ok(bits) = p.trim().parse::<u8>() else {
+                        return false;
+                    };
+                    if bits > 32 {
+                        return false;
+                    }
+                    (a.trim(), bits)
+                }
+                None => (spec.trim(), 32),
+            };
+            let Ok(net) = addr_str.parse::<Ipv4Addr>() else {
+                return false;
+            };
+            let mask = if suffix_bits == 0 {
+                0u32
+            } else {
+                u32::MAX >> (32 - suffix_bits)
+            };
+            (u32::from(ip) & mask) == (u32::from(net) & mask)
+        }
+        IpAddr::V6(ip) => {
+            let (addr_str, suffix_bits) = match spec.split_once('/') {
+                Some((a, p)) => {
+                    let Ok(bits) = p.trim().parse::<u8>() else {
+                        return false;
+                    };
+                    if bits > 128 {
+                        return false;
+                    }
+                    (a.trim(), bits)
+                }
+                None => (spec.trim(), 128),
+            };
+            let Ok(net) = addr_str.parse::<Ipv6Addr>() else {
+                return false;
+            };
+            let mask = if suffix_bits == 0 {
+                0u128
+            } else {
+                u128::MAX >> (128 - suffix_bits)
+            };
+            (u128::from(ip) & mask) == (u128::from(net) & mask)
+        }
+    }
 }
 
 fn match_ipv4_cidr(target: IpAddr, cidr: &str) -> bool {
@@ -897,5 +998,54 @@ mod tests {
             .map(|r| r.proxy),
             Some("Прочие сервисы".into())
         );
+    }
+
+    #[test]
+    fn matches_ipv6_in_ipcidr_and_ip_suffix() {
+        let rules = vec![
+            rule("IP-CIDR", "2001:db8::/32", "V6_VIA_IPCIDR"),
+            rule("IP-SUFFIX", "8.8.8.8/8", "SFX4"),
+            rule("IP-SUFFIX", "::beef/16", "SFX6"),
+            rule("IP-SUFFIX", "1.2.3.4/8,no-resolve", "SFX_NR"),
+            rule("DOMAIN", "example.com", "FALLBACK"),
+        ];
+
+        assert_eq!(
+            match_rules(&rules, &parse_match_target("2001:db8::42")).map(|r| r.proxy),
+            Some("V6_VIA_IPCIDR".into())
+        );
+        assert_eq!(
+            match_rules(&rules, &parse_match_target("1.2.3.8")).map(|r| r.proxy),
+            Some("SFX4".into())
+        );
+        assert_eq!(
+            match_rules(&rules, &parse_match_target("fe80::beef")).map(|r| r.proxy),
+            Some("SFX6".into())
+        );
+        // IP-CIDR and the first two IP-SUFFIX rules lack no-resolve so are skipped on domain query;
+        // the last IP-SUFFIX rule has no-resolve and evaluates to false.
+        let res = match_rules(&rules, &parse_match_target("example.com")).expect("matched");
+        assert_eq!(res.proxy, "FALLBACK");
+        assert_eq!(res.skipped_dynamic_rules, 3);
+    }
+
+    #[test]
+    fn src_geoip_is_dynamic_and_geoip_lan_or_no_resolve_works_without_providers() {
+        let rules = vec![
+            rule("SRC-GEOIP", "US", "SRC_US"),
+            rule("GEOIP", "LAN", "DIRECT_LAN"),
+            rule("GEOIP", "PRIVATE", "DIRECT_PRIV"),
+            rule("GEOIP", "CN,no-resolve", "CN_NR"),
+            rule("MATCH", "", "FALLBACK"),
+        ];
+
+        let lan_hit = match_rules(&rules, &parse_match_target("192.168.1.10")).expect("matched");
+        assert_eq!(lan_hit.proxy, "DIRECT_LAN");
+        assert_eq!(lan_hit.skipped_dynamic_rules, 1); // SRC-GEOIP
+
+        let dom_hit = match_rules(&rules, &parse_match_target("example.com")).expect("matched");
+        assert_eq!(dom_hit.proxy, "FALLBACK");
+        // SRC-GEOIP + GEOIP,LAN + GEOIP,PRIVATE are unknown on domain query; GEOIP,CN,no-resolve is false.
+        assert_eq!(dom_hit.skipped_dynamic_rules, 3);
     }
 }

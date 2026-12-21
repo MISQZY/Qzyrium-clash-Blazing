@@ -58,6 +58,38 @@ impl LocalGeoIp {
         self.reader.is_some()
     }
 
+    /// Look up the ISO country code directly from `Country`/`City` MMDB without requiring
+    /// centroid coordinates in `lookup_country_center` (supports codes like `EU`/`AP`).
+    pub fn lookup_country_code(&self, ip: IpAddr) -> Option<String> {
+        let reader = self.reader.as_ref()?;
+
+        if let Ok(country) = reader.lookup::<maxminddb::geoip2::Country>(ip) {
+            if let Some(code) = country
+                .country
+                .as_ref()
+                .and_then(|c| c.iso_code)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_uppercase())
+            {
+                return Some(code);
+            }
+        }
+
+        if let Ok(city) = reader.lookup::<maxminddb::geoip2::City>(ip) {
+            if let Some(code) = city
+                .country
+                .as_ref()
+                .and_then(|c| c.iso_code)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_uppercase())
+            {
+                return Some(code);
+            }
+        }
+
+        None
+    }
+
     pub fn lookup_ip(&self, ip_str: &str) -> Option<GlobePoint> {
         let ip: IpAddr = ip_str.trim().parse().ok()?;
         let reader = self.reader.as_ref()?;

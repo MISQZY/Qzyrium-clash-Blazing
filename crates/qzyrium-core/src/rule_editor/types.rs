@@ -13,6 +13,7 @@ pub const RULE_DEFINITIONS: &[RuleTypeDef] = &[
     RuleTypeDef { name: "DOMAIN", example: "example.com", no_resolve: false, src: false, logical: false },
     RuleTypeDef { name: "DOMAIN-SUFFIX", example: "example.com", no_resolve: false, src: false, logical: false },
     RuleTypeDef { name: "DOMAIN-KEYWORD", example: "example", no_resolve: false, src: false, logical: false },
+    RuleTypeDef { name: "DOMAIN-WILDCARD", example: "*.example.com", no_resolve: false, src: false, logical: false },
     RuleTypeDef { name: "DOMAIN-REGEX", example: "example.*", no_resolve: false, src: false, logical: false },
     RuleTypeDef { name: "GEOSITE", example: "youtube", no_resolve: false, src: false, logical: false },
     RuleTypeDef { name: "GEOIP", example: "RU", no_resolve: true, src: true, logical: false },

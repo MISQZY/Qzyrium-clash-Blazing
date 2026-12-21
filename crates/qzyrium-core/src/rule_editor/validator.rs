@@ -186,6 +186,24 @@ fn validate_rule_payload_inner(rule_type: &str, payload: &str, depth: usize) -> 
                 Ok(())
             }
         }
+        "DOMAIN-WILDCARD" => {
+            if trimmed.chars().any(char::is_whitespace)
+                || trimmed.contains("://")
+                || trimmed.contains(',')
+                || trimmed.contains('/')
+                || trimmed.contains(':')
+                || trimmed.starts_with('.')
+                || trimmed.ends_with('.')
+                || trimmed.contains("..")
+            {
+                Err(
+                    "Enter a domain wildcard without protocol, slashes, commas, or spaces (e.g. *.example.com)"
+                        .to_string(),
+                )
+            } else {
+                Ok(())
+            }
+        }
         "DOMAIN-REGEX" | "PROCESS-NAME-REGEX" | "PROCESS-PATH-REGEX" => {
             if trimmed.contains(',') {
                 return Err("Regex payload cannot contain commas".to_string());
@@ -259,4 +277,20 @@ fn validate_numeric_ranges(input: &str, min: u64, max: u64) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_domain_wildcard_payloads() {
+        assert!(validate_rule_payload("DOMAIN-WILDCARD", "*.example.com").is_ok());
+        assert!(validate_rule_payload("DOMAIN-WILDCARD", "*.cdn?.example.org").is_ok());
+        assert!(validate_rule_payload("DOMAIN-WILDCARD", "https://*.example.com").is_err());
+        assert!(validate_rule_payload("DOMAIN-WILDCARD", "*.example.com/path").is_err());
+        assert!(validate_rule_payload("DOMAIN-WILDCARD", ".example.com").is_err());
+        assert!(validate_rule_payload("DOMAIN-WILDCARD", "example..com").is_err());
+        assert!(validate_rule_payload("DOMAIN-WILDCARD", "").is_err());
+    }
 }
