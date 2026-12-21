@@ -425,14 +425,22 @@ impl AppState {
         group_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let total = nodes.len();
+        if total == 0 {
+            return;
+        }
         let session_gen = self.session_gen;
         let requested_nodes = nodes.clone();
         match &group_name {
             Some(group) => {
                 self.proxies_ui.testing_groups.insert(group.clone());
+                self.proxies_ui
+                    .testing_group_progress
+                    .insert(group.clone(), (0, total));
             }
             None => {
                 self.proxies_ui.testing_all = true;
+                self.proxies_ui.testing_all_progress = Some((0, total));
             }
         }
         for n in &nodes {
@@ -441,39 +449,95 @@ impl AppState {
         cx.notify();
 
         let (test_url, timeout, concurrency) = self.delay_test_config();
-        self.spawn_tokio_default(
-            cx,
-            move |services| async move {
-                services
-                    .api_client
-                    .test_delays_concurrent(nodes, Some(test_url), Some(timeout), concurrency)
-                    .await
-            },
-            move |results, s, cx| {
+        let api_client = self.services.api_client.clone();
+        let tokio = self.services.tokio.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, u32)>();
+
+        tokio.spawn(async move {
+            let sem = Arc::new(tokio::sync::Semaphore::new(concurrency.clamp(1, 32)));
+            for name in nodes {
+                let permit_sem = sem.clone();
+                let api = api_client.clone();
+                let u = test_url.clone();
+                let tx_i = tx.clone();
+                tokio::spawn(async move {
+                    let _permit = permit_sem.acquire().await;
+                    let delay = api
+                        .test_delay(&name, Some(u.as_str()), Some(timeout))
+                        .await
+                        .unwrap_or(0);
+                    let _ = tx_i.send((name, delay));
+                });
+            }
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(first) = rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(item) = rx.try_recv() {
+                    batch.push(item);
+                }
+                let group_ref = group_name.clone();
+                let keep_going = this
+                    .update(cx, |s, cx| {
+                        if s.session_gen != session_gen {
+                            return false;
+                        }
+                        let done_inc = batch.len();
+                        for (name, delay) in batch {
+                            s.proxies_ui.testing_nodes.remove(&name);
+                            s.proxies_ui
+                                .delays
+                                .insert(name, if delay > 0 { delay as i64 } else { -1 });
+                        }
+                        match group_ref {
+                            Some(ref group) => {
+                                if let Some((done, tot)) =
+                                    s.proxies_ui.testing_group_progress.get_mut(group)
+                                {
+                                    *done = (*done + done_inc).min(*tot);
+                                }
+                            }
+                            None => {
+                                if let Some((done, tot)) = s.proxies_ui.testing_all_progress.as_mut()
+                                {
+                                    *done = (*done + done_inc).min(*tot);
+                                }
+                            }
+                        }
+                        s.proxies_version = s.proxies_version.wrapping_add(1);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    return;
+                }
+            }
+
+            let _ = this.update(cx, |s, cx| {
                 if s.session_gen != session_gen {
                     return;
                 }
                 match group_name {
                     Some(ref group) => {
                         s.proxies_ui.testing_groups.remove(group);
+                        s.proxies_ui.testing_group_progress.remove(group);
                     }
                     None => {
                         s.proxies_ui.testing_all = false;
+                        s.proxies_ui.testing_all_progress = None;
                     }
                 }
                 for n in &requested_nodes {
                     s.proxies_ui.testing_nodes.remove(n);
                 }
-                for (name, delay) in results {
-                    s.proxies_ui
-                        .delays
-                        .insert(name, if delay > 0 { delay as i64 } else { -1 });
-                }
                 s.proxies_version = s.proxies_version.wrapping_add(1);
                 s.recompute_globe_locations();
                 cx.notify();
-            },
-        );
+            });
+        })
+        .detach();
     }
 
     pub fn test_node_delay(&mut self, node: String, cx: &mut Context<Self>) {

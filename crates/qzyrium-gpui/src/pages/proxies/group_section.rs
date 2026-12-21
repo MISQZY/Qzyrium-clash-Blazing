@@ -24,6 +24,7 @@ pub(super) enum ProxyListRow {
         empty: bool,
         rotation: f32,
         is_testing: bool,
+        test_progress: Option<(usize, usize)>,
     },
     NodeRow {
         group_name: String,
@@ -70,6 +71,7 @@ pub(super) fn render_proxy_list_row(
             empty,
             rotation,
             is_testing,
+            test_progress,
         } => {
             let gname_toggle = name.clone();
             let gname_test = name.clone();
@@ -90,6 +92,8 @@ pub(super) fn render_proxy_list_row(
                 .child(
                     div()
                         .id(SharedString::from(format!("proxy-group-hdr-{}", name)))
+                        .relative()
+                        .overflow_hidden()
                         .w_full()
                         .h(px(74.0))
                         .px(px(16.0))
@@ -106,6 +110,9 @@ pub(super) fn render_proxy_list_row(
                         .hover(move |st| {
                             st.bg(crate::theme::mix_hsla(p_c.muted, 0.55, p_c.card))
                                 .border_color(p_c.border)
+                        })
+                        .active(move |st| {
+                            st.bg(crate::theme::mix_hsla(p_c.muted, 0.78, p_c.card))
                         })
                         .on_click(move |_, _, cx| {
                             st_toggle.update(cx, |s, cx| {
@@ -265,17 +272,38 @@ pub(super) fn render_proxy_list_row(
                                                 px(15.0),
                                                 p_c.muted_foreground,
                                             ))
-                                            .child(stable_label(
-                                                if grp_busy {
-                                                    ctx.testing_lbl.to_string()
-                                                } else {
-                                                    ctx.test_group_lbl.to_string()
-                                                },
-                                                [
-                                                    ctx.test_group_lbl.to_string(),
-                                                    ctx.testing_lbl.to_string(),
-                                                ],
-                                            )),
+                                            .child({
+                                                let (active_lbl, max_lbl) = match test_progress {
+                                                    Some((done, total)) if *total > 0 && grp_busy => {
+                                                        (
+                                                            format!(
+                                                                "{} {done}/{total}",
+                                                                ctx.testing_lbl
+                                                            ),
+                                                            format!(
+                                                                "{} {total}/{total}",
+                                                                ctx.testing_lbl
+                                                            ),
+                                                        )
+                                                    }
+                                                    _ if grp_busy => (
+                                                        ctx.testing_lbl.to_string(),
+                                                        ctx.testing_lbl.to_string(),
+                                                    ),
+                                                    _ => (
+                                                        ctx.test_group_lbl.to_string(),
+                                                        ctx.testing_lbl.to_string(),
+                                                    ),
+                                                };
+                                                stable_label(
+                                                    active_lbl,
+                                                    [
+                                                        ctx.test_group_lbl.to_string(),
+                                                        ctx.testing_lbl.to_string(),
+                                                        max_lbl,
+                                                    ],
+                                                )
+                                            }),
                                     )
                                 })
                                 .child(
@@ -287,6 +315,28 @@ pub(super) fn render_proxy_list_row(
                                             gpui::radians(*rotation * std::f32::consts::PI),
                                         )),
                                 )
+                        })
+                        .when_some(*test_progress, |hdr, (done, total)| {
+                            let frac = if total > 0 {
+                                (done as f32 / total as f32).clamp(0.05, 1.0)
+                            } else {
+                                0.0
+                            };
+                            hdr.child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .right(px(0.0))
+                                    .bottom(px(0.0))
+                                    .h(px(2.0))
+                                    .bg(p_c.primary.opacity(0.16))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(frac))
+                                            .bg(p_c.primary),
+                                    ),
+                            )
                         }),
                 )
                 .when(*expanded && *empty, |row| {

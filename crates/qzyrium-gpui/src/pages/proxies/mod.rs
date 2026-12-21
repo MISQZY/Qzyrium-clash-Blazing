@@ -10,7 +10,7 @@ mod service_check_dialog;
 pub use providers_dialog::render_providers_dialog;
 
 use crate::components::toolbar::{
-    icon_btn, search_toolbar, toolbar_btn, toolbar_btn_el, toolbar_checkbox_pill,
+    search_toolbar, toolbar_btn, toolbar_btn_el, toolbar_checkbox_pill,
 };
 use crate::components::{
     app_tooltip, card_frame, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing,
@@ -285,6 +285,7 @@ impl ProxiesPageView {
                 empty: filtered_nodes.is_empty(),
                 rotation,
                 is_testing,
+                test_progress: s.proxies_ui.testing_group_progress.get(&group.name).copied(),
             });
 
             let header_index = rows.len() - 1;
@@ -334,13 +335,19 @@ impl ProxiesPageView {
         let s = self.state.read(cx);
         let running = s.core_status == CoreState::Running;
         let testing_all = s.proxies_ui.testing_all;
+        let testing_all_progress = s.proxies_ui.testing_all_progress;
         let tour_open = s.tour_open;
 
         let title = cx.t("proxies", "proxies");
-        let test_all_lbl = if testing_all {
-            cx.t("proxies", "testing")
-        } else {
-            cx.t("proxies", "testLatency")
+        let base_testing = cx.t("proxies", "testing");
+        let base_test_latency = cx.t("proxies", "testLatency");
+        let (test_all_lbl, test_all_max_lbl) = match testing_all_progress {
+            Some((done, total)) if testing_all && total > 0 => (
+                format!("{base_testing} {done}/{total}"),
+                format!("{base_testing} {total}/{total}"),
+            ),
+            _ if testing_all => (base_testing.clone(), base_testing.clone()),
+            _ => (base_test_latency.clone(), base_testing.clone()),
         };
         let providers_lbl = cx.t("common", "proxyProviders");
         let offline_hint = cx.t("proxies", "offlineSelectionHint");
@@ -418,7 +425,10 @@ impl ProxiesPageView {
                             .when(!running || !has_groups, |b| b.opacity(0.55))
                             .when(testing_all, |b| b.opacity(0.8))
                             .when(running && has_groups && !testing_all, |b| {
-                                b.hover(move |st| st.bg(p.muted))
+                                let p_a = p.clone();
+                                b.hover(move |st| st.bg(p.muted)).active(move |st| {
+                                    st.bg(crate::theme::mix_hsla(p_a.muted, 0.85, p_a.background))
+                                })
                             })
                             .on_click(move |_, _, cx| {
                                 if !running || !has_groups {
@@ -431,7 +441,7 @@ impl ProxiesPageView {
                             .child(lucide_icon("zap", px(15.0), p.muted_foreground))
                             .child(stable_label(
                                 test_all_lbl,
-                                [cx.t("proxies", "testLatency"), cx.t("proxies", "testing")],
+                                [base_test_latency, base_testing, test_all_max_lbl],
                             )),
                     ),
             )
@@ -444,7 +454,6 @@ impl ProxiesPageView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let s = self.state.read(cx);
-        let search_query = s.proxies_ui.search_query.trim().to_ascii_lowercase();
         let sort_mode = s.proxies_ui.sort_mode;
         let only_available = s.proxies_ui.only_available;
 
@@ -463,27 +472,11 @@ impl ProxiesPageView {
         let st_exp_toggle = self.state.clone();
         let st_sort = self.state.clone();
         let st_avail = self.state.clone();
-        let st_clear = self.state.clone();
-        let clear_input = self.search_input.clone();
-
-        let clear_btn = (!search_query.is_empty()).then(|| {
-            icon_btn(p, "proxies-clear-search", "x", 32.0)
-                .on_click(move |_, window, cx| {
-                    clear_input.update(cx, |inp, cx| {
-                        inp.set_value("", window, cx);
-                    });
-                    st_clear.update(cx, |s, cx| {
-                        s.proxies_ui.search_query.clear();
-                        cx.notify();
-                    });
-                })
-                .into_any_element()
-        });
 
         search_toolbar(
             p,
             &self.search_input,
-            clear_btn,
+            None,
             div()
                 .flex()
                 .flex_wrap()
