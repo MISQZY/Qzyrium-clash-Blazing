@@ -367,7 +367,6 @@ pub fn reject_reparse_point(_path: &Path) -> Result<()> {
 /// pre-existing non-reparse children so attacker-seeded files cannot keep attacker ACLs.
 #[cfg(windows)]
 pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
-    use std::os::windows::fs::MetadataExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{BOOL, HANDLE};
@@ -414,7 +413,7 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         dir_dacl: *mut ACL,
         file_dacl: *mut ACL,
         is_root: bool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<bool> {
         // Open handle without following reparse points (READ_CONTROL | WRITE_DAC | WRITE_OWNER)
         const ACCESS_RIGHTS: u32 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000;
         let path_h = HSTRING::from(target.as_os_str());
@@ -441,7 +440,10 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
                     target.display()
                 );
             }
-            return Ok(None);
+            bail!(
+                "Refusing to leave reparse point / junction inside service dir: {}",
+                target.display()
+            );
         }
 
         let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
@@ -460,7 +462,7 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         if err.is_err() {
             bail!("SetSecurityInfo failed on {}: {:?}", target.display(), err);
         }
-        Ok(Some(is_dir))
+        Ok(is_dir)
     }
 
     if let Some(parent) = path.parent() {
@@ -481,26 +483,44 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         apply_admin_only_security(path, owner_sid, dir_dacl, file_dacl, true)?;
 
         const MAX_DEPTH: usize = 32;
-        let mut stack = vec![(path.to_path_buf(), 0usize)];
-        while let Some((cur_dir, depth)) = stack.pop() {
-            if depth >= MAX_DEPTH {
-                continue;
+        walk_dir_entries_rejecting_reparse(path, MAX_DEPTH, |child| {
+            apply_admin_only_security(child, owner_sid, dir_dacl, file_dacl, false)
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn walk_dir_entries_rejecting_reparse(
+    root: &Path,
+    max_depth: usize,
+    mut on_entry: impl FnMut(&Path) -> Result<bool>,
+) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((cur_dir, depth)) = stack.pop() {
+        if depth >= max_depth {
+            continue;
+        }
+        let entries = std::fs::read_dir(&cur_dir)
+            .with_context(|| format!("Failed to enumerate directory {}", cur_dir.display()))?;
+        for entry in entries {
+            let entry = entry.with_context(|| {
+                format!("Failed to read directory entry in {}", cur_dir.display())
+            })?;
+            let child = entry.path();
+            if let Ok(meta) = std::fs::symlink_metadata(&child) {
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                    bail!(
+                        "Refusing to leave reparse point / junction inside service dir: {}",
+                        child.display()
+                    );
+                }
             }
-            let Ok(entries) = std::fs::read_dir(&cur_dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let child = entry.path();
-                if let Ok(meta) = std::fs::symlink_metadata(&child) {
-                    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
-                        continue;
-                    }
-                }
-                if let Some(true) =
-                    apply_admin_only_security(&child, owner_sid, dir_dacl, file_dacl, false)?
-                {
-                    stack.push((child, depth + 1));
-                }
+            if on_entry(&child)? {
+                stack.push((child, depth + 1));
             }
         }
     }
@@ -655,5 +675,68 @@ mod tests {
             pipe_sddl_for_owner(Some("S-1-5-21-3623811015-3361044348-30300820-1013")),
             "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-21-3623811015-3361044348-30300820-1013)"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lock_admin_only_dir_rejects_reparse_points_and_junctions() {
+        let base = std::env::temp_dir().join(format!(
+            "qzyrium-security-reparse-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("service-root");
+        let target = base.join("outside-target");
+        let junction = root.join("junction-child");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("sentinel.txt"), b"keep-me").unwrap();
+
+        let status = qzyrium_core::process::hidden_std_command(
+            qzyrium_core::process::system32_binary("cmd.exe"),
+        )
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &junction.to_string_lossy(),
+            &target.to_string_lossy(),
+        ])
+        .status()
+        .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        // Direct root junction must be rejected before applying ACLs.
+        let root_err = lock_admin_only_dir(&junction).unwrap_err();
+        assert!(
+            root_err.to_string().contains("reparse point / junction"),
+            "unexpected root error: {root_err:#}"
+        );
+
+        // Child junction inside directory must fail closed (never skipped).
+        let child_err = walk_dir_entries_rejecting_reparse(&root, 32, |child| {
+            Ok(child.is_dir())
+        })
+        .unwrap_err();
+        assert!(
+            child_err
+                .to_string()
+                .contains("Refusing to leave reparse point / junction inside service dir"),
+            "unexpected child error: {child_err:#}"
+        );
+
+        // When elevated, the full lock_admin_only_dir must also fail closed on the child junction.
+        if is_elevated() {
+            let full_err = lock_admin_only_dir(&root).unwrap_err();
+            assert!(
+                full_err.to_string().contains("reparse point / junction"),
+                "unexpected lock_admin_only_dir error: {full_err:#}"
+            );
+        }
+
+        // Remove junction without following into outside target.
+        std::fs::remove_dir(&junction).unwrap();
+        assert!(target.join("sentinel.txt").is_file());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

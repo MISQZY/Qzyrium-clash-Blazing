@@ -20,24 +20,60 @@ pub const GEO_FILES: &[&str] = &["country.mmdb", "geoip.dat", "geosite.dat"];
 /// Default public GeoIP lookup endpoint for origin and proxy exit IP checks.
 pub const DEFAULT_GEOIP_LOOKUP_URL: &str = "https://ipwho.is/";
 
-/// Atomically copy a geo database file from `src` to `dst` if `dst` is missing, empty, or older
-/// than `src`. Preserves `src`'s mtime on `dst` so repeated calls are idempotent and user-updated
-/// newer geo databases are never clobbered by older bundled copies. Returns `Ok(true)` if a copy
-/// occurred or `Ok(false)` if `dst` was already up to date.
-pub fn sync_geo_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
-    let src_meta = std::fs::metadata(src)?;
-    if !src_meta.is_file() {
+/// Maximum allowed size of a single GeoIP / GeoSite database file copied by [`sync_geo_file`].
+pub const MAX_GEO_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn sync_geo_file_with_limit(src: &Path, dst: &Path, max_bytes: u64) -> std::io::Result<bool> {
+    let src_meta = std::fs::symlink_metadata(src)?;
+    if is_reparse_or_symlink(&src_meta) || !src_meta.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("Geo source is not a regular file: {}", src.display()),
+            format!(
+                "Geo source is not a regular file (or is a symlink/reparse point): {}",
+                src.display()
+            ),
+        ));
+    }
+    if src_meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Geo source exceeds maximum size limit ({} bytes): {}",
+                max_bytes,
+                src.display()
+            ),
         ));
     }
 
     let src_mtime = src_meta.modified().ok();
-    let needs_copy = match std::fs::metadata(dst) {
+    let needs_copy = match std::fs::symlink_metadata(dst) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
         Err(e) => return Err(e),
         Ok(dst_meta) => {
+            if is_reparse_or_symlink(&dst_meta) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Geo destination is a symlink/reparse point: {}",
+                        dst.display()
+                    ),
+                ));
+            }
             dst_meta.len() == 0
                 || matches!((src_mtime, dst_meta.modified().ok()), (Some(s), Some(d)) if s > d)
         }
@@ -55,14 +91,24 @@ pub fn sync_geo_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
         LocalGeoIp::clear_cache();
     }
 
-    crate::atomic::copy_file_atomic_with_limit(src, dst, u64::MAX, None, false)
+    crate::atomic::copy_file_atomic_with_limit(src, dst, max_bytes, None, false)
         .map_err(std::io::Error::other)?;
     if let Some(mtime) = src_mtime {
-        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(dst) {
-            let _ = file.set_modified(mtime);
+        if std::fs::symlink_metadata(dst).is_ok_and(|m| !is_reparse_or_symlink(&m) && m.is_file()) {
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(dst) {
+                let _ = file.set_modified(mtime);
+            }
         }
     }
     Ok(true)
+}
+
+/// Atomically copy a geo database file from `src` to `dst` if `dst` is missing, empty, or older
+/// than `src`. Preserves `src`'s mtime on `dst` so repeated calls are idempotent and user-updated
+/// newer geo databases are never clobbered by older bundled copies. Returns `Ok(true)` if a copy
+/// occurred or `Ok(false)` if `dst` was already up to date.
+pub fn sync_geo_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
+    sync_geo_file_with_limit(src, dst, MAX_GEO_FILE_BYTES)
 }
 
 #[cfg(test)]
@@ -126,5 +172,64 @@ mod tests {
         set_mtime(&dst, t2 + Duration::from_secs(60));
         assert!(sync_geo_file(&src, &dst).unwrap());
         assert_eq!(std::fs::read(&dst).unwrap(), b"geoip-bundled-v2");
+    }
+
+    #[test]
+    fn sync_geo_file_enforces_size_limit_and_rejects_reparse_points() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("geoip.dat");
+        let dst = dir.path().join("dst-geoip.dat");
+        std::fs::write(&src, b"0123456789abcdef0").unwrap();
+
+        let err = sync_geo_file_with_limit(&src, &dst, 16).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!dst.exists());
+
+        assert!(sync_geo_file_with_limit(&src, &dst, 32).unwrap());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"0123456789abcdef0");
+
+        #[cfg(windows)]
+        {
+            let target = dir.path().join("target-dir");
+            let junction = dir.path().join("junction");
+            std::fs::create_dir_all(&target).unwrap();
+            let status = crate::process::hidden_std_command(crate::process::system32_binary(
+                "cmd.exe",
+            ))
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+            assert!(status.success());
+
+            assert_eq!(
+                sync_geo_file(&junction, &dst).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                sync_geo_file(&src, &junction).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            std::fs::remove_dir(&junction).unwrap();
+        }
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link-geoip.dat");
+            std::os::unix::fs::symlink(&src, &link).unwrap();
+            assert_eq!(
+                sync_geo_file(&link, &dst).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                sync_geo_file(&src, &link).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
     }
 }

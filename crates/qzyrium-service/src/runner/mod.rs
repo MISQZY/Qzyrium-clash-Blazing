@@ -9,7 +9,8 @@ mod imp {
     use crate::protocol::{SERVICE_NAME, SERVICE_PIPE_NAME};
     use crate::security::service_root_dir;
     use anyhow::{Context, Result};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use tokio::sync::watch;
     use tracing::error;
     use windows::core::{HSTRING, PWSTR};
@@ -40,8 +41,14 @@ mod imp {
 
     static SCM_SHUTDOWN: OnceLock<Mutex<Option<watch::Sender<bool>>>> = OnceLock::new();
     static SCM_STATUS_HANDLE: OnceLock<usize> = OnceLock::new();
+    static SCM_STOP_CHECKPOINT: AtomicU32 = AtomicU32::new(1);
 
-    fn set_scm_state(state: SERVICE_STATUS_CURRENT_STATE, controls: u32, exit_code: u32) {
+    fn set_scm_state_with_checkpoint(
+        state: SERVICE_STATUS_CURRENT_STATE,
+        controls: u32,
+        exit_code: u32,
+        checkpoint: u32,
+    ) {
         if let Some(&raw) = SCM_STATUS_HANDLE.get() {
             let status = SERVICE_STATUS {
                 dwServiceType: SERVICE_WIN32_OWN_PROCESS,
@@ -49,13 +56,27 @@ mod imp {
                 dwControlsAccepted: controls,
                 dwWin32ExitCode: exit_code,
                 dwServiceSpecificExitCode: 0,
-                dwCheckPoint: 0,
+                dwCheckPoint: checkpoint,
                 dwWaitHint: 5000,
             };
             unsafe {
                 let _ = SetServiceStatus(SERVICE_STATUS_HANDLE(raw as *mut _), &status);
             }
         }
+    }
+
+    fn set_scm_state(state: SERVICE_STATUS_CURRENT_STATE, controls: u32, exit_code: u32) {
+        set_scm_state_with_checkpoint(state, controls, exit_code, 0);
+    }
+
+    fn report_stop_pending() {
+        let next = SCM_STOP_CHECKPOINT.fetch_add(1, Ordering::Relaxed);
+        let checkpoint = if next == 0 {
+            SCM_STOP_CHECKPOINT.fetch_add(1, Ordering::Relaxed).max(1)
+        } else {
+            next
+        };
+        set_scm_state_with_checkpoint(SERVICE_STOP_PENDING, 0, 0, checkpoint);
     }
 
     unsafe extern "system" fn service_ctrl_handler(
@@ -66,7 +87,7 @@ mod imp {
     ) -> u32 {
         match control {
             SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-                set_scm_state(SERVICE_STOP_PENDING, 0, 0);
+                report_stop_pending();
                 if let Some(lock) = SCM_SHUTDOWN.get() {
                     let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(ref tx) = *guard {
@@ -87,6 +108,7 @@ mod imp {
             return;
         };
         let _ = SCM_STATUS_HANDLE.set(handle.0 as usize);
+        SCM_STOP_CHECKPOINT.store(1, Ordering::Relaxed);
         set_scm_state(SERVICE_START_PENDING, 0, 0);
 
         let (tx, rx) = watch::channel(false);
@@ -105,6 +127,31 @@ mod imp {
             }
         };
 
+        // Keep SCM informed with incrementing SERVICE_STOP_PENDING checkpoints while stop_core() runs.
+        let mut heartbeat_rx = rx.clone();
+        let heartbeat_done = Arc::new(AtomicBool::new(false));
+        let heartbeat_done_bg = heartbeat_done.clone();
+        let heartbeat = rt.spawn(async move {
+            loop {
+                if *heartbeat_rx.borrow() {
+                    break;
+                }
+                if heartbeat_rx.changed().await.is_err() {
+                    return;
+                }
+            }
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+            // Skip immediate tick because service_ctrl_handler already reported STOP_PENDING.
+            interval.tick().await;
+            while !heartbeat_done_bg.load(Ordering::Acquire) {
+                interval.tick().await;
+                if heartbeat_done_bg.load(Ordering::Acquire) {
+                    break;
+                }
+                report_stop_pending();
+            }
+        });
+
         // Invoke set_scm_state(SERVICE_RUNNING) synchronously right after initial pipe creation
         // so it can never race with set_scm_state(SERVICE_STOPPED) on an immediate stop.
         let on_ready: Box<dyn FnOnce() + Send> = Box::new(|| {
@@ -121,6 +168,9 @@ mod imp {
                 1
             }
         };
+        heartbeat_done.store(true, Ordering::Release);
+        heartbeat.abort();
+        let _ = rt.block_on(heartbeat);
         set_scm_state(SERVICE_STOPPED, 0, exit_code);
     }
 

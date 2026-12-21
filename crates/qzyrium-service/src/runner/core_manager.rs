@@ -17,6 +17,62 @@ use tokio::sync::Mutex;
 
 pub(super) const MAX_LOG_LINES: usize = 500;
 
+#[inline]
+fn cancel_reason(abandoned: &AtomicBool, shutdown: &AtomicBool) -> Option<&'static str> {
+    if shutdown.load(Ordering::Acquire) {
+        Some("service shutdown")
+    } else if abandoned.load(Ordering::Acquire) {
+        Some("IPC client timeout")
+    } else {
+        None
+    }
+}
+
+async fn cleanup_staged_async(stager: &ConfigStager) {
+    let s = stager.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || s.cleanup_staged()).await {
+        tracing::warn!("cleanup_staged worker panicked: {}", err);
+    }
+}
+
+async fn cleanup_backup_async(stager: &ConfigStager) {
+    let s = stager.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || s.cleanup_backup()).await {
+        tracing::warn!("cleanup_backup worker panicked: {}", err);
+    }
+}
+
+async fn backup_exists_async(stager: &ConfigStager) -> bool {
+    let s = stager.clone();
+    tokio::task::spawn_blocking(move || s.backup_path().exists())
+        .await
+        .unwrap_or(false)
+}
+
+async fn rollback_if_needed(stager: &ConfigStager, had_backup: bool, context: &str) {
+    if !had_backup {
+        return;
+    }
+    let s = stager.clone();
+    match tokio::task::spawn_blocking(move || s.rollback()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(rb_err)) => {
+            tracing::warn!(
+                "Failed to roll back promoted config after {}: {:#}",
+                context,
+                rb_err
+            );
+        }
+        Err(join_err) => {
+            tracing::warn!(
+                "Config rollback worker panicked after {}: {}",
+                context,
+                join_err
+            );
+        }
+    }
+}
+
 fn spawn_log_drain<R: AsyncRead + Unpin + Send + 'static>(
     reader: R,
     logs: Arc<Mutex<VecDeque<String>>>,
@@ -211,33 +267,29 @@ impl CoreManager {
         low_mem: bool,
         already_promoted: bool,
         abandoned: &AtomicBool,
+        shutdown: &AtomicBool,
     ) -> Result<CoreHandleInfo> {
-        if abandoned.load(Ordering::Acquire) {
+        if let Some(reason) = cancel_reason(abandoned, shutdown) {
             if !already_promoted {
-                prepared.stager.cleanup_staged();
+                cleanup_staged_async(&prepared.stager).await;
             }
-            bail!("Core startup cancelled after IPC client timeout");
+            bail!("Core startup cancelled due to {}", reason);
         }
 
-        let rollback_if_needed = |stager: &ConfigStager, had_backup: bool| {
-            if had_backup {
-                if let Err(rb_err) = stager.rollback() {
-                    tracing::warn!(
-                        "Failed to roll back promoted config after startup failure: {:#}",
-                        rb_err
-                    );
-                }
-            }
-        };
-
         self.stop_core().await;
+        if let Some(reason) = cancel_reason(abandoned, shutdown) {
+            if !already_promoted {
+                cleanup_staged_async(&prepared.stager).await;
+            }
+            bail!("Core startup cancelled due to {}", reason);
+        }
         let had_backup = if !already_promoted {
             let stager_p = prepared.stager.clone();
             tokio::task::spawn_blocking(move || stager_p.promote())
                 .await
                 .context("Config promote worker panicked")??
         } else {
-            prepared.stager.backup_path().exists()
+            backup_exists_async(&prepared.stager).await
         };
 
         {
@@ -256,7 +308,7 @@ impl CoreManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                rollback_if_needed(&prepared.stager, had_backup);
+                rollback_if_needed(&prepared.stager, had_backup, "spawn failure").await;
                 return Err(err)
                     .with_context(|| format!("Failed to spawn {}", prepared.mihomo_bin.display()));
             }
@@ -264,7 +316,7 @@ impl CoreManager {
         if let Err(err) = KillOnCloseJob::assign_global(&child) {
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
-            rollback_if_needed(&prepared.stager, had_backup);
+            rollback_if_needed(&prepared.stager, had_backup, "job assignment failure").await;
             return Err(err);
         }
         let pid = child.id().unwrap_or(0);
@@ -283,11 +335,11 @@ impl CoreManager {
         );
         let api = &self.api_client;
         let mut exit_status = None;
-        let mut abandoned_during_wait = false;
+        let mut cancelled_during_wait: Option<&'static str> = None;
         let ready = api
             .wait_ready(Duration::from_secs(10), || {
-                if abandoned.load(Ordering::Acquire) {
-                    abandoned_during_wait = true;
+                if let Some(reason) = cancel_reason(abandoned, shutdown) {
+                    cancelled_during_wait = Some(reason);
                     return false;
                 }
                 match child.try_wait() {
@@ -312,29 +364,29 @@ impl CoreManager {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(" | ");
-                    rollback_if_needed(&prepared.stager, had_backup);
+                    rollback_if_needed(&prepared.stager, had_backup, "startup exit").await;
                     bail!("Mihomo exited during startup ({}): {}", exit, tail);
                 }
-                // Gracefully tear down TUN before killing on timeout or client abandonment
+                // Gracefully tear down TUN before killing on timeout, client abandonment, or shutdown
                 api.graceful_teardown_tun().await;
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
-                rollback_if_needed(&prepared.stager, had_backup);
-                if abandoned_during_wait {
-                    bail!("Core startup cancelled after IPC client timeout");
+                rollback_if_needed(&prepared.stager, had_backup, "startup failure").await;
+                if let Some(reason) = cancelled_during_wait {
+                    bail!("Core startup cancelled due to {}", reason);
                 }
                 return Err(err);
             }
         };
-        if abandoned.load(Ordering::Acquire) {
+        if let Some(reason) = cancel_reason(abandoned, shutdown) {
             api.graceful_teardown_tun().await;
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
-            rollback_if_needed(&prepared.stager, had_backup);
-            bail!("Core startup cancelled after IPC client timeout");
+            rollback_if_needed(&prepared.stager, had_backup, "startup cancellation").await;
+            bail!("Core startup cancelled due to {}", reason);
         }
         // Delete backup only AFTER wait_ready confirms the new config started cleanly.
-        prepared.stager.cleanup_backup();
+        cleanup_backup_async(&prepared.stager).await;
         self.mihomo_version = Some(ver);
         self.running = Some(RunningCore {
             child,
@@ -359,9 +411,10 @@ impl CoreManager {
         settings: serde_json::Value,
         custom_rules: &[CustomRuleItem],
         abandoned: &AtomicBool,
+        shutdown: &AtomicBool,
     ) -> Result<CoreHandleInfo> {
-        if abandoned.load(Ordering::Acquire) {
-            bail!("Core startup cancelled after IPC client timeout");
+        if let Some(reason) = cancel_reason(abandoned, shutdown) {
+            bail!("Core startup cancelled due to {}", reason);
         }
         let low_mem = settings["general"]["lowMemoryMode"]
             .as_bool()
@@ -378,12 +431,12 @@ impl CoreManager {
             .await?
             .expect("prepare_and_validate_config with no required port always returns Some");
 
-        if abandoned.load(Ordering::Acquire) {
-            prepared.stager.cleanup_staged();
-            bail!("Core startup cancelled after IPC client timeout");
+        if let Some(reason) = cancel_reason(abandoned, shutdown) {
+            cleanup_staged_async(&prepared.stager).await;
+            bail!("Core startup cancelled due to {}", reason);
         }
 
-        self.start_with_prepared(prepared, runtime_secret, low_mem, false, abandoned)
+        self.start_with_prepared(prepared, runtime_secret, low_mem, false, abandoned, shutdown)
             .await
     }
 
@@ -407,7 +460,7 @@ impl CoreManager {
             .await
         {
             Ok(()) => {
-                stager.cleanup_backup();
+                cleanup_backup_async(stager).await;
                 if let Some(ref mut c) = self.running {
                     c.mixed_port = new_mixed_port;
                     let info = CoreHandleInfo {
@@ -424,14 +477,7 @@ impl CoreManager {
             Err(reload_err) => {
                 self.check_alive();
                 if self.running.is_some() {
-                    if had_backup {
-                        if let Err(rb_err) = stager.rollback() {
-                            tracing::warn!(
-                                "Failed to roll back promoted config after hot-reload error: {:#}",
-                                rb_err
-                            );
-                        }
-                    }
+                    rollback_if_needed(stager, had_backup, "hot-reload error").await;
                     return Err(reload_err);
                 }
                 Ok(None)
@@ -445,9 +491,10 @@ impl CoreManager {
         settings: serde_json::Value,
         custom_rules: &[CustomRuleItem],
         abandoned: &AtomicBool,
+        shutdown: &AtomicBool,
     ) -> Result<CoreHandleInfo> {
-        if abandoned.load(Ordering::Acquire) {
-            bail!("Core reload cancelled after IPC client timeout");
+        if let Some(reason) = cancel_reason(abandoned, shutdown) {
+            bail!("Core reload cancelled due to {}", reason);
         }
         self.check_alive();
         let low_mem = settings["general"]["lowMemoryMode"]
@@ -455,13 +502,13 @@ impl CoreManager {
             .unwrap_or(false);
         let Some(ref core) = self.running else {
             return self
-                .start_or_restart(profile_yaml, settings, custom_rules, abandoned)
+                .start_or_restart(profile_yaml, settings, custom_rules, abandoned, shutdown)
                 .await;
         };
         // Process env vars (GOGC/GOMEMLIMIT) only take effect on spawn
         if core.low_mem != low_mem {
             return self
-                .start_or_restart(profile_yaml, settings, custom_rules, abandoned)
+                .start_or_restart(profile_yaml, settings, custom_rules, abandoned, shutdown)
                 .await;
         }
         // Preserve the active runtime secret & verify whether controller port changed
@@ -479,13 +526,13 @@ impl CoreManager {
             .await?
         else {
             return self
-                .start_or_restart(profile_yaml, settings, custom_rules, abandoned)
+                .start_or_restart(profile_yaml, settings, custom_rules, abandoned, shutdown)
                 .await;
         };
 
-        if abandoned.load(Ordering::Acquire) {
-            prepared.stager.cleanup_staged();
-            bail!("Core reload cancelled after IPC client timeout");
+        if let Some(reason) = cancel_reason(abandoned, shutdown) {
+            cleanup_staged_async(&prepared.stager).await;
+            bail!("Core reload cancelled due to {}", reason);
         }
 
         if let Some(info) = self
@@ -500,7 +547,7 @@ impl CoreManager {
             return Ok(info);
         }
         // Core exited during reload; reuse the already-validated & promoted config without running mihomo -t twice
-        self.start_with_prepared(prepared, runtime_secret, low_mem, true, abandoned)
+        self.start_with_prepared(prepared, runtime_secret, low_mem, true, abandoned, shutdown)
             .await
     }
 }
@@ -677,12 +724,14 @@ mod tests {
             }
         });
         let abandoned = AtomicBool::new(false);
+        let shutdown = AtomicBool::new(false);
         let err = mgr
             .reload_core(
                 "proxies: []\nrules:\n  - MATCH,DIRECT\n",
                 settings,
                 &[],
                 &abandoned,
+                &shutdown,
             )
             .await
             .unwrap_err();
@@ -760,8 +809,9 @@ mod tests {
         };
 
         let abandoned = AtomicBool::new(false);
+        let shutdown = AtomicBool::new(false);
         let err = mgr
-            .start_with_prepared(prepared, "secret".into(), false, false, &abandoned)
+            .start_with_prepared(prepared, "secret".into(), false, false, &abandoned, &shutdown)
             .await
             .unwrap_err();
         assert!(
@@ -815,8 +865,9 @@ mod tests {
         };
 
         let abandoned = AtomicBool::new(true);
+        let shutdown = AtomicBool::new(false);
         let err = mgr
-            .start_with_prepared(prepared, "new-secret".into(), false, false, &abandoned)
+            .start_with_prepared(prepared, "new-secret".into(), false, false, &abandoned, &shutdown)
             .await
             .unwrap_err();
         assert!(
@@ -827,6 +878,68 @@ mod tests {
             mgr.running_identity(),
             Some(prev_identity),
             "previous running core must remain untouched when start is already abandoned"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&active_cfg).unwrap(),
+            "mode: rule\n# running-active\n",
+            "active config must remain untouched"
+        );
+        assert!(
+            !run_dir.join("config.candidate.yaml").exists(),
+            "staged candidate must be cleaned up"
+        );
+
+        mgr.stop_core().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn start_with_prepared_aborts_without_touching_running_core_when_shutdown() {
+        let root = std::env::temp_dir().join(format!(
+            "qzyrium-core-mgr-shutdown-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let run_dir = root.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let active_cfg = run_dir.join("config.yaml");
+        std::fs::write(&active_cfg, b"mode: rule\n# running-active\n").unwrap();
+
+        let mut mgr = make_manager_with_running_dummy(root.clone(), "0".repeat(64), 19095, 17895);
+        let prev_identity = mgr.running_identity().expect("running core identity");
+
+        let stager = ConfigStager::new(&run_dir, &active_cfg);
+        stager.stage(b"mode: global\n# shutdown-candidate\n").unwrap();
+
+        let prepared = PreparedConfig {
+            mihomo_bin: root.join("unused.exe"),
+            stager,
+            effective: EffectiveCoreSummary {
+                mixed_port: 17896,
+                mixed_port_source: "override".into(),
+                controller_port: 19096,
+                log_level: "info".into(),
+                log_level_source: "override".into(),
+                mode: "global".into(),
+                tun_enabled: false,
+                allow_lan: false,
+            },
+        };
+
+        let abandoned = AtomicBool::new(false);
+        let shutdown = AtomicBool::new(true);
+        let err = mgr
+            .start_with_prepared(prepared, "new-secret".into(), false, false, &abandoned, &shutdown)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("service shutdown"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            mgr.running_identity(),
+            Some(prev_identity),
+            "previous running core must remain untouched until explicit stop_core"
         );
         assert_eq!(
             std::fs::read_to_string(&active_cfg).unwrap(),

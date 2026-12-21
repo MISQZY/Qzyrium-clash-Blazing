@@ -145,6 +145,7 @@ async fn handle_pipe_client(
     manager: Arc<Mutex<CoreManager>>,
     logs: Arc<Mutex<VecDeque<String>>>,
     status_snapshot: Arc<RwLock<ServiceStatus>>,
+    shutdown_flag: Arc<AtomicBool>,
 ) {
     let req_res: Result<ServiceRequest> =
         tokio::time::timeout(IPC_READ_TIMEOUT, read_framed_json(&mut pipe))
@@ -177,15 +178,27 @@ async fn handle_pipe_client(
             custom_rules,
         } => {
             let mgr = manager.clone();
+            let shutdown = shutdown_flag.clone();
             run_detached_mutation(IPC_MUTATION_WAIT_TIMEOUT, "startup", move |cancel| async move {
                 let mut guard = mgr.lock().await;
+                if shutdown.load(Ordering::Acquire) {
+                    return ServiceResponse::Error {
+                        message: "Core startup cancelled due to service shutdown".to_string(),
+                    };
+                }
                 if cancel.is_abandoned() {
                     return ServiceResponse::Error {
                         message: "Core startup cancelled after IPC timeout".to_string(),
                     };
                 }
                 match guard
-                    .start_or_restart(&profile_yaml, settings, &custom_rules, &cancel.abandoned)
+                    .start_or_restart(
+                        &profile_yaml,
+                        settings,
+                        &custom_rules,
+                        &cancel.abandoned,
+                        &shutdown,
+                    )
                     .await
                 {
                     Ok(info) => {
@@ -197,6 +210,16 @@ async fn handle_pipe_client(
                             guard.stop_core().await;
                             return ServiceResponse::Error {
                                 message: "Timed out waiting for core startup".to_string(),
+                            };
+                        }
+                        if shutdown.load(Ordering::Acquire) {
+                            warn!(
+                                "Core startup finished during service shutdown; stopping core (pid {})",
+                                info.pid
+                            );
+                            guard.stop_core().await;
+                            return ServiceResponse::Error {
+                                message: "Core startup cancelled due to service shutdown".to_string(),
                             };
                         }
                         ServiceResponse::CoreStarted(info)
@@ -214,8 +237,14 @@ async fn handle_pipe_client(
             custom_rules,
         } => {
             let mgr = manager.clone();
+            let shutdown = shutdown_flag.clone();
             run_detached_mutation(IPC_MUTATION_WAIT_TIMEOUT, "reload", move |cancel| async move {
                 let mut guard = mgr.lock().await;
+                if shutdown.load(Ordering::Acquire) {
+                    return ServiceResponse::Error {
+                        message: "Core reload cancelled due to service shutdown".to_string(),
+                    };
+                }
                 if cancel.is_abandoned() {
                     return ServiceResponse::Error {
                         message: "Core reload cancelled after IPC timeout".to_string(),
@@ -223,7 +252,13 @@ async fn handle_pipe_client(
                 }
                 let prev_identity = guard.running_identity();
                 match guard
-                    .reload_core(&profile_yaml, settings, &custom_rules, &cancel.abandoned)
+                    .reload_core(
+                        &profile_yaml,
+                        settings,
+                        &custom_rules,
+                        &cancel.abandoned,
+                        &shutdown,
+                    )
                     .await
                 {
                     Ok(info) => {
@@ -244,6 +279,16 @@ async fn handle_pipe_client(
                             }
                             return ServiceResponse::Error {
                                 message: "Timed out waiting for core reload".to_string(),
+                            };
+                        }
+                        if shutdown.load(Ordering::Acquire) {
+                            warn!(
+                                "Core reload finished during service shutdown; stopping core (pid {})",
+                                info.pid
+                            );
+                            guard.stop_core().await;
+                            return ServiceResponse::Error {
+                                message: "Core reload cancelled due to service shutdown".to_string(),
                             };
                         }
                         ServiceResponse::CoreReloaded(info)
@@ -318,61 +363,83 @@ pub(super) async fn run_ipc_server_with_ready(
     }
 
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CLIENTS));
+    let shutdown_flag = Arc::new(AtomicBool::new(*shutdown_rx.borrow()));
 
-    loop {
-        tokio::select! {
-            res = shutdown_rx.changed() => {
-                if res.is_err() || *shutdown_rx.borrow() {
-                    break;
+    if !shutdown_flag.load(Ordering::Acquire) {
+        loop {
+            tokio::select! {
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        shutdown_flag.store(true, Ordering::Release);
+                        break;
+                    }
                 }
-            }
-            conn = server.connect() => {
-                if let Err(err) = conn {
-                    warn!("Named pipe connect error: {}", err);
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-                let connected = server;
-                // Never exit the accept loop via `?` on transient pipe creation errors,
-                // because skipping shutdown cleanup would leave Wintun routes orphaned.
-                server = loop {
-                    match create_secured_pipe(pipe_name, &sddl, false) {
-                        Ok(next) => break next,
-                        Err(err) => {
-                            error!("Failed to recreate named pipe instance: {:#}", err);
-                            tokio::select! {
-                                res = shutdown_rx.changed() => {
-                                    if res.is_err() || *shutdown_rx.borrow() {
-                                        drop(connected);
-                                        info!("Qzyrium TUN Service stopping core...");
-                                        manager.lock().await.stop_core().await;
-                                        return Ok(());
-                                    }
+                conn = server.connect() => {
+                    if let Err(err) = conn {
+                        warn!("Named pipe connect error: {}", err);
+                        tokio::select! {
+                            res = shutdown_rx.changed() => {
+                                if res.is_err() || *shutdown_rx.borrow() {
+                                    shutdown_flag.store(true, Ordering::Release);
+                                    break;
                                 }
-                                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                        }
+                        continue;
+                    }
+                    let connected = server;
+                    // Never exit the accept loop via `?` on transient pipe creation errors,
+                    // because skipping shutdown cleanup would leave Wintun routes orphaned.
+                    server = loop {
+                        match create_secured_pipe(pipe_name, &sddl, false) {
+                            Ok(next) => break next,
+                            Err(err) => {
+                                error!("Failed to recreate named pipe instance: {:#}", err);
+                                tokio::select! {
+                                    res = shutdown_rx.changed() => {
+                                        if res.is_err() || *shutdown_rx.borrow() {
+                                            shutdown_flag.store(true, Ordering::Release);
+                                            drop(connected);
+                                            info!("Qzyrium TUN Service stopping core...");
+                                            manager.lock().await.stop_core().await;
+                                            return Ok(());
+                                        }
+                                    }
+                                    _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                                }
                             }
                         }
-                    }
-                };
-                match permits.clone().try_acquire_owned() {
-                    Ok(permit) => {
-                        let mgr = manager.clone();
-                        let logs_ref = logs.clone();
-                        let snap_ref = status_snapshot.clone();
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            handle_pipe_client(connected, mgr, logs_ref, snap_ref).await;
-                        });
-                    }
-                    Err(_) => {
-                        warn!("Rejecting IPC client: concurrent client limit reached");
-                        drop(connected);
+                    };
+                    match permits.clone().try_acquire_owned() {
+                        Ok(permit) => {
+                            let mgr = manager.clone();
+                            let logs_ref = logs.clone();
+                            let snap_ref = status_snapshot.clone();
+                            let shutdown_ref = shutdown_flag.clone();
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                handle_pipe_client(
+                                    connected,
+                                    mgr,
+                                    logs_ref,
+                                    snap_ref,
+                                    shutdown_ref,
+                                )
+                                .await;
+                            });
+                        }
+                        Err(_) => {
+                            warn!("Rejecting IPC client: concurrent client limit reached");
+                            drop(connected);
+                        }
                     }
                 }
             }
         }
     }
 
+    shutdown_flag.store(true, Ordering::Release);
     info!("Qzyrium TUN Service stopping core...");
     manager.lock().await.stop_core().await;
     Ok(())

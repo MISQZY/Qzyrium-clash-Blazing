@@ -94,13 +94,16 @@ mod imp {
         )
     }
 
-    fn write_service_manifest(mihomo_path: &Path, owner_sid: Option<String>) -> Result<()> {
+    fn write_service_manifest(mihomo_path: &Path, owner_sid: String) -> Result<()> {
+        if !is_valid_sid_string(&owner_sid) {
+            bail!("Refusing to write service manifest with invalid owner_sid");
+        }
         let mihomo_sha256 = sha256_file(mihomo_path)?;
         let manifest = ServiceManifest {
             protocol_version: PROTOCOL_VERSION,
             service_version: env!("CARGO_PKG_VERSION").to_string(),
             mihomo_sha256,
-            owner_sid,
+            owner_sid: Some(owner_sid),
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
         write_atomic(&service_manifest_path(), &manifest_bytes, false)
@@ -197,26 +200,52 @@ mod imp {
         install_binary_with_limit(src, dst, MAX_INSTALL_BINARY_BYTES, expected_sha256)
     }
 
+    pub(crate) fn resolve_owner_sid_from(
+        existing_sid: Option<String>,
+        fallback_sid: Option<String>,
+        missing_context: &'static str,
+    ) -> Result<String> {
+        existing_sid
+            .filter(|s| is_valid_sid_string(s))
+            .or_else(|| fallback_sid.filter(|s| is_valid_sid_string(s)))
+            .context(missing_context)
+    }
+
+    pub(crate) fn resolve_install_owner_sid(owner_sid: Option<&str>) -> Result<String> {
+        resolve_owner_sid_from(
+            owner_sid.map(String::from),
+            current_user_sid_string().ok(),
+            "Unable to determine a valid owner SID for Qzyrium TUN Service",
+        )
+    }
+
     pub(crate) fn resolve_owner_sid_for_update(root: &Path) -> Result<Option<String>> {
         let manifest_path = root.join("service-manifest.json");
         if manifest_path.try_exists()? {
             let existing = crate::security::load_manifest(root)
                 .context("Existing service-manifest.json is unreadable or corrupt")?;
-            return Ok(existing.owner_sid.or_else(|| current_user_sid_string().ok()));
+            let sid = resolve_owner_sid_from(
+                existing.owner_sid,
+                current_user_sid_string().ok(),
+                "Existing service manifest has no valid owner_sid and unable to determine current user SID",
+            )?;
+            return Ok(Some(sid));
         }
         Ok(Some(current_user_sid_string().context(
             "Service manifest missing and unable to determine current user SID",
         )?))
     }
 
-    fn sync_geo_files(geo_dir: Option<&Path>, run_dir: &Path) {
+    pub(crate) fn sync_geo_files(geo_dir: Option<&Path>, run_dir: &Path) -> Result<()> {
         let Some(src_dir) = geo_dir else {
-            return;
+            return Ok(());
         };
+        reject_reparse_point(src_dir)?;
         for &file in GEO_FILES {
             let (src, dst_name) = if file == "country.mmdb" {
                 let cap = src_dir.join("Country.mmdb");
-                let src = if cap.is_file() {
+                reject_reparse_point(&cap)?;
+                let src = if std::fs::symlink_metadata(&cap).is_ok_and(|m| m.is_file()) {
                     cap
                 } else {
                     src_dir.join(file)
@@ -225,10 +254,30 @@ mod imp {
             } else {
                 (src_dir.join(file), file)
             };
-            if src.is_file() {
-                let _ = sync_geo_file(&src, &run_dir.join(dst_name));
+            let dst = run_dir.join(dst_name);
+            reject_reparse_point(&src)?;
+            reject_reparse_point(&dst)?;
+            if std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
+                if let Err(err) = sync_geo_file(&src, &dst) {
+                    if err.kind() == std::io::ErrorKind::InvalidInput {
+                        return Err(err).with_context(|| {
+                            format!(
+                                "Refused to sync geo file {} -> {}",
+                                src.display(),
+                                dst.display()
+                            )
+                        });
+                    }
+                    tracing::warn!(
+                        "Failed to sync geo file {} -> {}: {}",
+                        src.display(),
+                        dst.display(),
+                        err
+                    );
+                }
             }
         }
+        Ok(())
     }
 
     /// Install or upgrade `QzyriumTunService` into admin-only `C:\ProgramData\Qzyrium\service\`.
@@ -250,10 +299,7 @@ mod imp {
                 bail!("Invalid expected SHA-256 checksum for source mihomo.exe");
             }
         }
-        let validated_sid = owner_sid
-            .filter(|s| is_valid_sid_string(s))
-            .map(String::from)
-            .or_else(|| current_user_sid_string().ok());
+        let validated_sid = resolve_install_owner_sid(owner_sid)?;
 
         let run_dir = service_run_dir();
         let dst_service = service_exe_path();
@@ -278,7 +324,7 @@ mod imp {
             install_binary(&self_exe, &dst_service, None)?;
         }
         install_binary(source_mihomo, &dst_mihomo, expected_sha256)?;
-        sync_geo_files(geo_dir, &run_dir);
+        sync_geo_files(geo_dir, &run_dir)?;
 
         // 4. Write pinned SHA-256 manifest
         write_service_manifest(&dst_mihomo, validated_sid)?;
@@ -369,7 +415,8 @@ mod imp {
             }
         }
         let root = service_root_dir();
-        let owner_sid = resolve_owner_sid_for_update(&root)?;
+        let owner_sid = resolve_owner_sid_for_update(&root)?
+            .context("Unable to determine a valid owner SID for service update")?;
         let scm = ScHandle::open_manager(SC_MANAGER_ALL_ACCESS)?;
 
         stop_existing_service(&scm)?;
@@ -522,7 +569,10 @@ pub use stub::*;
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{install_binary_with_limit, resolve_owner_sid_for_update};
+    use super::{
+        install_binary_with_limit, resolve_owner_sid_for_update, resolve_owner_sid_from,
+        sync_geo_files,
+    };
     use crate::protocol::{ServiceManifest, PROTOCOL_VERSION};
 
     #[test]
@@ -617,5 +667,72 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), payload);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_owner_sid_from_fails_closed_without_valid_sid() {
+        assert!(resolve_owner_sid_from(None, None, "missing").is_err());
+        assert!(resolve_owner_sid_from(
+            Some("S-1-1-0".to_string()),
+            Some("S-1-5-18".to_string()),
+            "missing"
+        )
+        .is_err());
+        let valid = "S-1-5-21-3623811015-3361044348-30300820-1013".to_string();
+        assert_eq!(
+            resolve_owner_sid_from(None, Some(valid.clone()), "missing").unwrap(),
+            valid
+        );
+    }
+
+    #[test]
+    fn sync_geo_files_rejects_reparse_point_src_and_dst() {
+        let base = std::env::temp_dir().join(format!(
+            "qzyrium-installer-geo-reparse-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let target = base.join("target");
+        let geo_junction = base.join("geo-junction");
+        let geo_dir = base.join("geo-dir");
+        let run_dir = base.join("run-dir");
+        let dst_junction = run_dir.join("geoip.dat");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&geo_dir).unwrap();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(target.join("geoip.dat"), b"dummy").unwrap();
+        std::fs::write(geo_dir.join("geoip.dat"), b"dummy").unwrap();
+
+        let make_junction = |link: &std::path::Path, tgt: &std::path::Path| {
+            let status = qzyrium_core::process::hidden_std_command(
+                qzyrium_core::process::system32_binary("cmd.exe"),
+            )
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &tgt.to_string_lossy(),
+            ])
+            .status()
+            .expect("invoke mklink /J");
+            assert!(status.success(), "mklink /J failed: {status}");
+        };
+
+        make_junction(&geo_junction, &target);
+        assert!(sync_geo_files(Some(&geo_junction), &run_dir)
+            .unwrap_err()
+            .to_string()
+            .contains("reparse point / junction"));
+
+        make_junction(&dst_junction, &target);
+        assert!(sync_geo_files(Some(&geo_dir), &run_dir)
+            .unwrap_err()
+            .to_string()
+            .contains("reparse point / junction"));
+
+        std::fs::remove_dir(&dst_junction).unwrap();
+        std::fs::remove_dir(&geo_junction).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
