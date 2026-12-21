@@ -260,7 +260,6 @@ impl AppState {
         if suspended {
             self.release_rules();
             LocalGeoIp::clear_cache();
-            crate::assets::clear_dynamic_assets();
             self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
             self.clear_active_background_image(cx);
             qzyrium_core::background::clear_background_memory_cache();

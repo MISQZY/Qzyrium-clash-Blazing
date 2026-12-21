@@ -3,28 +3,13 @@ use gpui::{App, AssetSource, Result, SharedString};
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
-
-static DYNAMIC_SVGS: OnceLock<RwLock<HashMap<String, Vec<u8>>>> = OnceLock::new();
-
-pub fn register_dynamic_asset(path: String, bytes: Vec<u8>) {
-    let map = DYNAMIC_SVGS.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(mut guard) = map.write() {
-        guard.insert(path, bytes);
-    }
-}
-
-pub fn clear_dynamic_assets() {
-    if let Some(map) = DYNAMIC_SVGS.get() {
-        if let Ok(mut guard) = map.write() {
-            guard.clear();
-            guard.shrink_to_fit();
-        }
-    }
-}
 
 #[derive(RustEmbed)]
 #[folder = "assets"]
+#[exclude = "**/LICENSE*"]
+#[exclude = "**/NOTICE*"]
+#[exclude = "brand/druse.svg"]
+#[exclude = "country-names.json"]
 pub struct EmbeddedAssets;
 
 /// Flag glyphs must work on Windows even before a proxy is available.
@@ -41,8 +26,8 @@ pub fn bundled_flag(emoji: &str) -> Option<&'static str> {
     FLAGS.get(&qzyrium_core::converter::emoji_hex_id(emoji)).map(String::as_str)
 }
 
-/// Combined asset source serving dynamic SVGs, Qzyrium's embedded assets (fonts, brand SVG, locales),
-/// with fallback to `gpui_kit_assets::AllAssets` for all Lucide icons.
+/// Combined asset source serving Qzyrium's embedded assets (fonts, brand PNG, icons, flags, locales),
+/// with fallback to `gpui_kit_assets::Assets` for default GPUI component icons.
 pub struct QzyriumAssets;
 
 impl AssetSource for QzyriumAssets {
@@ -58,13 +43,6 @@ impl AssetSource for QzyriumAssets {
         ) {
             return Ok(Some(Cow::Borrowed(&[])));
         }
-        if let Some(map) = DYNAMIC_SVGS.get() {
-            if let Ok(guard) = map.read() {
-                if let Some(bytes) = guard.get(path) {
-                    return Ok(Some(Cow::Owned(bytes.clone())));
-                }
-            }
-        }
         // Compatibility aliases for gpui-component built-in icon names so they also resolve to
         // our embedded Android Material Rounded icons before falling back to gpui-kit-assets.
         let mapped = match path {
@@ -76,7 +54,7 @@ impl AssetSource for QzyriumAssets {
         if let Some(file) = EmbeddedAssets::get(mapped) {
             return Ok(Some(file.data));
         }
-        if let Ok(Some(data)) = gpui_kit_assets::AllAssets.load(mapped) {
+        if let Ok(Some(data)) = gpui_kit_assets::Assets.load(mapped) {
             // base.css sets a 1.5-unit stroke on Lucide icons at a 24-unit viewBox.
             if mapped.starts_with("icons/") && mapped.ends_with(".svg") {
                 if let Ok(svg) = std::str::from_utf8(&data) {
@@ -97,7 +75,7 @@ impl AssetSource for QzyriumAssets {
         let mut items: Vec<SharedString> = EmbeddedAssets::iter()
             .filter_map(|name| name.starts_with(path).then(|| name.into()))
             .collect();
-        if let Ok(kit_items) = gpui_kit_assets::AllAssets.list(path) {
+        if let Ok(kit_items) = gpui_kit_assets::Assets.list(path) {
             items.extend(kit_items);
         }
         Ok(items)
