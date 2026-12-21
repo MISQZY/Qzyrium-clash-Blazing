@@ -4,7 +4,7 @@
 
 # Keep kotlinx.serialization metadata and serializers for all DTOs (including NativeCore)
 -keepattributes *Annotation*, InnerClasses, Signature, RuntimeVisibleAnnotations
--keep class com.qzyrium.vpn.data.** { *; }
+-keep enum com.qzyrium.vpn.data.** { *; }
 -keep @kotlinx.serialization.Serializable class com.qzyrium.vpn.** { *; }
 -keepclassmembers class com.qzyrium.vpn.** {
     *** Companion;

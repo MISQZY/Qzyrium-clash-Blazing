@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
@@ -47,6 +48,7 @@ enum class UiDeviceClass {
     TV,
 }
 
+@OptIn(ExperimentalTextApi::class)
 private fun scienceGothicFont(weight: FontWeight): Font =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         Font(
