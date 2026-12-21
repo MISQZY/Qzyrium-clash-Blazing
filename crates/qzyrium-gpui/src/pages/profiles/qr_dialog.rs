@@ -1,7 +1,6 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_action_btn_el, dialog_card, dialog_close_btn,
-    dialog_footer, dialog_header, dialog_title_block,
+    dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
 };
 use crate::components::form::{mode_card, warning_callout};
 use crate::components::toolbar::segmented_tabs_full;
@@ -10,37 +9,30 @@ use crate::i18n::ActiveI18n;
 use crate::theme::{ActiveQzyriumPalette, mono_font};
 use gpui::{
     BorderStyle, Bounds, Context, Corners, Edges, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, canvas, div, point, px, quad, size,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, canvas, div, point,
+    prelude::FluentBuilder as _, px, quad, size,
 };
 use qzyrium_core::ProfileItem;
 use qzyrium_core::qr::{QrMatrix, build_clash_install_uri, encode_str};
 
 const QR_QUIET_ZONE: usize = 4;
-const QR_TARGET_SIZE_PX: f32 = 240.0;
+const QR_BOX_SIZE_PX: f32 = 248.0;
 
 fn render_qr_canvas(qr: QrMatrix) -> impl IntoElement {
     let total_modules = qr.size + QR_QUIET_ZONE * 2;
-    let cell_px = (QR_TARGET_SIZE_PX / total_modules as f32).floor().max(2.0);
-    let canvas_px = cell_px * total_modules as f32;
+    let cell_px = (QR_BOX_SIZE_PX / total_modules as f32).floor().max(2.0);
+    let drawn_px = cell_px * qr.size as f32;
 
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
-            let ox = f32::from(bounds.origin.x).floor();
-            let oy = f32::from(bounds.origin.y).floor();
-            let white = gpui::white();
+            let bw = f32::from(bounds.size.width);
+            let bh = f32::from(bounds.size.height);
+            let ox = f32::from(bounds.origin.x) + ((bw - drawn_px) * 0.5).floor();
+            let oy = f32::from(bounds.origin.y) + ((bh - drawn_px) * 0.5).floor();
             let black = gpui::black();
 
-            // Pure white quiet-zone background so cameras scan reliably in dark themes.
-            window.paint_quad(quad(
-                Bounds::new(point(px(ox), px(oy)), size(px(canvas_px), px(canvas_px))),
-                Corners::default(),
-                white,
-                Edges::default(),
-                Hsla::transparent_black(),
-                BorderStyle::default(),
-            ));
-
+            // Parent rounded white div supplies the quiet-zone background so corners clip cleanly.
             // Paint merged horizontal runs of dark modules snapped to integer pixels.
             for y in 0..qr.size {
                 let mut x = 0;
@@ -54,8 +46,8 @@ fn render_qr_canvas(qr: QrMatrix) -> impl IntoElement {
                         window.paint_quad(quad(
                             Bounds::new(
                                 point(
-                                    px(ox + (start + QR_QUIET_ZONE) as f32 * cell_px),
-                                    px(oy + (y + QR_QUIET_ZONE) as f32 * cell_px),
+                                    px(ox + start as f32 * cell_px),
+                                    px(oy + y as f32 * cell_px),
                                 ),
                                 size(px(run as f32 * cell_px), px(cell_px)),
                             ),
@@ -72,8 +64,7 @@ fn render_qr_canvas(qr: QrMatrix) -> impl IntoElement {
             }
         },
     )
-    .size(px(canvas_px))
-    .flex_shrink_0()
+    .size_full()
 }
 
 impl ProfilesPageView {
@@ -98,6 +89,8 @@ impl ProfilesPageView {
         let payload_copy = payload.clone();
         let payload_preview = payload.clone();
         let payload_tip = payload;
+        let hover_bg = p.muted.opacity(0.65);
+        let hover_border = p.primary.opacity(0.45);
 
         let subtitle = format!(
             "{} — {}",
@@ -165,8 +158,9 @@ impl ProfilesPageView {
                         .py(px(4.0))
                         .child(
                             div()
-                                .rounded(px(12.0))
-                                .overflow_hidden()
+                                .size(px(QR_BOX_SIZE_PX))
+                                .flex_shrink_0()
+                                .rounded(px(14.0))
                                 .border_1()
                                 .border_color(p.border)
                                 .bg(gpui::white())
@@ -181,64 +175,48 @@ impl ProfilesPageView {
                         .id("qr-url-preview")
                         .w_full()
                         .px(px(10.0))
-                        .py(px(7.0))
+                        .py(px(8.0))
                         .rounded(px(8.0))
                         .bg(p.background.opacity(0.65))
                         .border_1()
                         .border_color(p.border)
-                        .font_family(mono_font(cx))
-                        .text_xs()
-                        .text_color(p.muted_foreground)
-                        .truncate()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |st| st.bg(hover_bg).border_color(hover_border))
+                        .when(copied, |el| el.border_color(p.success.opacity(0.55)))
                         .tooltip(app_tooltip(payload_tip))
-                        .child(payload_preview),
-                )
-                .child(dialog_footer(
-                    None,
-                    [
-                        dialog_action_btn(
-                            &p,
-                            "qr-close",
-                            cx.t("common", "close"),
-                            DialogBtnTone::Secondary,
-                            cx.listener(|this, _, _, cx| {
-                                this.qr_dialog_id = None;
-                                cx.notify();
-                            }),
-                        )
-                        .into_any_element(),
-                        dialog_action_btn_el(
-                            &p,
-                            "qr-copy",
+                        .on_click(move |_, _, cx| {
+                            let copied_lbl = cx.t("connections", "copied");
+                            copy_with_feedback(
+                                &st_copy,
+                                "qr:copy",
+                                payload_copy.clone(),
+                                copied_lbl,
+                                cx,
+                            );
+                        })
+                        .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(lucide_icon(
-                                    if copied { "check" } else { "copy" },
-                                    px(14.0),
-                                    p.primary_foreground,
-                                ))
-                                .child(if copied {
-                                    cx.t("connections", "copied")
-                                } else {
-                                    cx.t("connections", "copy")
-                                }),
-                            DialogBtnTone::Primary,
-                            move |_, _, cx| {
-                                let copied_lbl = cx.t("connections", "copied");
-                                copy_with_feedback(
-                                    &st_copy,
-                                    "qr:copy",
-                                    payload_copy.clone(),
-                                    copied_lbl,
-                                    cx,
-                                );
-                            },
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .font_family(mono_font(cx))
+                                .text_xs()
+                                .text_color(if copied { p.success } else { p.foreground })
+                                .truncate()
+                                .child(payload_preview),
                         )
-                        .into_any_element(),
-                    ],
-                )),
+                        .child(lucide_icon(
+                            if copied { "check" } else { "copy" },
+                            px(14.0),
+                            if copied {
+                                p.success
+                            } else {
+                                p.muted_foreground
+                            },
+                        )),
+                ),
         )
     }
 }
