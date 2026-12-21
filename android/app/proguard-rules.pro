@@ -1,3 +1,7 @@
+# Keep R8 shrinking/optimization while preserving readable open-source symbol names
+# to reduce Play Protect false positives and simplify crash/review analysis.
+-dontobfuscate
+
 -keep class com.qzyrium.vpn.NativeCore { *; }
 -keep class com.qzyrium.vpn.NativeCore$Companion { *; }
 -keep class hev.htproxy.TProxyService { *; }
