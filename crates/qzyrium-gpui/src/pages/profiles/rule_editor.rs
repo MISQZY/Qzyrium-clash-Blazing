@@ -304,6 +304,7 @@ impl ProfilesPageView {
                                     .gap(px(8.0))
                                     .child(
                                         Input::new(&self.rule_search_input)
+                                            .cleanable(true)
                                             .prefix(
                                                 div()
                                                     .flex()

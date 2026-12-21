@@ -110,7 +110,9 @@ pub fn checkbox_chip(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_checked_bg = p.primary.opacity(0.18);
+    let active_checked_bg = p.primary.opacity(0.26);
     let hover_unchecked_bg = p.muted;
+    let active_unchecked_bg = crate::theme::mix_hsla(p.muted, 0.85, p.background);
     let hover_fg = p.foreground;
     div()
         .id(id)
@@ -142,9 +144,11 @@ pub fn checkbox_chip(
         .cursor_pointer()
         .when(checked, |el| {
             el.hover(move |st| st.bg(hover_checked_bg))
+                .active(move |st| st.bg(active_checked_bg))
         })
         .when(!checked, |el| {
             el.hover(move |st| st.bg(hover_unchecked_bg).text_color(hover_fg))
+                .active(move |st| st.bg(active_unchecked_bg).text_color(hover_fg))
         })
         .on_click(on_click)
         .child(render_checkbox_visual(checked, p))
@@ -160,7 +164,9 @@ pub fn compact_checkbox_chip(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_checked_bg = p.primary.opacity(0.18);
+    let active_checked_bg = p.primary.opacity(0.26);
     let hover_unchecked_bg = p.muted;
+    let active_unchecked_bg = crate::theme::mix_hsla(p.muted, 0.85, p.background);
     let hover_fg = p.foreground;
     div()
         .id(id)
@@ -192,9 +198,11 @@ pub fn compact_checkbox_chip(
         .cursor_pointer()
         .when(checked, |el| {
             el.hover(move |st| st.bg(hover_checked_bg))
+                .active(move |st| st.bg(active_checked_bg))
         })
         .when(!checked, |el| {
             el.hover(move |st| st.bg(hover_unchecked_bg).text_color(hover_fg))
+                .active(move |st| st.bg(active_unchecked_bg).text_color(hover_fg))
         })
         .on_click(on_click)
         .child(render_checkbox_visual_sized(checked, 14.0, p))
@@ -321,6 +329,7 @@ pub fn mode_card(
         p.muted_foreground
     };
     let p_h = p.clone();
+    let p_a = p.clone();
     div()
         .id(id)
         .px(px(10.0))
@@ -331,6 +340,10 @@ pub fn mode_card(
             el.hover(move |st| {
                 st.bg(crate::theme::mix_hsla(p_h.background, 0.55, p_h.muted))
                     .text_color(p_h.foreground)
+            })
+            .active(move |st| {
+                st.bg(crate::theme::mix_hsla(p_a.background, 0.78, p_a.muted))
+                    .text_color(p_a.foreground)
             })
         })
         .flex()
@@ -880,6 +893,11 @@ pub fn popover_menu_item(
     } else {
         p.muted
     };
+    let active_bg = if destructive {
+        crate::theme::mix_hsla(p.destructive, 0.32, p.card)
+    } else {
+        crate::theme::mix_hsla(p.muted, 0.85, p.background)
+    };
     div()
         .id(id)
         .px(px(10.0))
@@ -893,6 +911,7 @@ pub fn popover_menu_item(
         .text_color(fg)
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg))
+        .active(move |st| st.bg(active_bg))
         .on_click(on_click)
         .child(lucide_icon(icon, px(13.0), icon_color))
         .child(label.into())
@@ -907,6 +926,7 @@ pub fn accent_chip(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_bg = p.muted;
+    let active_bg = crate::theme::mix_hsla(p.muted, 0.85, p.background);
     let hover_fg = p.foreground;
     div()
         .id(id)
@@ -933,6 +953,7 @@ pub fn accent_chip(
         .cursor_pointer()
         .when(!active, |el| {
             el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                .active(move |st| st.bg(active_bg).text_color(hover_fg))
         })
         .on_click(on_click)
         .child(label.into())

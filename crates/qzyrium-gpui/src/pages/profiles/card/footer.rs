@@ -96,10 +96,16 @@ impl ProfilesPageView {
                     .text_color(if is_active { p.primary } else { p.foreground })
                     .cursor_pointer()
                     .when(!is_active, |b| {
+                        let p_a = p.clone();
                         b.hover(move |st| {
                             st.border_color(p.primary.opacity(0.65))
                                 .bg(crate::theme::mix_hsla(p.primary, 0.14, p.card))
                                 .text_color(p.primary)
+                        })
+                        .active(move |st| {
+                            st.border_color(p_a.primary.opacity(0.75))
+                                .bg(crate::theme::mix_hsla(p_a.primary, 0.22, p_a.card))
+                                .text_color(p_a.primary)
                         })
                     })
                     .on_click(move |_, _, cx| {

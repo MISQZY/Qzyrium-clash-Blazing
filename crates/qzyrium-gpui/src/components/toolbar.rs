@@ -1,7 +1,7 @@
 //! Shared toolbar button, search bar, checkbox pill, and segmented tab chrome factories.
 
 use crate::components::{lucide_icon, render_checkbox_visual};
-use crate::theme::QzyriumPalette;
+use crate::theme::{QzyriumPalette, mix_hsla};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -18,6 +18,7 @@ pub fn toolbar_btn_el(
     content: impl IntoElement,
 ) -> Stateful<Div> {
     let hover_bg = p.muted;
+    let active_bg = mix_hsla(p.muted, 0.85, p.background);
     let hover_fg = p.foreground;
     let icon_color = p.muted_foreground;
     div()
@@ -37,6 +38,7 @@ pub fn toolbar_btn_el(
         .text_color(p.muted_foreground)
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+        .active(move |st| st.bg(active_bg).text_color(hover_fg))
         .when_some(icon, |el, ic| el.child(lucide_icon(ic, px(14.0), icon_color)))
         .child(content)
 }
@@ -58,6 +60,7 @@ pub fn outline_btn(
     height_px: f32,
 ) -> Stateful<Div> {
     let hover_bg = p.muted;
+    let active_bg = mix_hsla(p.muted, 0.85, p.background);
     let hover_fg = p.foreground;
     div()
         .id(id)
@@ -76,6 +79,7 @@ pub fn outline_btn(
         .text_color(p.foreground)
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+        .active(move |st| st.bg(active_bg).text_color(hover_fg))
 }
 
 /// Square outline icon-only button (`28px` for card actions, `32px` for page toolbars).
@@ -86,6 +90,7 @@ pub fn icon_btn(
     size_px: f32,
 ) -> Stateful<Div> {
     let hover_bg = p.muted;
+    let active_bg = mix_hsla(p.muted, 0.85, p.background);
     let radius = if size_px <= 28.0 { 7.0 } else { 8.0 };
     div()
         .id(id)
@@ -100,6 +105,7 @@ pub fn icon_btn(
         .flex_shrink_0()
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg))
+        .active(move |st| st.bg(active_bg))
         .child(lucide_icon(icon, px(14.0), p.muted_foreground))
 }
 
@@ -112,9 +118,14 @@ pub fn toolbar_checkbox_pill(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_bg = if checked {
-        crate::theme::mix_hsla(p.primary, 0.14, p.card)
+        mix_hsla(p.primary, 0.14, p.card)
     } else {
         p.muted
+    };
+    let active_bg = if checked {
+        mix_hsla(p.primary, 0.22, p.card)
+    } else {
+        mix_hsla(p.muted, 0.85, p.background)
     };
     let hover_fg = p.foreground;
     div()
@@ -123,7 +134,7 @@ pub fn toolbar_checkbox_pill(
         .px(px(10.0))
         .rounded(px(8.0))
         .bg(if checked {
-            crate::theme::mix_hsla(p.primary, 0.08, p.card)
+            mix_hsla(p.primary, 0.08, p.card)
         } else {
             p.card.opacity(0.90)
         })
@@ -140,6 +151,7 @@ pub fn toolbar_checkbox_pill(
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+        .active(move |st| st.bg(active_bg).text_color(hover_fg))
         .on_click(on_click)
         .child(render_checkbox_visual(checked, p))
         .child(
@@ -155,7 +167,7 @@ pub fn toolbar_checkbox_pill(
         )
 }
 
-/// Responsive toolbar row with an adaptive search box (+ optional clear button) on the left
+/// Responsive toolbar row with an adaptive search box (+ optional counter/clear slot) on the left
 /// and right-aligned filter/action controls.
 pub fn search_toolbar(
     p: &QzyriumPalette,
@@ -184,6 +196,7 @@ pub fn search_toolbar(
                         .min_w(px(0.0))
                         .child(
                             Input::new(search)
+                                .cleanable(true)
                                 .prefix(
                                     div()
                                         .flex()

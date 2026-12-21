@@ -49,6 +49,7 @@ pub fn dialog_close_btn(
     on_click: impl Fn(&mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_bg = p.muted;
+    let active_bg = crate::theme::mix_hsla(p.muted, 0.85, p.background);
     div()
         .id(id)
         .flex_shrink_0()
@@ -56,6 +57,7 @@ pub fn dialog_close_btn(
         .rounded(px(6.0))
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg))
+        .active(move |st| st.bg(active_bg))
         .on_click(move |_, _, cx| on_click(cx))
         .child(lucide_icon("x", px(16.0), p.muted_foreground))
 }
@@ -161,7 +163,7 @@ pub fn dialog_action_btn_el(
     tone: DialogBtnTone,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (bg, fg, pad_x, medium, border, hover_bg) = match tone {
+    let (bg, fg, pad_x, medium, border, hover_bg, active_bg) = match tone {
         DialogBtnTone::Secondary => (
             p.muted,
             p.foreground,
@@ -169,6 +171,7 @@ pub fn dialog_action_btn_el(
             false,
             None,
             Some(crate::theme::mix_hsla(p.foreground, 0.08, p.muted)),
+            Some(crate::theme::mix_hsla(p.foreground, 0.14, p.muted)),
         ),
         DialogBtnTone::Primary => (
             p.primary,
@@ -177,6 +180,7 @@ pub fn dialog_action_btn_el(
             true,
             None,
             Some(p.primary.opacity(0.9)),
+            Some(p.primary.opacity(0.80)),
         ),
         DialogBtnTone::Destructive => (
             p.destructive,
@@ -185,6 +189,7 @@ pub fn dialog_action_btn_el(
             true,
             None,
             Some(p.destructive.opacity(0.9)),
+            Some(p.destructive.opacity(0.80)),
         ),
         DialogBtnTone::SoftDestructive => (
             crate::theme::mix_hsla(p.destructive, 0.16, p.card),
@@ -193,6 +198,7 @@ pub fn dialog_action_btn_el(
             true,
             Some(p.destructive.opacity(0.4)),
             Some(crate::theme::mix_hsla(p.destructive, 0.28, p.card)),
+            Some(crate::theme::mix_hsla(p.destructive, 0.36, p.card)),
         ),
     };
     div()
@@ -209,6 +215,7 @@ pub fn dialog_action_btn_el(
         .text_color(fg)
         .cursor_pointer()
         .when_some(hover_bg, |el, hbg| el.hover(move |st| st.bg(hbg)))
+        .when_some(active_bg, |el, abg| el.active(move |st| st.bg(abg)))
         .on_click(on_click)
         .child(content)
 }

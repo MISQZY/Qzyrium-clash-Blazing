@@ -156,12 +156,19 @@ pub(super) fn render_proxy_node_card(
         .cursor_pointer()
         .when(is_selected, |card| {
             let p_sel = p_h.clone();
+            let p_sel_a = p_h.clone();
             card.hover(move |st| st.bg(crate::theme::mix_hsla(p_sel.primary, 0.22, p_sel.card)))
+                .active(move |st| st.bg(crate::theme::mix_hsla(p_sel_a.primary, 0.26, p_sel_a.card)))
         })
         .when(!is_selected, |card| {
+            let p_act = p_h.clone();
             card.hover(move |st| {
                 st.bg(crate::theme::mix_hsla(p_h.muted, 0.72, p_h.card))
                     .border_color(p_h.border)
+            })
+            .active(move |st| {
+                st.bg(crate::theme::mix_hsla(p_act.muted, 0.92, p_act.card))
+                    .border_color(p_act.border)
             })
         })
         .when(show_services, |card| {
