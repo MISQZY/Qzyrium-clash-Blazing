@@ -138,7 +138,12 @@ Section
       nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
       nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
       nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "mihomo.exe"'
-      nsExec::ExecToStack '"$SYSDIR\sc.exe" stop QzyriumTunService'
+      ClearErrors
+      ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
+      StrCmp $0 "" skip_stop_service
+        ExecShellWait "runas" "$SYSDIR\sc.exe" "stop QzyriumTunService"
+      skip_stop_service:
+      ClearErrors
       Sleep 1000
       Goto wait_unlock_loop
     wait_before_force:
@@ -200,8 +205,14 @@ Section "Uninstall"
   nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "mihomo.exe"'
   Sleep 500
   ; Remove TUN helper service if installed
-  IfFileExists "$INSTDIR\qzyrium-service.exe" 0 +2
-    nsExec::ExecToStack '"$INSTDIR\qzyrium-service.exe" --uninstall'
+  ClearErrors
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
+  StrCmp $0 "" skip_uninstall_service
+  IfFileExists "$INSTDIR\qzyrium-service.exe" 0 skip_uninstall_service
+    ExecShellWait "runas" "$INSTDIR\qzyrium-service.exe" "--uninstall"
+    Sleep 500
+  skip_uninstall_service:
+  ClearErrors
   ; Remove autostart Run entry, legacy scheduled tasks, and registered URI schemes
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCT}"
   nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT}" /F'
