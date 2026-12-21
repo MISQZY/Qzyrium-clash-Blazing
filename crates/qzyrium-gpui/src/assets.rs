@@ -137,3 +137,29 @@ fn android_material_rounded_icons_are_embedded() {
         assert!(text.contains("<path"), "{path} must contain SVG path data");
     }
 }
+
+#[test]
+fn ui_lucide_icons_resolve() {
+    for path in [
+        "icons/shield-check.svg",
+        "icons/activity.svg",
+        "icons/keyboard.svg",
+        "icons/monitor.svg",
+        "icons/lock.svg",
+        "icons/shield-alert.svg",
+        "icons/palette.svg",
+        "icons/file-text.svg",
+        "icons/moon.svg",
+        "icons/sun.svg",
+        "icons/folder-open.svg",
+        "icons/copy.svg",
+        "icons/external-link.svg",
+    ] {
+        let bytes = QzyriumAssets
+            .load(path)
+            .unwrap_or_else(|e| panic!("failed to load {path}: {e}"))
+            .unwrap_or_else(|| panic!("missing icon {path}"));
+        let text = std::str::from_utf8(&bytes).expect("icon SVG must be UTF-8");
+        assert!(text.starts_with("<svg"), "{path} must start with <svg");
+    }
+}
