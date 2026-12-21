@@ -228,10 +228,10 @@ fn write_gnome_snapshot(gsettings: &Path, target: &ProxyRecoverySnapshot) -> Res
                 .into_iter()
                 .map(|s| format!("'{}'", s.replace('\'', "")))
                 .collect();
-            if !items.is_empty() {
-                let list = format!("[{}]", items.join(", "));
-                let _ = gsettings_set(gsettings, "org.gnome.system.proxy", "ignore-hosts", &list);
-            }
+            let list = format!("[{}]", items.join(", "));
+            let _ = gsettings_set(gsettings, "org.gnome.system.proxy", "ignore-hosts", &list);
+        } else {
+            let _ = gsettings_set(gsettings, "org.gnome.system.proxy", "ignore-hosts", "[]");
         }
     }
     Ok(())
@@ -352,9 +352,9 @@ fn write_kde_snapshot(kwrite: &Path, target: &ProxyRecoverySnapshot) -> Result<(
         kde_write_key(kwrite, "ProxyType", "0")?;
         if let Some(ref ovr) = target.proxy_override {
             let bypass = parse_bypass_list(ovr).join(",");
-            if !bypass.is_empty() {
-                let _ = kde_write_key(kwrite, "NoProxyFor", &bypass);
-            }
+            let _ = kde_write_key(kwrite, "NoProxyFor", &bypass);
+        } else {
+            let _ = kde_write_key(kwrite, "NoProxyFor", "");
         }
     }
 
@@ -472,6 +472,7 @@ pub(super) fn apply(
         )?;
     }
     if let Err(e) = write_linux_snapshot(&backend, &target) {
+        let _ = write_linux_snapshot(&backend, &current);
         if let Some(dir) = recovery_dir {
             if let Some(ref old) = previous {
                 let _ = save_journal(dir, old);

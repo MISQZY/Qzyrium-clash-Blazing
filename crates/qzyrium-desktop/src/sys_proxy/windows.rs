@@ -91,6 +91,7 @@ impl ProxyRecoverySnapshot {
             proxy_server: optional(settings.get_value("ProxyServer"))?,
             proxy_override: optional(settings.get_value("ProxyOverride"))?,
             auto_config_url: optional(settings.get_value("AutoConfigURL"))?,
+            ..Default::default()
         })
     }
 

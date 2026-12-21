@@ -21,6 +21,18 @@ pub(super) struct ProxyRecoverySnapshot {
     pub(super) proxy_server: Option<String>,
     pub(super) proxy_override: Option<String>,
     pub(super) auto_config_url: Option<String>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) secure_proxy_enable: Option<u32>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) secure_proxy_server: Option<String>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) socks_proxy_enable: Option<u32>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) socks_proxy_server: Option<String>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -392,12 +404,14 @@ mod tests {
             proxy_server: None,
             proxy_override: None,
             auto_config_url: Some("http://127.0.0.1:41234/proxy.pac".into()),
+            ..Default::default()
         };
         let external_manual = ProxyRecoverySnapshot {
             proxy_enable: Some(1),
             proxy_server: Some("10.0.0.5:8080".into()),
             proxy_override: None,
             auto_config_url: Some("http://127.0.0.1:41234/proxy.pac".into()),
+            ..Default::default()
         };
         assert!(!is_owned_by_journal(&applied_pac, &external_manual));
 
@@ -406,6 +420,7 @@ mod tests {
             proxy_server: Some("10.0.0.5:8080".into()),
             proxy_override: None,
             auto_config_url: Some("http://127.0.0.1:41234/proxy.pac".into()),
+            ..Default::default()
         };
         assert!(is_owned_by_journal(&applied_pac, &still_pac));
     }

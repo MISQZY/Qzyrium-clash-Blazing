@@ -400,6 +400,7 @@ impl MihomoSupervisor {
                 }
                 if child.try_wait()?.is_none() {
                     child.kill().await?;
+                    let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
                 }
             }
             *lock = None;

@@ -11,7 +11,7 @@ use tracing::warn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-static APP_TRACE_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<LogMessage>> = OnceLock::new();
+static APP_TRACE_TX: OnceLock<tokio::sync::mpsc::Sender<LogMessage>> = OnceLock::new();
 
 struct AppLogVisitor(String);
 
@@ -64,7 +64,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AppTracingLayer {
             tracing::Level::DEBUG | tracing::Level::TRACE => "debug",
             tracing::Level::INFO => "info",
         };
-        let _ = tx.send(LogMessage {
+        let _ = tx.try_send(LogMessage {
             log_type: level.to_string(),
             payload: visitor.0,
             time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -184,7 +184,7 @@ pub(crate) fn install_panic_hook() {
 
 fn spawn_app_trace_forwarder(
     tokio_handle: &tokio::runtime::Handle,
-    mut trace_rx: tokio::sync::mpsc::UnboundedReceiver<LogMessage>,
+    mut trace_rx: tokio::sync::mpsc::Receiver<LogMessage>,
     file_logger: Arc<FileLogger>,
     log_cfg: Arc<RwLock<LogRuntimeConfig>>,
     log_tx: tokio::sync::mpsc::Sender<LogMessage>,
@@ -319,7 +319,7 @@ pub(crate) fn spawn_log_pipelines(
     log_cfg: &Arc<RwLock<LogRuntimeConfig>>,
     log_tx: &tokio::sync::mpsc::Sender<LogMessage>,
 ) {
-    let (trace_tx, trace_rx) = tokio::sync::mpsc::unbounded_channel::<LogMessage>();
+    let (trace_tx, trace_rx) = tokio::sync::mpsc::channel::<LogMessage>(2048);
     let _ = APP_TRACE_TX.set(trace_tx);
 
     spawn_app_trace_forwarder(

@@ -127,7 +127,6 @@ impl CoreManager {
             self.publish_snapshot();
             return;
         };
-        self.publish_snapshot();
         let api = MihomoApiClient::new(core.controller_port, Some(core.secret.clone()));
         // Gracefully disable TUN and flush connections so Wintun tears down routes/DNS cleanly
         api.graceful_teardown_tun().await;

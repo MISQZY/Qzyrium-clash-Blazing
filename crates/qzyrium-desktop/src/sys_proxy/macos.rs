@@ -45,13 +45,11 @@ fn format_macos_endpoint(server: &str, port: &str) -> String {
     }
 }
 
-fn read_macos_service_snapshot(svc: &str) -> Result<ProxyRecoverySnapshot> {
-    let mut snap = ProxyRecoverySnapshot::default();
-    let web_text = run_networksetup(&["-getwebproxy", svc])?;
+fn parse_networksetup_proxy(text: &str) -> (bool, Option<String>) {
     let mut enabled = false;
     let mut server = String::new();
     let mut port = String::new();
-    for line in web_text.lines() {
+    for line in text.lines() {
         if let Some(val) = line.strip_prefix("Enabled:") {
             enabled = val.trim().eq_ignore_ascii_case("yes");
         } else if let Some(val) = line.strip_prefix("Server:") {
@@ -60,9 +58,31 @@ fn read_macos_service_snapshot(svc: &str) -> Result<ProxyRecoverySnapshot> {
             port = val.trim().to_string();
         }
     }
-    snap.proxy_enable = Some(u32::from(enabled));
-    if enabled && !server.is_empty() && !port.is_empty() && port != "0" {
-        snap.proxy_server = Some(format_macos_endpoint(&server, &port));
+    let endpoint = if enabled && !server.is_empty() && !port.is_empty() && port != "0" {
+        Some(format_macos_endpoint(&server, &port))
+    } else {
+        None
+    };
+    (enabled, endpoint)
+}
+
+fn read_macos_service_snapshot(svc: &str) -> Result<ProxyRecoverySnapshot> {
+    let mut snap = ProxyRecoverySnapshot::default();
+    let (web_enabled, web_endpoint) =
+        parse_networksetup_proxy(&run_networksetup(&["-getwebproxy", svc])?);
+    snap.proxy_enable = Some(u32::from(web_enabled));
+    snap.proxy_server = web_endpoint;
+
+    if let Ok(sec_text) = run_networksetup(&["-getsecurewebproxy", svc]) {
+        let (sec_enabled, sec_endpoint) = parse_networksetup_proxy(&sec_text);
+        snap.secure_proxy_enable = Some(u32::from(sec_enabled));
+        snap.secure_proxy_server = sec_endpoint;
+    }
+
+    if let Ok(socks_text) = run_networksetup(&["-getsocksfirewallproxy", svc]) {
+        let (socks_enabled, socks_endpoint) = parse_networksetup_proxy(&socks_text);
+        snap.socks_proxy_enable = Some(u32::from(socks_enabled));
+        snap.socks_proxy_server = socks_endpoint;
     }
 
     let auto_text = run_networksetup(&["-getautoproxyurl", svc])?;
@@ -153,8 +173,22 @@ fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Re
         write_macos_bypass_domains(svc, &target.proxy_override)?;
     } else {
         run_networksetup(&["-setwebproxystate", svc, "off"])?;
-        run_networksetup(&["-setsecurewebproxystate", svc, "off"])?;
-        run_networksetup(&["-setsocksfirewallproxystate", svc, "off"])?;
+        if target.secure_proxy_enable == Some(1) {
+            if let Some(ref sec_server) = target.secure_proxy_server {
+                let (h, p) = split_proxy_endpoint(sec_server);
+                run_networksetup(&["-setsecurewebproxy", svc, h, p])?;
+            }
+        } else {
+            run_networksetup(&["-setsecurewebproxystate", svc, "off"])?;
+        }
+        if target.socks_proxy_enable == Some(1) {
+            if let Some(ref socks_server) = target.socks_proxy_server {
+                let (h, p) = split_proxy_endpoint(socks_server);
+                run_networksetup(&["-setsocksfirewallproxy", svc, h, p])?;
+            }
+        } else {
+            run_networksetup(&["-setsocksfirewallproxystate", svc, "off"])?;
+        }
         run_networksetup(&["-setautoproxystate", svc, "off"])?;
         write_macos_bypass_domains(svc, &target.proxy_override)?;
     }

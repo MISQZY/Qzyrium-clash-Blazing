@@ -348,7 +348,7 @@ pub async fn run_service_checks_isolated(
     let outcome = run_checks_via_proxy(free_port, targets).await;
 
     let _ = child.kill().await;
-    let _ = child.wait().await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
     drop(tmp);
     outcome
 }
