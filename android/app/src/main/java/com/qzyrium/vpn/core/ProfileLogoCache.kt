@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.qzyrium.vpn.NativeCore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -146,6 +147,38 @@ object ProfileLogoCache {
                     memoryCache.put(src, img)
                 }
                 return img
+            }
+        }
+
+        if (!forceRefresh && validProxyPort == null && src.startsWith("https://", ignoreCase = true) && NativeCore.isLoaded) {
+            val logosDir = cacheFile.parentFile
+            if (logosDir != null) {
+                val nativePath = NativeCore.safeFetchProfileLogo(src, logosDir.absolutePath)
+                if (!nativePath.isNullOrBlank()) {
+                    val allowedDir = runCatching { logosDir.canonicalFile }.getOrNull()
+                    val candidate = runCatching { File(nativePath).canonicalFile }.getOrNull()
+                    val dirPrefix = allowedDir?.path?.trimEnd(File.separatorChar)?.plus(File.separatorChar)
+                    if (dirPrefix != null && candidate != null && candidate.path.startsWith(dirPrefix) &&
+                        candidate.isFile && candidate.length() in 1L..MAX_DOWNLOAD_BYTES.toLong()
+                    ) {
+                        val decodedNative = runCatching { candidate.readBytes() }.getOrNull()
+                            ?.let { decodeScaledBitmap(it) }
+                        if (decodedNative != null) {
+                            runCatching {
+                                FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
+                                    decodedNative.compress(Bitmap.CompressFormat.PNG, 95, out)
+                                }
+                            }
+                            val img = decodedNative.asImageBitmap()
+                            synchronized(cacheLock) {
+                                failedKeys.remove("direct:$src")
+                                failedKeys.remove("proxy:$src")
+                                memoryCache.put(src, img)
+                            }
+                            return img
+                        }
+                    }
+                }
             }
         }
 

@@ -82,7 +82,9 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
         }
         val point = cachedPoint ?: run {
             if (_uiState.value.vpn.state.isActive) return@run null
-            val fresh = fetchOriginFromEndpoints(isRu = isRu()) ?: return@run null
+            val fresh = (if (NativeCore.isLoaded) NativeCore.safeFetchDirectOrigin() else null)
+                ?: fetchOriginFromEndpoints(isRu = isRu())
+                ?: return@run null
             // Never cache direct-origin if VPN became active mid-flight (prevents VPN exit IP poisoning 6h cache).
             if (_uiState.value.vpn.state.isActive) return@run null
             runCatching {

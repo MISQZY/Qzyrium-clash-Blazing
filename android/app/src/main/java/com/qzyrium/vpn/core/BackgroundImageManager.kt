@@ -11,6 +11,7 @@ import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.qzyrium.vpn.NativeCore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -313,6 +314,31 @@ object BackgroundImageManager {
             val bmp = decodeFileBounded(cacheFile, MAX_OUTPUT_EDGE_PX)
             if (bmp != null) {
                 val img = bmp.asImageBitmap()
+                synchronized(cacheLock) {
+                    failedRemoteKeys.remove("direct:$src")
+                    failedRemoteKeys.remove("proxy:$src")
+                    rawMemoryCache.put(src, img)
+                }
+                return img
+            }
+        }
+
+        if (src.startsWith("https://", ignoreCase = true) && NativeCore.isLoaded) {
+            val dir = backgroundsDir(appContext)
+            val proxyUrl = proxyPort?.let { "http://127.0.0.1:$it" }.orEmpty()
+            val nativePath = NativeCore.safeDownloadAndSanitizeBackground(src, dir.absolutePath, proxyUrl)
+            val nativeFile = nativePath?.let { resolveConfinedBackgroundFile(appContext, it) }
+            val nativeBmp = nativeFile?.let { decodeFileBounded(it, MAX_OUTPUT_EDGE_PX) }
+            if (nativeBmp != null) {
+                runCatching {
+                    if (nativeFile.canonicalPath != cacheFile.canonicalPath) {
+                        cacheFile.parentFile?.mkdirs()
+                        FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
+                            nativeBmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                        }
+                    }
+                }
+                val img = nativeBmp.asImageBitmap()
                 synchronized(cacheLock) {
                     failedRemoteKeys.remove("direct:$src")
                     failedRemoteKeys.remove("proxy:$src")

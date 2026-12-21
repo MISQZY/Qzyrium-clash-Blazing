@@ -220,6 +220,40 @@ class NativeCore {
             targetsJson: String,
         ): String?
 
+        @JvmStatic
+        external fun localizeCoreError(raw: String, locale: String): String?
+
+        @JvmStatic
+        external fun resolveThemePalette(
+            preference: String,
+            isSystemDark: Boolean,
+            customPackJson: String,
+        ): String?
+
+        @JvmStatic
+        external fun fetchDirectOrigin(): String?
+
+        @JvmStatic
+        external fun fetchSubscription(
+            url: String,
+            userAgent: String,
+            hwidSalt: String,
+            proxyUrl: String,
+        ): String?
+
+        @JvmStatic
+        external fun fetchProfileLogo(url: String, cacheDir: String): String?
+
+        @JvmStatic
+        external fun downloadAndSanitizeBackground(
+            url: String,
+            cacheDir: String,
+            fallbackProxy: String,
+        ): String?
+
+        @JvmStatic
+        external fun sanitizeSettingsJson(rawJson: String): String?
+
         private fun <T> callNativeOrNull(name: String, block: () -> T): T? {
             if (!isLoaded) return null
             return try {
@@ -307,6 +341,88 @@ class NativeCore {
             callNativeJson("runServiceChecks", logDecodeError = true) {
                 runServiceChecks(mixedPort, nodeName, json.encodeToString(targets))
             }
+
+        fun safeLocalizeCoreError(raw: String, locale: String): String? =
+            callNativeRaw("localizeCoreError") {
+                localizeCoreError(raw, locale)
+            }
+
+        fun safeResolveThemePalette(
+            preference: String,
+            isSystemDark: Boolean,
+            customPackJson: String = "",
+        ): ResolvedPaletteArgbDto? {
+            val parsed = callNativeJson<ThemePaletteResultDto>(
+                "resolveThemePalette",
+                logDecodeError = true,
+            ) {
+                resolveThemePalette(preference, isSystemDark, customPackJson)
+            } ?: return null
+            if (!parsed.ok) {
+                Log.w(TAG, "resolveThemePalette error: ${parsed.error}")
+                return null
+            }
+            return parsed.palette
+        }
+
+        fun safeFetchDirectOrigin(): GlobePoint? {
+            val parsed = callNativeJson<DirectOriginResultDto>(
+                "fetchDirectOrigin",
+                logDecodeError = true,
+            ) {
+                fetchDirectOrigin()
+            } ?: return null
+            if (!parsed.ok) {
+                return null
+            }
+            return parsed.origin
+        }
+
+        fun safeFetchSubscription(
+            url: String,
+            userAgent: String = "",
+            hwidSalt: String = "",
+            proxyUrl: String = "",
+        ): SubscriptionFetchResultDto? =
+            callNativeJson("fetchSubscription", logDecodeError = true) {
+                fetchSubscription(url, userAgent, hwidSalt, proxyUrl)
+            }
+
+        fun safeFetchProfileLogo(url: String, cacheDir: String): String? =
+            callNativeOkPayload(
+                name = "fetchProfileLogo",
+                payloadKey = "path",
+                defaultError = "Failed to fetch profile logo",
+            ) {
+                fetchProfileLogo(url, cacheDir)
+            }?.getOrNull()
+
+        fun safeDownloadAndSanitizeBackground(
+            url: String,
+            cacheDir: String,
+            fallbackProxy: String = "",
+        ): String? =
+            callNativeOkPayload(
+                name = "downloadAndSanitizeBackground",
+                payloadKey = "path",
+                defaultError = "Failed to download background image",
+            ) {
+                downloadAndSanitizeBackground(url, cacheDir, fallbackProxy)
+            }?.getOrNull()
+
+        fun safeSanitizeSettingsJson(rawJson: String): JsonObject? {
+            val parsed = callNativeJson<SettingsSanitizeResultDto>(
+                "sanitizeSettingsJson",
+                logDecodeError = true,
+            ) {
+                sanitizeSettingsJson(rawJson)
+            } ?: return null
+            if (!parsed.ok) {
+                Log.w(TAG, "sanitizeSettingsJson error: ${parsed.error}")
+                return null
+            }
+            return parsed.settings
+        }
 
         fun isEncryptedBackupJson(rawJson: String): Boolean {
             val trimmed = rawJson.trimStart()

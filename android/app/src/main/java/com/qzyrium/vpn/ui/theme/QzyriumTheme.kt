@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ResolvedPaletteArgbDto
+import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -603,6 +605,56 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
     )
 }
 
+private fun paletteFromResolvedArgb(dto: ResolvedPaletteArgbDto): QzyriumColors {
+    val isDark = !dto.mode.equals("light", ignoreCase = true)
+    val primary = Color(dto.primary.toInt())
+    val primarySoftAlpha = when {
+        !isDark -> 0.12f
+        dto.id.equals("dark", ignoreCase = true) -> 0.14f
+        else -> 0.15f
+    }
+    return QzyriumColors(
+        id = dto.id,
+        isDark = isDark,
+        background = Color(dto.background.toInt()),
+        foreground = Color(dto.foreground.toInt()),
+        card = Color(dto.card.toInt()),
+        popover = Color(dto.popover.toInt()),
+        primary = primary,
+        primaryForeground = Color(dto.primaryForeground.toInt()),
+        primarySoft = primary.copy(alpha = primarySoftAlpha),
+        secondary = Color(dto.secondary.toInt()),
+        secondaryForeground = Color(dto.secondaryForeground.toInt()),
+        muted = Color(dto.muted.toInt()),
+        mutedForeground = Color(dto.mutedForeground.toInt()),
+        accent = Color(dto.accent.toInt()),
+        accentForeground = Color(dto.accentForeground.toInt()),
+        destructive = Color(dto.destructive.toInt()),
+        destructiveForeground = Color(dto.destructiveForeground.toInt()),
+        success = Color(dto.success.toInt()),
+        warning = Color(dto.warning.toInt()),
+        info = Color(dto.info.toInt()),
+        border = Color(dto.border.toInt()),
+        input = Color(dto.input.toInt()),
+        ring = Color(dto.ring.toInt()),
+        sidebar = Color(dto.sidebar.toInt()),
+        sidebarForeground = Color(dto.sidebarForeground.toInt()),
+        sidebarPrimary = Color(dto.sidebarPrimary.toInt()),
+        sidebarAccent = Color(dto.sidebarAccent.toInt()),
+        sidebarAccentForeground = Color(dto.sidebarAccentForeground.toInt()),
+        sidebarBorder = Color(dto.sidebarBorder.toInt()),
+        globeSurface = Color(dto.globeSurface.toInt()),
+        logDebug = Color(dto.logDebug.toInt()),
+        logInfo = Color(dto.logInfo.toInt()),
+        logWarning = Color(dto.logWarning.toInt()),
+        logError = Color(dto.logError.toInt()),
+        logDestination = Color(dto.logDestination.toInt()),
+        logRule = Color(dto.logRule.toInt()),
+        logProxy = Color(dto.logProxy.toInt()),
+        logNode = Color(dto.logNode.toInt()),
+    )
+}
+
 fun resolveQzyriumPalette(
     activeThemeId: String,
     fallbackPreference: ThemePreference,
@@ -615,6 +667,20 @@ fun resolveQzyriumPalette(
             ThemePreference.SYSTEM -> "system"
             ThemePreference.DARK -> "dark"
         }
+    }
+    if (NativeCore.isLoaded) {
+        val pack = when (id.lowercase()) {
+            "system", "light", "dark" -> null
+            else -> customThemes.firstOrNull { it.id == id }
+        }
+        val customPackJson = pack?.let {
+            runCatching { JsonFormats.Default.encodeToString(CustomThemePack.serializer(), it) }.getOrNull()
+        }.orEmpty()
+        NativeCore.safeResolveThemePalette(
+            preference = id,
+            isSystemDark = systemDark,
+            customPackJson = customPackJson,
+        )?.let { return paletteFromResolvedArgb(it) }
     }
     return when (id.lowercase()) {
         "system" -> if (systemDark) QzyriumDarkColors else QzyriumLightColors

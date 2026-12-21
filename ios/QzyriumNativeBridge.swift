@@ -461,4 +461,69 @@ public enum QzyriumNativeBridge {
             }
         } ?? #"{"ok":false,"error":"Service checks failed"}"#
     }
+
+    public static func localizeCoreError(_ raw: String, locale: String = "en") -> String {
+        callC(raw, locale, fallback: raw) { qzyrium_localize_core_error($0, $1) }
+    }
+
+    public static func resolveThemePalette(
+        preference: String = "dark",
+        isSystemDark: Bool = true,
+        customPackJson: String = ""
+    ) -> String {
+        guard !containsInteriorNul(preference, customPackJson) else {
+            return invalidInputJson
+        }
+        return preference.withCString { cPref in
+            customPackJson.withCString { cCustom in
+                takeCString(qzyrium_resolve_theme_palette(cPref, isSystemDark, cCustom))
+            }
+        } ?? #"{"ok":false,"error":"Failed to resolve theme palette"}"#
+    }
+
+    public static func fetchDirectOrigin() -> String {
+        takeCString(qzyrium_fetch_direct_origin()) ?? #"{"ok":false,"error":"Direct origin unavailable"}"#
+    }
+
+    public static func fetchSubscription(
+        url: String,
+        userAgent: String = "",
+        hwidSalt: String = "",
+        proxyUrl: String = ""
+    ) -> String {
+        guard !containsInteriorNul(url, userAgent, hwidSalt, proxyUrl) else {
+            return invalidInputJson
+        }
+        return url.withCString { cUrl in
+            userAgent.withCString { cUa in
+                hwidSalt.withCString { cSalt in
+                    proxyUrl.withCString { cProxy in
+                        takeCString(qzyrium_fetch_subscription(cUrl, cUa, cSalt, cProxy))
+                    }
+                }
+            }
+        } ?? #"{"ok":false,"error":"Failed to fetch subscription"}"#
+    }
+
+    public static func fetchProfileLogo(url: String, cacheDir: String) -> String {
+        callC(url, cacheDir, fallback: #"{"ok":false,"error":"Failed to fetch profile logo"}"#, nulFallback: invalidInputJson) {
+            qzyrium_fetch_profile_logo($0, $1)
+        }
+    }
+
+    public static func downloadAndSanitizeBackground(
+        url: String,
+        cacheDir: String,
+        fallbackProxy: String = ""
+    ) -> String {
+        callC(url, cacheDir, fallbackProxy, fallback: #"{"ok":false,"error":"Failed to download background image"}"#, nulFallback: invalidInputJson) {
+            qzyrium_download_and_sanitize_background($0, $1, $2)
+        }
+    }
+
+    public static func sanitizeSettingsJson(_ rawJson: String) -> String {
+        callC(rawJson, fallback: #"{"ok":false,"error":"Failed to sanitize settings JSON"}"#, nulFallback: invalidInputJson) {
+            qzyrium_sanitize_settings_json($0)
+        }
+    }
 }

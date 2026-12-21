@@ -8,6 +8,10 @@ internal object CoreErrorLocalizer {
     private val HTTP_STATUS_REGEX = Regex("^HTTP \\d{3}$")
 
     fun localize(raw: String, isRu: Boolean): String {
+        if (NativeCore.isLoaded) {
+            val localized = NativeCore.safeLocalizeCoreError(raw, if (isRu) "ru" else "en")
+            if (localized != null && localized != raw) return localized
+        }
         if (!isRu) return raw
         val trimmed = raw.trim()
         return when {

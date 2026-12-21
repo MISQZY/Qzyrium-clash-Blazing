@@ -1,9 +1,12 @@
 import Foundation
 import NetworkExtension
 
-/// iOS / macOS `NEPacketTunnelProvider` template wired to `QzyriumNativeBridge`.
+/// iOS / macOS `NEPacketTunnelProvider` config-staging template wired to `QzyriumNativeBridge`.
 /// Stays well under the 15 MB iOS NetworkExtension memory budget by running Rust `qzyrium-core`
 /// for subscription conversion and config synthesis.
+///
+/// TODO: Mihomo packet-loop integration is not yet wired; this provider currently validates and
+/// stages `config.yaml` in the App Group container and configures virtual network settings only.
 final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
     private let tunnelAddress = "198.18.0.1"
     private let tunnelSubnetMask = "255.254.0.0"
@@ -49,6 +52,7 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
         let ipv4 = NEIPv4Settings(addresses: [tunnelAddress], subnetMasks: [tunnelSubnetMask])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         settings.ipv4Settings = ipv4
+        // TODO: `includedRoutes` currently configures IPv4 only; add `NEIPv6Settings` when dual-stack TUN is enabled.
 
         let dns = NEDNSSettings(servers: [dnsAddress])
         dns.matchDomains = [""]

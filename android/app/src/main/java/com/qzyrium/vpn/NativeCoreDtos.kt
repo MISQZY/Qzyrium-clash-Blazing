@@ -2,8 +2,10 @@ package com.qzyrium.vpn
 
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.CustomThemePack
+import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.VisualRuleItem
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class AppUpdateCheckDto(
@@ -162,5 +164,108 @@ data class ServiceChecksRunDto(
     val ok: Boolean = false,
     val ipInfo: ProxyIpInfoDto? = null,
     val results: List<ServiceCheckResultDto> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class ResolvedPaletteArgbDto(
+    val id: String = "dark",
+    val name: String = "Dark",
+    val mode: String = "dark",
+    val radius: Float = 8f,
+    val globeRoutes: List<Long> = emptyList(),
+    val background: Long = 0L,
+    val foreground: Long = 0L,
+    val card: Long = 0L,
+    val cardForeground: Long = 0L,
+    val popover: Long = 0L,
+    val popoverForeground: Long = 0L,
+    val primary: Long = 0L,
+    val primaryForeground: Long = 0L,
+    val glow: Long = 0L,
+    val glowBg: Long = 0L,
+    val glowSecondary: Long = 0L,
+    val secondary: Long = 0L,
+    val secondaryForeground: Long = 0L,
+    val muted: Long = 0L,
+    val mutedForeground: Long = 0L,
+    val accent: Long = 0L,
+    val accentForeground: Long = 0L,
+    val destructive: Long = 0L,
+    val destructiveForeground: Long = 0L,
+    val success: Long = 0L,
+    val successForeground: Long = 0L,
+    val warning: Long = 0L,
+    val warningForeground: Long = 0L,
+    val info: Long = 0L,
+    val infoForeground: Long = 0L,
+    val border: Long = 0L,
+    val input: Long = 0L,
+    val ring: Long = 0L,
+    val sidebar: Long = 0L,
+    val sidebarForeground: Long = 0L,
+    val sidebarPrimary: Long = 0L,
+    val sidebarPrimaryForeground: Long = 0L,
+    val sidebarAccent: Long = 0L,
+    val sidebarAccentForeground: Long = 0L,
+    val sidebarBorder: Long = 0L,
+    val globeActive: Long = 0L,
+    val globeInactive: Long = 0L,
+    val globeSurface: Long = 0L,
+    val logDebug: Long = 0L,
+    val logInfo: Long = 0L,
+    val logWarning: Long = 0L,
+    val logError: Long = 0L,
+    val logArrow: Long = 0L,
+    val logDestination: Long = 0L,
+    val logRule: Long = 0L,
+    val logSource: Long = 0L,
+    val logProxy: Long = 0L,
+    val logNode: Long = 0L,
+    val mascotFurTop: Long = 0L,
+    val mascotFurBottom: Long = 0L,
+    val mascotPaws: Long = 0L,
+    val mascotTag: Long = 0L,
+    val mascotInk: Long = 0L,
+    val mascotEdge: Long = 0L,
+    val mascotVisor: Long = 0L,
+    val mascotEyeWhite: Long = 0L,
+    val mascotGlitch: Long = 0L,
+)
+
+@Serializable
+data class ThemePaletteResultDto(
+    val ok: Boolean = false,
+    val palette: ResolvedPaletteArgbDto? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class DirectOriginResultDto(
+    val ok: Boolean = false,
+    val origin: GlobePoint? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class SubscriptionFetchResultDto(
+    val ok: Boolean = false,
+    val yaml: String? = null,
+    val metadata: SubscriptionMetadataDto? = null,
+    val securityPolicy: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
+data class PathResultDto(
+    val ok: Boolean = false,
+    val path: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class SettingsSanitizeResultDto(
+    val ok: Boolean = false,
+    val settings: JsonObject? = null,
     val error: String? = null,
 )

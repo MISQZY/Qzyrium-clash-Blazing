@@ -664,58 +664,85 @@ class AppRepository(private val context: Context) {
             val ua = sanitizeUserAgent(settings.userAgent)
             val validProxyPort = proxyPort?.takeIf { it in 1024..65535 }
 
-            val fetched = if (validProxyPort != null) {
-                val proxiedClient = NetworkClients.withLocalProxy(subscriptionBaseClient, validProxyPort)
-                when (
-                    val viaProxy = fetchSubscriptionSafe(
-                        client = proxiedClient,
-                        initialHttpUrl = initialHttpUrl,
-                        userAgent = ua,
-                        sendHwid = sendHwid,
-                        checkDnsLocally = false,
-                    )
-                ) {
-                    is SubscriptionFetchOutcome.Ok -> viaProxy
-                    is SubscriptionFetchOutcome.BlockedByPolicy -> error(viaProxy.reason)
-                    is SubscriptionFetchOutcome.NetworkError -> {
-                        when (
-                            val direct = fetchSubscriptionSafe(
-                                client = subscriptionDirectClient,
-                                initialHttpUrl = initialHttpUrl,
-                                userAgent = ua,
-                                sendHwid = sendHwid,
-                                checkDnsLocally = true,
-                            )
-                        ) {
-                            is SubscriptionFetchOutcome.Ok -> direct
-                            is SubscriptionFetchOutcome.BlockedByPolicy -> error(direct.reason)
-                            is SubscriptionFetchOutcome.NetworkError -> error(direct.reason)
-                        }
-                    }
-                }
+            val nativeFetch = if (NativeCore.isLoaded) {
+                NativeCore.safeFetchSubscription(
+                    url = cleanUrl,
+                    userAgent = ua,
+                    hwidSalt = if (sendHwid) computeDeviceHwidSalt() else "",
+                    proxyUrl = validProxyPort?.let { "http://127.0.0.1:$it" }.orEmpty(),
+                )
             } else {
-                when (
-                    val direct = fetchSubscriptionSafe(
-                        client = subscriptionDirectClient,
-                        initialHttpUrl = initialHttpUrl,
-                        userAgent = ua,
-                        sendHwid = sendHwid,
-                        checkDnsLocally = true,
-                    )
-                ) {
-                    is SubscriptionFetchOutcome.Ok -> direct
-                    is SubscriptionFetchOutcome.BlockedByPolicy -> error(direct.reason)
-                    is SubscriptionFetchOutcome.NetworkError -> error(direct.reason)
-                }
+                null
+            }
+            if (nativeFetch != null && !nativeFetch.ok && nativeFetch.securityPolicy) {
+                error(nativeFetch.error?.takeIf { it.isNotBlank() } ?: "Subscription blocked by security policy")
             }
 
-            val raw = fetched.bodyBytes.toString(Charsets.UTF_8)
-            val converted = NativeCore.safeConvertSubscription(raw)
-            require(converted.isNotBlank()) { "Converted profile is empty" }
+            val raw: String
+            val converted: String
+            val headersMap: Map<String, String>
+            val meta: SubscriptionMetadataDto
+            if (nativeFetch != null && nativeFetch.ok && !nativeFetch.yaml.isNullOrBlank()) {
+                raw = nativeFetch.yaml
+                converted = nativeFetch.yaml
+                headersMap = emptyMap()
+                meta = nativeFetch.metadata
+                    ?: NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
+                    ?: fallbackSubscriptionMetadata(headersMap)
+            } else {
+                val fetched = if (validProxyPort != null) {
+                    val proxiedClient = NetworkClients.withLocalProxy(subscriptionBaseClient, validProxyPort)
+                    when (
+                        val viaProxy = fetchSubscriptionSafe(
+                            client = proxiedClient,
+                            initialHttpUrl = initialHttpUrl,
+                            userAgent = ua,
+                            sendHwid = sendHwid,
+                            checkDnsLocally = false,
+                        )
+                    ) {
+                        is SubscriptionFetchOutcome.Ok -> viaProxy
+                        is SubscriptionFetchOutcome.BlockedByPolicy -> error(viaProxy.reason)
+                        is SubscriptionFetchOutcome.NetworkError -> {
+                            when (
+                                val direct = fetchSubscriptionSafe(
+                                    client = subscriptionDirectClient,
+                                    initialHttpUrl = initialHttpUrl,
+                                    userAgent = ua,
+                                    sendHwid = sendHwid,
+                                    checkDnsLocally = true,
+                                )
+                            ) {
+                                is SubscriptionFetchOutcome.Ok -> direct
+                                is SubscriptionFetchOutcome.BlockedByPolicy -> error(direct.reason)
+                                is SubscriptionFetchOutcome.NetworkError -> error(direct.reason)
+                            }
+                        }
+                    }
+                } else {
+                    when (
+                        val direct = fetchSubscriptionSafe(
+                            client = subscriptionDirectClient,
+                            initialHttpUrl = initialHttpUrl,
+                            userAgent = ua,
+                            sendHwid = sendHwid,
+                            checkDnsLocally = true,
+                        )
+                    ) {
+                        is SubscriptionFetchOutcome.Ok -> direct
+                        is SubscriptionFetchOutcome.BlockedByPolicy -> error(direct.reason)
+                        is SubscriptionFetchOutcome.NetworkError -> error(direct.reason)
+                    }
+                }
 
-            val headersMap = fetched.headersMap
-            val meta = NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
-                ?: fallbackSubscriptionMetadata(headersMap)
+                raw = fetched.bodyBytes.toString(Charsets.UTF_8)
+                converted = NativeCore.safeConvertSubscription(raw)
+                require(converted.isNotBlank()) { "Converted profile is empty" }
+
+                headersMap = fetched.headersMap
+                meta = NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
+                    ?: fallbackSubscriptionMetadata(headersMap)
+            }
             val headerTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() }
             val headerLogo = meta.profileLogo?.trim()?.takeIf { it.isValidLogoUrl() }
                 ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.takeIf { it.isValidLogoUrl() }
@@ -938,11 +965,15 @@ class AppRepository(private val context: Context) {
     }
 
     @SuppressLint("HardwareIds")
-    private fun computeDeviceHwid(origin: String): String {
+    private fun computeDeviceHwidSalt(): String {
         val androidId = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         }.getOrNull().orEmpty()
-        val keySeed = "qzyrium-android:$androidId:${Build.BOARD}:${Build.MODEL}"
+        return "qzyrium-android:$androidId:${Build.BOARD}:${Build.MODEL}"
+    }
+
+    private fun computeDeviceHwid(origin: String): String {
+        val keySeed = computeDeviceHwidSalt()
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(keySeed.toByteArray(Charsets.UTF_8), "HmacSHA256"))
         val digest = mac.doFinal(origin.toByteArray(Charsets.UTF_8))
