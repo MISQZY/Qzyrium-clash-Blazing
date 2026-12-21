@@ -202,21 +202,35 @@ impl AppState {
                     },
                     |res, s, cx| {
                         if let Some(new_ver) = res {
+                            s.core_version_gen = s.core_version_gen.wrapping_add(1);
                             s.core_version = new_ver.clone();
                             s.core_update_info = None;
                             s.save_settings_patch_then(
                                 json!({ "kernel": { "channel": "local" } }),
                                 cx,
-                                move |_, s, cx| {
+                                move |saved, s, cx| {
                                     s.busy = false;
                                     s.core_installing = false;
                                     s.refresh_running_core_state(cx);
-                                    let msg = cx.t_args(
-                                        "networksettings",
-                                        "coreUpdated",
-                                        &[("version", &new_ver)],
-                                    );
-                                    s.push_toast(msg, ToastKind::Success, cx);
+                                    if saved {
+                                        let msg = cx.t_args(
+                                            "networksettings",
+                                            "coreUpdated",
+                                            &[("version", &new_ver)],
+                                        );
+                                        s.push_toast(msg, ToastKind::Success, cx);
+                                    } else {
+                                        let msg = format!(
+                                            "{} ({})",
+                                            cx.t_args(
+                                                "networksettings",
+                                                "coreUpdated",
+                                                &[("version", &new_ver)],
+                                            ),
+                                            "failed to persist kernel channel 'local'"
+                                        );
+                                        s.push_toast(msg, ToastKind::Warning, cx);
+                                    }
                                     s.drain_pending_reload(cx);
                                     cx.notify();
                                 },
@@ -303,42 +317,69 @@ impl AppState {
         cx.notify();
 
         let ch_for_switch = normalized.clone();
-        self.save_settings_patch_then(
-            json!({ "kernel": { "channel": normalized } }),
+        let ch_for_save = normalized.clone();
+        // Switch and validate the binary FIRST; only persist `kernel.channel` if switching succeeded
+        // (including `"not installed"`, which intentionally selects an uninstalled channel to download).
+        self.spawn_tokio(
             cx,
-            move |saved, s, cx| {
-                if !saved {
-                    s.busy = false;
-                    s.core_installing = false;
-                    s.drain_pending_reload(cx);
-                    cx.notify();
-                    return;
+            move |services| async move {
+                match services.hooks.switch_core_channel(ch_for_switch).await {
+                    Ok(ver) => Ok((Ok(ver), true)),
+                    Err(e) => {
+                        let still_running = services.hooks.is_core_running().await;
+                        Ok((Err(e), still_running))
+                    }
                 }
-                s.spawn_tokio(
-                    cx,
-                    move |services| async move {
-                        services.hooks.switch_core_channel(ch_for_switch).await
-                    },
-                    |res, s, cx| {
+            },
+            move |outer, s, cx| {
+                let (res, still_running) = match outer {
+                    Ok(pair) => pair,
+                    Err(e) => (Err(e), s.core_status == crate::state::CoreState::Running),
+                };
+                match res {
+                    Ok(ver) => {
+                        let is_missing = ver == "not installed";
+                        if !ver.is_empty() {
+                            s.core_version_gen = s.core_version_gen.wrapping_add(1);
+                            s.core_version = ver;
+                        }
+                        s.save_settings_patch_then(
+                            json!({ "kernel": { "channel": ch_for_save } }),
+                            cx,
+                            move |saved, s, cx| {
+                                s.busy = false;
+                                s.core_installing = false;
+                                if !saved {
+                                    s.push_toast(
+                                        "Core channel switched, but failed to persist channel setting"
+                                            .to_string(),
+                                        ToastKind::Warning,
+                                        cx,
+                                    );
+                                } else if is_missing {
+                                    let msg = cx.t("networksettings", "coreChannelNotInstalled");
+                                    s.push_toast(msg, ToastKind::Info, cx);
+                                }
+                                if !is_missing {
+                                    s.refresh_running_core_state(cx);
+                                }
+                                s.drain_pending_reload(cx);
+                                cx.notify();
+                            },
+                        );
+                    }
+                    Err(e) => {
                         s.busy = false;
                         s.core_installing = false;
-                        match res {
-                            Ok(ver) if ver == "not installed" => {
-                                s.core_version = ver;
-                                let msg = cx.t("networksettings", "coreChannelNotInstalled");
-                                s.push_toast(msg, ToastKind::Info, cx);
-                            }
-                            Ok(ver) if !ver.is_empty() => {
-                                s.core_version = ver;
-                                s.refresh_running_core_state(cx);
-                            }
-                            Err(e) => s.push_toast(e.to_string(), ToastKind::Warning, cx),
-                            _ => {}
+                        if !still_running && s.core_status == crate::state::CoreState::Running {
+                            s.core_status = crate::state::CoreState::Stopped;
+                            s.reset_session_state(true, cx);
                         }
+                        s.push_toast(e.to_string(), ToastKind::Warning, cx);
                         s.drain_pending_reload(cx);
                         cx.notify();
-                    },
-                );
+                    }
+                }
             },
         );
     }

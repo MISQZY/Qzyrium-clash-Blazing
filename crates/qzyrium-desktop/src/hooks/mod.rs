@@ -356,7 +356,11 @@ impl DesktopHooks for DesktopBridgeHooks {
     fn prepare_app_update_exit(&self) -> BoxFuture<Result<()>> {
         let this = self.clone();
         Box::pin(async move {
-            let _ = this.shutdown_and_restore_proxy().await;
+            if let Err(e) = this.shutdown_and_restore_proxy().await {
+                this.shutting_down
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                return Err(e);
+            }
             Ok(())
         })
     }

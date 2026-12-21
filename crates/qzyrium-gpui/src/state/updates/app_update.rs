@@ -339,6 +339,17 @@ impl AppState {
                         tracing::warn!("Background app update pre-download failed: {e}");
                     }
                 }
+                // If a newer version was discovered while this download was in flight, start it once.
+                let superseded = s
+                    .app_update_version
+                    .as_deref()
+                    .is_some_and(|v| v != target_version.as_str());
+                let auto_dl = s.settings["general"]["autoDownloadUpdates"]
+                    .as_bool()
+                    .unwrap_or(true);
+                if superseded && auto_dl && !s.has_ready_app_update() {
+                    s.preload_app_update_in_background(cx);
+                }
                 cx.notify();
             },
         );
@@ -370,7 +381,7 @@ impl AppState {
         // Live progress listener for sidebar & settings update buttons
         let progress_cb = spawn_app_update_progress(cx);
 
-        self.spawn_tokio_ok(
+        self.spawn_tokio(
             cx,
             move |services| async move {
                 // Re-verify preloaded installer SHA-256 before launch to prevent TOCTOU tampering;
@@ -435,7 +446,11 @@ impl AppState {
                     #[cfg(target_os = "linux")]
                     let self_replacing = is_linux_self_replacing_appimage(&path);
                     let prepared_exit = if self_replacing {
-                        let _ = services.hooks.prepare_app_update_exit().await;
+                        if let Err(e) = services.hooks.prepare_app_update_exit().await {
+                            services.hooks.cancel_app_update_exit();
+                            let still_running = services.hooks.is_core_running().await;
+                            return Ok((Err(e), Some(still_running)));
+                        }
                         true
                     } else {
                         false
@@ -444,18 +459,24 @@ impl AppState {
                     let launch_res = launch_downloaded_installer(path, relaunch_silent).await;
                     if prepared_exit && !matches!(launch_res, Ok(true)) {
                         services.hooks.cancel_app_update_exit();
+                        let still_running = services.hooks.is_core_running().await;
+                        return Ok((launch_res, Some(still_running)));
                     }
-                    launch_res
+                    Ok((launch_res, None))
                 }
                 #[cfg(not(any(windows, target_os = "linux")))]
                 {
-                    launch_downloaded_installer(path, relaunch_silent).await
+                    Ok((launch_downloaded_installer(path, relaunch_silent).await, None))
                 }
             },
-            |res, s, cx| {
+            |outer, s, cx| {
                 s.app_downloading_update = false;
                 s.app_update_progress = None;
-                if res == Some(true) {
+                let (res, core_running_override) = match outer {
+                    Ok((inner, core_opt)) => (inner, core_opt),
+                    Err(e) => (Err(e), None),
+                };
+                if matches!(res, Ok(true)) {
                     cx.notify();
                     // Close every open GPUI window immediately so the app exits cleanly
                     // without requiring the user to close the window manually.
@@ -467,6 +488,15 @@ impl AppState {
                     }
                     cx.quit();
                     return;
+                }
+                if core_running_override == Some(false)
+                    && s.core_status != crate::state::CoreState::Stopped
+                {
+                    s.core_status = crate::state::CoreState::Stopped;
+                    s.reset_session_state(true, cx);
+                }
+                if let Err(e) = res {
+                    s.push_toast(e.to_string(), ToastKind::Error, cx);
                 }
                 cx.notify();
             },
