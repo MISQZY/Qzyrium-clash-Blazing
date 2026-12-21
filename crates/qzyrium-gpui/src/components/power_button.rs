@@ -7,11 +7,30 @@
 use crate::components::{directed_rotating_icon, lucide_icon, rotating_icon};
 use crate::theme::{QzyriumPalette, ThemeModeKind, mix_hsla};
 use gpui::{
-    App, BoxShadow, ElementId, InteractiveElement, IntoElement, LineCap, LineJoin, ParentElement,
-    PathBuilder, PathStyle, StatefulInteractiveElement, StrokeOptions, Styled, Window, canvas, div,
-    point, prelude::FluentBuilder as _, px,
+    App, BorderStyle, Bounds, BoxShadow, Corners, DispatchPhase, Edges, ElementId,
+    InteractiveElement, IntoElement, LineCap, LineJoin, MouseExitEvent, MouseMoveEvent,
+    ParentElement, PathBuilder, PathStyle, Pixels, Point, StatefulInteractiveElement,
+    StrokeOptions, Styled, Window, canvas, div, point, prelude::FluentBuilder as _, px, quad,
+    size,
 };
+use std::cell::Cell;
 use std::f32::consts::PI;
+use std::rc::Rc;
+
+fn point_in_circle(bounds: Bounds<Pixels>, pos: Point<Pixels>) -> bool {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let d = w.min(h);
+    if d <= 2.0 {
+        return false;
+    }
+    let cx = f32::from(bounds.origin.x) + w * 0.5;
+    let cy = f32::from(bounds.origin.y) + h * 0.5;
+    let r = d * 0.5;
+    let dx = f32::from(pos.x) - cx;
+    let dy = f32::from(pos.y) - cy;
+    (dx * dx + dy * dy) <= r * r
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerButtonVisual {
@@ -104,11 +123,17 @@ pub fn neumorphic_power_button(
     let fg = p.foreground;
     let id_el: ElementId = id.into();
     let spin_id = format!("{id_el:?}-spin");
+    let bounds_cell = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let bounds_canvas = bounds_cell.clone();
+    let bounds_click = bounds_cell;
 
-    // Canvas paints the crisp tapered top-left neon rim arc + bold round-capped power symbol
+    // Canvas paints the drop shadow, circular matte face, quiet border, tapered top-left
+    // neon rim arc ON TOP of the border, and bold round-capped power symbol — all driven by
+    // the exact circular hitbox state.
     let surface_canvas = canvas(
         |bounds, window, _cx| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
         move |bounds, hitbox, window, _cx| {
+            bounds_canvas.set(bounds);
             let w = f32::from(bounds.size.width);
             let h = f32::from(bounds.size.height);
             let d = w.min(h);
@@ -119,7 +144,59 @@ pub fn neumorphic_power_button(
             let cy = f32::from(bounds.origin.y) + h * 0.5;
             let radius = d * 0.5;
 
-            let hovered = !switching && hitbox.is_hovered(window);
+            let inside_circle = point_in_circle(bounds, window.mouse_position());
+            let hovered = !switching
+                && !window.last_input_was_touch()
+                && hitbox.is_hovered(window)
+                && inside_circle;
+
+            let current_view = window.current_view();
+            let hb_move = hitbox.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let next = !switching
+                        && !window.last_input_was_touch()
+                        && hb_move.is_hovered(window)
+                        && point_in_circle(bounds, ev.position);
+                    if next != hovered {
+                        cx.notify(current_view);
+                    }
+                }
+            });
+            if hovered {
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        cx.notify(current_view);
+                    }
+                });
+                window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
+            } else if switching && hitbox.is_hovered(window) && inside_circle {
+                window.set_cursor_style(gpui::CursorStyle::OperationNotAllowed, &hitbox);
+            }
+
+            let circle_bounds = Bounds::new(
+                point(px(cx - radius), px(cy - radius)),
+                size(px(d), px(d)),
+            );
+            let circle_corners = Corners::all(px(radius));
+
+            let shadows = if hovered {
+                &shadows_hover
+            } else {
+                &shadows_rest
+            };
+            if !shadows.is_empty() {
+                window.paint_drop_shadows(circle_bounds, circle_corners, shadows);
+            }
+
+            window.paint_quad(quad(
+                circle_bounds,
+                circle_corners,
+                if hovered { hover_bg } else { face_bg },
+                Edges::all(px(1.0)),
+                if hovered { hover_border } else { rim_border },
+                BorderStyle::Solid,
+            ));
 
             // --- 1. Tapered top-left neon rim arc (148° -> 312°, peaking sharply at 230° top-left) ---
             let (arc_color, core_alpha, bloom_alpha) = match state {
@@ -298,25 +375,18 @@ pub fn neumorphic_power_button(
         .size(px(diameter))
         .flex_shrink_0()
         .rounded_full()
-        .border_1()
-        .border_color(rim_border)
-        .bg(face_bg)
-        .shadow(shadows_rest)
         .flex()
         .items_center()
         .justify_center()
-        .cursor(if switching {
-            gpui::CursorStyle::OperationNotAllowed
-        } else {
-            gpui::CursorStyle::PointingHand
-        })
         .when(!switching, |el| {
-            el.hover(move |st| {
-                st.bg(hover_bg)
-                    .border_color(hover_border)
-                    .shadow(shadows_hover)
+            el.on_click(move |ev, window, cx| {
+                if matches!(ev, gpui::ClickEvent::Mouse(_))
+                    && !point_in_circle(bounds_click.get(), ev.position())
+                {
+                    return;
+                }
+                on_click(window, cx);
             })
-            .on_click(move |_, window, cx| on_click(window, cx))
         })
         .when_some(extra_child, |el, child| el.child(child))
         .child(surface_canvas)
@@ -341,4 +411,24 @@ pub fn neumorphic_power_button(
             };
             el.child(spinner)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::point_in_circle;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn point_in_circle_accepts_circle_and_rejects_square_corners() {
+        let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(100.0), px(100.0)));
+        assert!(point_in_circle(bounds, point(px(60.0), px(70.0))));
+        assert!(point_in_circle(bounds, point(px(10.0), px(70.0))));
+        assert!(point_in_circle(bounds, point(px(60.0), px(20.0))));
+        // Square bounding box corners lie outside the inscribed circle.
+        assert!(!point_in_circle(bounds, point(px(12.0), px(22.0))));
+        assert!(!point_in_circle(bounds, point(px(108.0), px(118.0))));
+        // Degenerate bounds always return false.
+        let tiny = Bounds::new(point(px(0.0), px(0.0)), size(px(2.0), px(2.0)));
+        assert!(!point_in_circle(tiny, point(px(1.0), px(1.0))));
+    }
 }
