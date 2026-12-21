@@ -355,7 +355,7 @@ fun SplitTunnelAppsDialog(
     selectedPackages: Set<String>,
     installedApps: List<InstalledAppItem>,
     loadingInstalledApps: Boolean,
-    onTogglePackage: (String) -> Unit,
+    onApplyPackages: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
     onReloadApps: () -> Unit = {},
 ) {
@@ -366,11 +366,21 @@ fun SplitTunnelAppsDialog(
     var activeFilter by remember(isTv) {
         mutableStateOf(if (isTv) SplitAppFilter.ALL else SplitAppFilter.USER)
     }
+    // Keep edits in a local draft so toggling multiple apps produces a single VPN reload on Apply.
+    var draftSelected by remember(selectedPackages) { mutableStateOf(selectedPackages) }
     // Snapshot initial selection order on open so toggling checkboxes never jumps rows mid-interaction.
     val initialSelected = remember { selectedPackages }
     // Snapshot selection when switching into the SELECTED tab so unchecked rows stay visible
     // during the current visit and can be re-checked cleanly.
     var tabSelected by remember { mutableStateOf(selectedPackages) }
+
+    val toggleDraftPackage: (String) -> Unit = { pkg ->
+        draftSelected = if (pkg in draftSelected) {
+            draftSelected - pkg
+        } else {
+            draftSelected + pkg
+        }
+    }
 
     // Automatically reload if list was evicted by onTrimMemory while dialog remained open
     LaunchedEffect(installedApps.isEmpty()) {
@@ -379,28 +389,28 @@ fun SplitTunnelAppsDialog(
         }
     }
 
-    val visibleApps = remember(installedApps, appSearch, activeFilter, selectedPackages, initialSelected, tabSelected) {
+    val visibleApps = remember(installedApps, appSearch, activeFilter, draftSelected, initialSelected, tabSelected) {
         filterSplitTunnelApps(
             installedApps = installedApps,
             query = appSearch,
             filter = activeFilter,
-            selectedPackages = selectedPackages,
+            selectedPackages = draftSelected,
             initialSelected = initialSelected,
             tabSelected = tabSelected,
         )
     }
 
-    val stalePackages = remember(installedApps, selectedPackages) {
-        findStaleSplitTunnelPackages(installedApps, selectedPackages)
+    val stalePackages = remember(installedApps, draftSelected) {
+        findStaleSplitTunnelPackages(installedApps, draftSelected)
     }
 
-    val visibleStaleInSelected = remember(installedApps, selectedPackages, tabSelected, activeFilter, appSearch) {
+    val visibleStaleInSelected = remember(installedApps, draftSelected, tabSelected, activeFilter, appSearch) {
         if (activeFilter != SplitAppFilter.SELECTED || installedApps.isEmpty()) {
             emptyList()
         } else {
             val installedSet = installedApps.mapTo(HashSet(installedApps.size)) { it.packageName }
             val q = appSearch.trim().lowercase()
-            (selectedPackages + tabSelected)
+            (draftSelected + tabSelected)
                 .filter { pkg -> pkg !in installedSet && (q.isEmpty() || pkg.lowercase().contains(q)) }
                 .sorted()
         }
@@ -413,6 +423,11 @@ fun SplitTunnelAppsDialog(
             tr("Приложения через VPN", "VPN-Only Apps")
         },
         onDismiss = onDismiss,
+        primaryActionLabel = tr("Применить", "Apply"),
+        onPrimaryAction = {
+            onApplyPackages(draftSelected)
+            onDismiss()
+        },
         maxWidth = 520.dp,
         scrollable = false,
     ) {
@@ -426,7 +441,7 @@ fun SplitTunnelAppsDialog(
         val filterChips = listOf(
             SplitAppFilter.USER to tr("Пользовательские", "User"),
             SplitAppFilter.ALL to tr("Все", "All"),
-            SplitAppFilter.SELECTED to "${tr("Выбранные", "Selected")} (${selectedPackages.size})",
+            SplitAppFilter.SELECTED to "${tr("Выбранные", "Selected")} (${draftSelected.size})",
             SplitAppFilter.SYSTEM to tr("Системные", "System"),
         )
         LazyRow(
@@ -439,7 +454,7 @@ fun SplitTunnelAppsDialog(
                     active = activeFilter == chipFilter,
                     onClick = {
                         if (chipFilter == SplitAppFilter.SELECTED) {
-                            tabSelected = selectedPackages
+                            tabSelected = draftSelected
                         }
                         activeFilter = chipFilter
                     },
@@ -456,7 +471,7 @@ fun SplitTunnelAppsDialog(
                 active = false,
                 accentColor = c.destructive,
                 onClick = {
-                    stalePackages.forEach(onTogglePackage)
+                    draftSelected = draftSelected - stalePackages.toSet()
                 },
             )
         }
@@ -481,11 +496,11 @@ fun SplitTunnelAppsDialog(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(visibleApps, key = { it.packageName }) { app ->
-                    val checked = app.packageName in selectedPackages
+                    val checked = app.packageName in draftSelected
                     Row(
                         modifier = Modifier
                             .tvFocusableListRow(
-                                onClick = { onTogglePackage(app.packageName) },
+                                onClick = { toggleDraftPackage(app.packageName) },
                                 cornerRadius = 8.dp,
                                 baseColor = if (checked) c.primarySoft.copy(alpha = 0.55f) else Color.Transparent,
                                 surfaceColor = c.popover,
@@ -524,11 +539,11 @@ fun SplitTunnelAppsDialog(
                     }
                 }
                 items(visibleStaleInSelected, key = { "stale:$it" }) { pkg ->
-                    val checked = pkg in selectedPackages
+                    val checked = pkg in draftSelected
                     Row(
                         modifier = Modifier
                             .tvFocusableListRow(
-                                onClick = { onTogglePackage(pkg) },
+                                onClick = { toggleDraftPackage(pkg) },
                                 cornerRadius = 8.dp,
                                 baseColor = if (checked) c.primarySoft.copy(alpha = 0.4f) else Color.Transparent,
                                 surfaceColor = c.popover,

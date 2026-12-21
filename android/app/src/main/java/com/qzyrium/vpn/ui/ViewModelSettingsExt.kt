@@ -269,8 +269,7 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String, password: Str
                 if (settings != loadedSettings) {
                     repository.saveSettings(settings)
                 }
-                val ver = settingsVersion.incrementAndGet()
-                lastPersistedSettingsVersion = ver
+                settingsCoalescer.markExternallyPersisted()
                 invalidateProfileYamlCache(clearGlobeSignature = true)
                 val (activeId, profiles) = repository.loadProfiles()
                 if (!_uiState.value.vpn.state.isActive) {
@@ -304,13 +303,27 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String, password: Str
 }
 
 internal fun QzyriumViewModel.performToggleSplitTunnelPackage(pkg: String) {
-    updateSettings(reloadVpn = true) { cur ->
+    updateSettings(
+        reloadVpn = _uiState.value.settings.enableTun &&
+            _uiState.value.settings.splitTunnelMode != com.qzyrium.vpn.data.SplitTunnelMode.DISABLED,
+    ) { cur ->
         val next = if (pkg in cur.splitTunnelPackages) {
             cur.splitTunnelPackages - pkg
         } else {
             cur.splitTunnelPackages + pkg
         }
         cur.copy(splitTunnelPackages = next)
+    }
+}
+
+internal fun QzyriumViewModel.performSetSplitTunnelPackages(packages: Set<String>) {
+    val curSettings = _uiState.value.settings
+    if (curSettings.splitTunnelPackages == packages) return
+    updateSettings(
+        reloadVpn = curSettings.enableTun &&
+            curSettings.splitTunnelMode != com.qzyrium.vpn.data.SplitTunnelMode.DISABLED,
+    ) { cur ->
+        cur.copy(splitTunnelPackages = packages)
     }
 }
 
@@ -332,27 +345,23 @@ internal fun QzyriumViewModel.updateSettings(
     transform: (AppSettings) -> AppSettings,
 ) {
     var nextSettings: AppSettings? = null
+    var changed = false
     _uiState.update { cur ->
         val updated = transform(cur.settings)
-        nextSettings = updated
-        cur.copy(settings = updated)
+        if (updated == cur.settings) {
+            changed = false
+            nextSettings = null
+            cur
+        } else {
+            changed = true
+            nextSettings = updated
+            cur.copy(settings = updated)
+        }
     }
+    if (!changed) return
     val toPersist = nextSettings ?: return
     if (!_uiState.value.vpn.state.isActive) {
         apiClient.port = toPersist.controllerPort
     }
-    val version = settingsVersion.incrementAndGet()
-    viewModelScope.launch(Dispatchers.IO) {
-        settingsPersistMutex.withLock {
-            if (version > lastPersistedSettingsVersion) {
-                val latestVersion = settingsVersion.get()
-                val latestSettings = _uiState.value.settings
-                repository.saveSettings(latestSettings)
-                lastPersistedSettingsVersion = latestVersion
-            }
-        }
-        if (reloadVpn && _uiState.value.vpn.state.isActive) {
-            QzyriumVpnService.reloadVpn(getApplication())
-        }
-    }
+    settingsCoalescer.enqueue(reloadVpn = reloadVpn)
 }

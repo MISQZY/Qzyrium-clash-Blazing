@@ -11,6 +11,7 @@ import com.qzyrium.vpn.data.TrafficSample
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -30,6 +32,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 /**
@@ -41,6 +44,12 @@ class MihomoApiClient(
 ) {
     companion object {
         @Serializable
+        private data class ConnectionsTotalsEnvelope(
+            val downloadTotal: Long = 0L,
+            val uploadTotal: Long = 0L,
+        )
+
+        @Serializable
         private data class ConnectionsChainsEnvelope(
             val connections: List<ConnectionChainOnly>? = null,
         )
@@ -50,13 +59,46 @@ class MihomoApiClient(
             val chains: List<String>? = null,
         )
 
-        /**
-         * Lightweight streaming parser for `/connections` that skips all metadata fields and
-         * allocates only each connection's non-empty `chains` list.
-         */
-        internal fun parseConnectionChainsJson(body: String): List<List<String>> {
-            val envelope = JsonFormats.Default.decodeFromString<ConnectionsChainsEnvelope>(body)
-            val conns = envelope.connections ?: return emptyList()
+        @Serializable
+        private data class ConnectionMetadataWire(
+            val host: String = "",
+            val destinationIP: String = "",
+            val destinationPort: String = "",
+            val sourceIP: String = "",
+            val sourcePort: String = "",
+            val network: String = "tcp",
+            val type: String = "",
+            val processPath: String = "",
+            val process: String = "",
+        )
+
+        @Serializable
+        private data class ConnectionItemWire(
+            val id: String = "",
+            val metadata: ConnectionMetadataWire? = null,
+            val rule: String = "",
+            val rulePayload: String = "",
+            val start: String = "",
+            val chains: List<String> = emptyList(),
+            val download: Long = 0L,
+            val upload: Long = 0L,
+        )
+
+        @Serializable
+        private data class ConnectionsSnapshotEnvelope(
+            val downloadTotal: Long = 0L,
+            val uploadTotal: Long = 0L,
+            val connections: List<ConnectionItemWire>? = null,
+        )
+
+        @OptIn(ExperimentalSerializationApi::class)
+        internal fun parseTrafficTotalsStream(input: InputStream): Pair<Long, Long> {
+            val env = JsonFormats.Default.decodeFromStream<ConnectionsTotalsEnvelope>(input)
+            return env.downloadTotal to env.uploadTotal
+        }
+
+        private fun extractNonEmptyChains(conns: List<ConnectionChainOnly>?): List<List<String>> {
+            if (conns.isNullOrEmpty()) return emptyList()
             val out = ArrayList<List<String>>(conns.size)
             for (conn in conns) {
                 val chains = conn.chains
@@ -65,6 +107,60 @@ class MihomoApiClient(
                 }
             }
             return out
+        }
+
+        /**
+         * Lightweight streaming parser for `/connections` that skips all metadata fields and
+         * allocates only each connection's non-empty `chains` list.
+         */
+        @OptIn(ExperimentalSerializationApi::class)
+        internal fun parseConnectionChainsStream(input: InputStream): List<List<String>> {
+            val envelope = JsonFormats.Default.decodeFromStream<ConnectionsChainsEnvelope>(input)
+            return extractNonEmptyChains(envelope.connections)
+        }
+
+        internal fun parseConnectionChainsJson(body: String): List<List<String>> {
+            val envelope = JsonFormats.Default.decodeFromString<ConnectionsChainsEnvelope>(body)
+            return extractNonEmptyChains(envelope.connections)
+        }
+
+        @OptIn(ExperimentalSerializationApi::class)
+        internal fun parseConnectionsSnapshotStream(
+            input: InputStream,
+        ): Triple<Long, Long, List<ConnectionEntry>> {
+            val root = JsonFormats.Default.decodeFromStream<ConnectionsSnapshotEnvelope>(input)
+            val arr = root.connections ?: return Triple(root.downloadTotal, root.uploadTotal, emptyList())
+            val items = ArrayList<ConnectionEntry>(arr.size)
+            for (o in arr) {
+                val meta = o.metadata
+                val destIp = meta?.destinationIP.orEmpty()
+                val host = meta?.host.orEmpty().ifBlank { destIp }
+                val process = meta?.processPath?.takeIf { it.isNotBlank() } ?: meta?.process.orEmpty()
+                val ruleType = o.rule
+                val rulePayload = o.rulePayload
+                val rule = if (rulePayload.isNotBlank()) "$ruleType($rulePayload)" else ruleType
+                items.add(
+                    ConnectionEntry(
+                        id = o.id,
+                        host = host,
+                        destinationIp = destIp,
+                        destinationPort = meta?.destinationPort.orEmpty(),
+                        sourceIp = meta?.sourceIP.orEmpty(),
+                        sourcePort = meta?.sourcePort.orEmpty(),
+                        network = meta?.network?.ifBlank { "tcp" } ?: "tcp",
+                        connType = meta?.type.orEmpty(),
+                        process = process,
+                        rule = rule,
+                        ruleName = ruleType,
+                        rulePayload = rulePayload,
+                        startTime = o.start,
+                        chains = o.chains,
+                        download = o.download,
+                        upload = o.upload,
+                    ),
+                )
+            }
+            return Triple(root.downloadTotal, root.uploadTotal, items)
         }
     }
 
@@ -112,10 +208,22 @@ class MihomoApiClient(
     private fun requestBuilder(vararg segments: String): Request.Builder =
         requestBuilder(loopbackUrl(port, *segments))
 
-    private fun delayUrl(prefix: String, target: String, testUrl: String, timeoutMs: Int): HttpUrl =
+    private fun delayUrl(
+        prefix: String,
+        target: String,
+        testUrl: String,
+        timeoutMs: Int,
+        expectedStatus: String? = null,
+    ): HttpUrl =
         loopbackUrl(port, prefix, target, "delay").newBuilder()
             .addQueryParameter("url", testUrl)
             .addQueryParameter("timeout", timeoutMs.toString())
+            .apply {
+                val expected = expectedStatus?.trim()?.takeIf { it.isNotEmpty() }
+                if (expected != null) {
+                    addQueryParameter("expected", expected)
+                }
+            }
             .build()
 
     private suspend fun <T> executeRequest(
@@ -187,6 +295,12 @@ class MihomoApiClient(
             val icon = (obj["icon"] as? JsonPrimitive)?.contentOrNull
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
+            val testUrl = (obj["testUrl"] as? JsonPrimitive)?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val expectedStatus = (obj["expectedStatus"] as? JsonPrimitive)?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
             val history = obj["history"] as? JsonArray
             val delay = ((history?.lastOrNull() as? JsonObject)?.get("delay") as? JsonPrimitive)?.intOrNull
 
@@ -198,6 +312,8 @@ class MihomoApiClient(
                     all = all,
                     icon = icon,
                     hidden = hidden,
+                    testUrl = testUrl,
+                    expectedStatus = expectedStatus,
                 )
             }
             nodes[name] = ProxyNodeInfo(
@@ -238,9 +354,11 @@ class MihomoApiClient(
         node: String,
         testUrl: String,
         timeoutMs: Int,
+        expectedStatus: String? = null,
     ): Int? = executeJson(
-        request = requestBuilder(delayUrl("proxies", node, testUrl, timeoutMs)).get().build(),
+        request = requestBuilder(delayUrl("proxies", node, testUrl, timeoutMs, expectedStatus)).get().build(),
         default = null,
+        httpClient = groupDelayClient,
     ) { obj ->
         (obj["delay"] as? JsonPrimitive)?.intOrNull
     }
@@ -339,18 +457,17 @@ class MihomoApiClient(
     suspend fun refreshRuleProvider(name: String): Boolean =
         putProvider(port, secret, "rules", name)
 
-    suspend fun getTrafficTotals(): Pair<Long, Long>? = executeJson(
+    suspend fun getTrafficTotals(): Pair<Long, Long>? = executeRequest(
         request = requestBuilder("connections").get().build(),
         default = null,
-    ) { root ->
-        val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-        val ulTotal = (root["uploadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-        dlTotal to ulTotal
+    ) { resp ->
+        if (!resp.isSuccessful) return@executeRequest null
+        resp.body?.byteStream()?.use(::parseTrafficTotalsStream)
     }
 
     /**
-     * Lightweight `/connections` query that extracts only each connection's `chains` array
-     * without allocating full [ConnectionEntry] metadata objects or a full JSON DOM tree.
+     * Lightweight `/connections` query that streams directly from the socket and extracts only
+     * each connection's `chains` array without buffering the full response String or DOM tree.
      */
     suspend fun getConnectionChains(
         port: Int = this.port,
@@ -359,57 +476,17 @@ class MihomoApiClient(
         val request = requestBuilder(loopbackUrl(port, "connections"), secret).get().build()
         return executeRequest(request, default = emptyList()) { resp ->
             if (!resp.isSuccessful) return@executeRequest emptyList()
-            val body = resp.body?.string() ?: return@executeRequest emptyList()
-            parseConnectionChainsJson(body)
+            resp.body?.byteStream()?.use(::parseConnectionChainsStream) ?: emptyList()
         }
     }
 
-    suspend fun getConnections(): Triple<Long, Long, List<ConnectionEntry>> = executeJson(
+    suspend fun getConnections(): Triple<Long, Long, List<ConnectionEntry>> = executeRequest(
         request = requestBuilder("connections").get().build(),
         default = Triple(0L, 0L, emptyList()),
-    ) { root ->
-        val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-        val ulTotal = (root["uploadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-        val arr = root["connections"] as? JsonArray ?: return@executeJson Triple(dlTotal, ulTotal, emptyList())
-        val items = arr.mapNotNull { el ->
-            val o = el as? JsonObject ?: return@mapNotNull null
-            val meta = o["metadata"] as? JsonObject
-            val host = (meta?.get("host") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val destIp = (meta?.get("destinationIP") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val destPort = (meta?.get("destinationPort") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val sourceIp = (meta?.get("sourceIP") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val sourcePort = (meta?.get("sourcePort") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val network = (meta?.get("network") as? JsonPrimitive)?.contentOrNull ?: "tcp"
-            val connType = (meta?.get("type") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val process = (meta?.get("processPath") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: (meta?.get("process") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val ruleType = (o["rule"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val rulePayload = (o["rulePayload"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val rule = if (rulePayload.isNotBlank()) "$ruleType($rulePayload)" else ruleType
-            val startTime = (o["start"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val chains = (o["chains"] as? JsonArray)?.mapNotNull { c ->
-                (c as? JsonPrimitive)?.contentOrNull
-            } ?: emptyList()
-            ConnectionEntry(
-                id = (o["id"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                host = host.ifBlank { destIp },
-                destinationIp = destIp,
-                destinationPort = destPort,
-                sourceIp = sourceIp,
-                sourcePort = sourcePort,
-                network = network,
-                connType = connType,
-                process = process,
-                rule = rule,
-                ruleName = ruleType,
-                rulePayload = rulePayload,
-                startTime = startTime,
-                chains = chains,
-                download = (o["download"] as? JsonPrimitive)?.longOrNull ?: 0L,
-                upload = (o["upload"] as? JsonPrimitive)?.longOrNull ?: 0L,
-            )
-        }
-        Triple(dlTotal, ulTotal, items)
+    ) { resp ->
+        if (!resp.isSuccessful) return@executeRequest Triple(0L, 0L, emptyList())
+        resp.body?.byteStream()?.use(::parseConnectionsSnapshotStream)
+            ?: Triple(0L, 0L, emptyList())
     }
 
     suspend fun closeConnection(id: String) {

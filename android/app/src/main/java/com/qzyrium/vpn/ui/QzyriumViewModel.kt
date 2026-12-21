@@ -164,10 +164,22 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val tvServerMutex = Mutex()
     internal val settingsPersistMutex = Mutex()
     internal val rulesPersistMutex = Mutex()
-    internal val settingsVersion = AtomicLong(0L)
-    internal var lastPersistedSettingsVersion = 0L
+    internal val settingsCoalescer by lazy {
+        SettingsPersistCoalescer(
+            scope = viewModelScope,
+            persistMutex = settingsPersistMutex,
+            saveLatest = { latest -> repository.saveSettings(latest) },
+            latestSettings = { _uiState.value.settings },
+            isVpnActive = { _uiState.value.vpn.state.isActive },
+            reloadVpn = { QzyriumVpnService.reloadVpn(getApplication()) },
+        )
+    }
     internal val rulesSaveVersions = ConcurrentHashMap<String, AtomicLong>()
     internal val proxySelectJobs = ConcurrentHashMap<String, Job>()
+    internal val proxyDelayRunner = BoundedProxyDelayRunner()
+    internal var allGroupsDelayJob: Job? = null
+    internal val groupDelayJobs = ConcurrentHashMap<String, Job>()
+    internal val manualDelayProbeCount = AtomicLong(0L)
     internal val activeImportCount = AtomicInteger(0)
 
     @Volatile
@@ -197,6 +209,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal var cachedProfileYamlText: String = ""
     @Volatile
     internal var lastGlobeResolveSignature: Int = 0
+    @Volatile
+    internal var dashboardGlobeVisible: Boolean = true
+    internal val globeUnchangedPolls = AtomicInteger(0)
     @Volatile
     internal var initialUpdateCheckSucceeded: Boolean = false
 
@@ -277,7 +292,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     apiClient.port = settings.controllerPort
                 }
                 _uiState.update { cur ->
-                    val effectiveSettings = if (settingsVersion.get() > 0L) cur.settings else settings
+                    val effectiveSettings = if (settingsCoalescer.currentVersion > 0L) cur.settings else settings
                     cur.copy(
                         initialDataLoaded = true,
                         settings = effectiveSettings,
@@ -349,6 +364,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     }
                 } else if (snap.state != VpnConnectionState.CONNECTED && wasConnected) {
                     lastConnectedSessionKey = null
+                    cancelAllDelayTests()
                     connectionsPollJob?.cancel()
                     connectionsPollJob = null
                     globePollJob?.cancel()
@@ -451,8 +467,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             loadingAppsJob = null
             serviceCheckJob?.cancel()
             serviceCheckJob = null
+            cancelAllDelayTests()
             stopLogsCollection()
             syncTrafficSubscription()
+            settingsCoalescer.flushPendingReloadNow()
             VpnIpcClient.unbind(getApplication())
             // Release transient UI lists and idle HTTP sockets while backgrounded to minimize RAM.
             // Preserve paused logs so resuming doesn't permanently wipe the user's paused log view.
@@ -669,10 +687,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             VpnIpcClient.notifyModeChanged(mode)
             viewModelScope.launch {
                 apiClient.setMode(mode)
+                globeUnchangedPolls.set(0)
                 recomputeGlobeLocations()
             }
         }
     }
+
+    fun setDashboardGlobeVisible(visible: Boolean) = performSetDashboardGlobeVisible(visible)
 
     fun toggleLogsPaused() {
         val nextPaused = !_uiState.value.logsPaused
@@ -734,6 +755,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun selectProxyNode(groupName: String, nodeName: String) = performSelectProxyNode(groupName, nodeName)
     fun testGroupDelays(groupName: String) = performTestGroupDelays(groupName)
     fun testAllGroupsDelays() = performTestAllGroupsDelays()
+    fun cancelAllDelayTests() = performCancelAllDelayTests()
     fun refreshLiveProxies() = performRefreshLiveProxies()
     fun openProvidersModal() = performOpenProvidersModal()
     fun closeProvidersModal() = performCloseProvidersModal()
@@ -822,7 +844,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun setAutoConnectOnBoot(enabled: Boolean) = updateSettings { it.copy(autoConnectOnBoot = enabled) }
     fun setAutoUpdateProfiles(enabled: Boolean) = updateSettings { it.copy(autoUpdateProfiles = enabled) }
     fun setTvOverscan(enabled: Boolean) = updateSettings { it.copy(tvOverscanPadding = enabled) }
-    fun setSplitTunnelMode(mode: SplitTunnelMode) = updateSettings(reloadVpn = true) { it.copy(splitTunnelMode = mode) }
+    fun setSplitTunnelMode(mode: SplitTunnelMode) = updateSettings(
+        reloadVpn = _uiState.value.settings.enableTun,
+    ) { it.copy(splitTunnelMode = mode) }
     fun setDnsOverride(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(dnsOverrideEnabled = enabled) }
     fun setDnsFakeIp(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(dnsFakeIp = enabled) }
     fun setSnifferOverride(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(snifferOverrideEnabled = enabled) }
@@ -843,6 +867,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun updateGeoDatabase(kind: GeoDatabaseKind) = performUpdateGeoDatabase(kind)
     fun refreshGeoFileSizes() = performRefreshGeoFileSizes()
     fun toggleSplitTunnelPackage(pkg: String) = performToggleSplitTunnelPackage(pkg)
+    fun setSplitTunnelPackages(packages: Set<String>) = performSetSplitTunnelPackages(packages)
     fun loadInstalledApps() = performLoadInstalledApps()
 
     // --- App Updates (ViewModelUpdaterExt.kt) ---
@@ -865,6 +890,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         autoUpdateJob?.cancel()
         proxySelectJobs.values.forEach { it.cancel() }
         proxySelectJobs.clear()
+        cancelAllDelayTests()
+        settingsCoalescer.flushPendingReloadNow()
         VpnIpcClient.unbind(getApplication())
         clearPendingBackup()
         tvServer?.stop()

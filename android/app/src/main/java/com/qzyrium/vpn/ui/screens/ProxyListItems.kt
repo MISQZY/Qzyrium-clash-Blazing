@@ -292,8 +292,8 @@ private fun GroupPingButton(
         else -> c.muted.copy(alpha = 0.65f)
     }
     val tint = if (focused || isTesting) c.primary else c.mutedForeground
-    val onClick = remember(groupName, isTesting, onTestGroup) {
-        { if (!isTesting) onTestGroup(groupName) }
+    val onClick = remember(groupName, onTestGroup) {
+        { onTestGroup(groupName) }
     }
     val baseMod = Modifier.size(if (isTv) 40.dp else 34.dp)
     val interactiveMod = if (isTv) {
@@ -320,7 +320,11 @@ private fun GroupPingButton(
     ) {
         Icon(
             imageVector = if (isTesting) Icons.Rounded.Sync else Icons.Rounded.Bolt,
-            contentDescription = tr("Тест пинга группы", "Test group latency"),
+            contentDescription = if (isTesting) {
+                tr("Остановить тест пинга группы", "Cancel group latency test")
+            } else {
+                tr("Тест пинга группы", "Test group latency")
+            },
             tint = tint,
             modifier = Modifier
                 .size(18.dp)

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -73,7 +74,15 @@ fun DashboardScreen(
     onNavigate: (NavDestination) -> Unit,
     onSetSheetCollapsed: (Boolean) -> Unit,
     onOpenTvImport: () -> Unit,
+    onGlobeVisibilityChanged: (Boolean) -> Unit = {},
 ) {
+    DisposableEffect(Unit) {
+        onGlobeVisibilityChanged(true)
+        onDispose {
+            onGlobeVisibilityChanged(false)
+        }
+    }
+
     // Isolate DashboardScreenContent from unrelated 1-second connection/log/rules ticks in QzyriumUiState.
     val activeProfile = state.activeProfile
     val connected = state.vpn.state == VpnConnectionState.CONNECTED

@@ -368,6 +368,7 @@ internal fun QzyriumDestinationContent(
                 viewModel.selectDestination(NavDestination.PROFILES)
                 viewModel.startTvWebImport()
             },
+            onGlobeVisibilityChanged = viewModel::setDashboardGlobeVisible,
         )
         NavDestination.PROXIES -> ProxiesScreen(
             state = state,
@@ -411,7 +412,7 @@ internal fun QzyriumDestinationContent(
             onSelectMode = viewModel::setRoutingMode,
             onTogglePreset = viewModel::toggleRulePreset,
             onSetSplitMode = viewModel::setSplitTunnelMode,
-            onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
+            onApplySplitPackages = viewModel::setSplitTunnelPackages,
             onLoadInstalledApps = viewModel::loadInstalledApps,
             onAddRule = viewModel::addCustomRule,
             onUpdateRule = viewModel::updateCustomRule,
@@ -448,7 +449,7 @@ internal fun QzyriumDestinationContent(
             onSetAutoUpdateProfiles = viewModel::setAutoUpdateProfiles,
             onSetTvOverscan = viewModel::setTvOverscan,
             onSetSplitMode = viewModel::setSplitTunnelMode,
-            onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
+            onApplySplitPackages = viewModel::setSplitTunnelPackages,
             onLoadInstalledApps = viewModel::loadInstalledApps,
             onSetDnsOverride = viewModel::setDnsOverride,
             onSetDnsFakeIp = viewModel::setDnsFakeIp,

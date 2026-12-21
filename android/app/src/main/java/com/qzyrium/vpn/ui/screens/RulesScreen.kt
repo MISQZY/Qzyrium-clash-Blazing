@@ -68,7 +68,7 @@ fun RulesScreen(
     onSelectMode: (RoutingMode) -> Unit,
     onTogglePreset: (presetId: String, rules: List<Triple<String, String, String>>) -> Unit,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
-    onToggleSplitPackage: (String) -> Unit,
+    onApplySplitPackages: (Set<String>) -> Unit,
     onLoadInstalledApps: () -> Unit,
     onAddRule: (action: String, ruleType: String, payload: String, target: String) -> Boolean,
     onUpdateRule: (ruleId: String, ruleType: String, payload: String, target: String, position: String) -> Boolean,
@@ -186,7 +186,7 @@ fun RulesScreen(
             selectedPackages = state.settings.splitTunnelPackages,
             installedApps = state.installedApps,
             loadingInstalledApps = state.loadingInstalledApps,
-            onTogglePackage = onToggleSplitPackage,
+            onApplyPackages = onApplySplitPackages,
             onReloadApps = onLoadInstalledApps,
             onDismiss = { showAppsDialog = false },
         )

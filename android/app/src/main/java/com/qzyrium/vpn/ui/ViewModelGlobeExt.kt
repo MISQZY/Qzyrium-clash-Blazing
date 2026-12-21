@@ -168,15 +168,77 @@ private suspend fun fetchOriginEndpoint(
     null
 }
 
-internal fun QzyriumViewModel.startDashboardGlobePolling() {
+internal object GlobePollPolicy {
+    const val BASE_INTERVAL_MS: Long = 10_000L
+    const val INITIAL_RESUME_STAGGER_MS: Long = 1_500L
+
+    fun nextIntervalMs(consecutiveUnchangedPolls: Int): Long = when {
+        consecutiveUnchangedPolls <= 0 -> BASE_INTERVAL_MS
+        consecutiveUnchangedPolls == 1 -> 20_000L
+        consecutiveUnchangedPolls == 2 -> 30_000L
+        else -> 60_000L
+    }
+}
+
+internal fun QzyriumViewModel.performSetDashboardGlobeVisible(visible: Boolean) {
+    dashboardGlobeVisible = visible
+    if (!visible) {
+        globePollJob?.cancel()
+        globePollJob = null
+    } else if (
+        appInForeground &&
+        _uiState.value.activeDestination == NavDestination.DASHBOARD &&
+        _uiState.value.vpn.state == VpnConnectionState.CONNECTED &&
+        globePollJob?.isActive != true
+    ) {
+        startDashboardGlobePolling(staggerInitial = true)
+    }
+}
+
+internal fun QzyriumViewModel.startDashboardGlobePolling(staggerInitial: Boolean = true) {
     globePollJob?.cancel()
+    if (!appInForeground || !dashboardGlobeVisible || _uiState.value.activeDestination != NavDestination.DASHBOARD) {
+        globePollJob = null
+        return
+    }
     globePollJob = viewModelScope.launch {
-        while (isActive && appInForeground && _uiState.value.activeDestination == NavDestination.DASHBOARD) {
+        if (staggerInitial) {
+            delay(GlobePollPolicy.INITIAL_RESUME_STAGGER_MS)
+        }
+        var lastPollSignature: Int? = null
+        globeUnchangedPolls.set(0)
+        while (
+            isActive &&
+            appInForeground &&
+            dashboardGlobeVisible &&
+            _uiState.value.activeDestination == NavDestination.DASHBOARD
+        ) {
             if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
                 val chains = apiClient.getConnectionChains(apiClient.port, apiClient.secret)
-                recomputeGlobeLocations(liveConnectionChains = chains)
+                val st = _uiState.value
+                var sig = st.activeProfile?.id.hashCode()
+                sig = sig * 31 + st.settings.mode.ordinal
+                for (g in st.proxyGroups) {
+                    sig = sig * 31 + g.name.hashCode()
+                    sig = sig * 31 + g.now.hashCode()
+                }
+                val uniqueChains = HashSet<List<String>>(chains.size)
+                for (c in chains) {
+                    if (c.isNotEmpty()) uniqueChains.add(c)
+                }
+                sig = sig * 31 + uniqueChains.hashCode()
+                val unchanged = if (lastPollSignature == sig) {
+                    globeUnchangedPolls.incrementAndGet()
+                } else {
+                    lastPollSignature = sig
+                    globeUnchangedPolls.set(0)
+                    recomputeGlobeLocations(liveConnectionChains = chains)
+                    0
+                }
+                delay(GlobePollPolicy.nextIntervalMs(unchanged))
+            } else {
+                delay(GlobePollPolicy.BASE_INTERVAL_MS)
             }
-            delay(10_000L)
         }
     }
 }

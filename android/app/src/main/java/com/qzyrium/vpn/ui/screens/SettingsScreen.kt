@@ -82,7 +82,7 @@ fun SettingsScreen(
     onSetAutoUpdateProfiles: (Boolean) -> Unit,
     onSetTvOverscan: (Boolean) -> Unit,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
-    onToggleSplitPackage: (String) -> Unit,
+    onApplySplitPackages: (Set<String>) -> Unit,
     onLoadInstalledApps: () -> Unit,
     onSetDnsOverride: (Boolean) -> Unit,
     onSetDnsFakeIp: (Boolean) -> Unit,
@@ -189,7 +189,7 @@ fun SettingsScreen(
             selectedPackages = state.settings.splitTunnelPackages,
             installedApps = state.installedApps,
             loadingInstalledApps = state.loadingInstalledApps,
-            onTogglePackage = onToggleSplitPackage,
+            onApplyPackages = onApplySplitPackages,
             onReloadApps = onLoadInstalledApps,
             onDismiss = { showAppPicker = false },
         )

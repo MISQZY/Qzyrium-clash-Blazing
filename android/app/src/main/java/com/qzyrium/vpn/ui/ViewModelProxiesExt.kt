@@ -5,19 +5,15 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.VpnConnectionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,6 +49,7 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
         )
     }
     if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+        globeUnchangedPolls.set(0)
         recomputeGlobeLocations()
         lateinit var selectJob: Job
         selectJob = viewModelScope.launch {
@@ -91,8 +88,6 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
         proxySelectJobs.remove(groupName)?.cancel()
     }
 }
-
-private const val DELAY_BATCH_COALESCE_MS = 150L
 
 private fun QzyriumViewModel.applyProxyDelayResults(
     results: Map<String, Int>,
@@ -140,23 +135,78 @@ private fun parseProxyNodeJson(name: String, o: JsonObject): ProxyNodeInfo = Pro
         ?.takeIf { it.isNotEmpty() },
 )
 
+internal fun QzyriumViewModel.performCancelAllDelayTests() {
+    allGroupsDelayJob?.cancel()
+    allGroupsDelayJob = null
+    val activeJobs = groupDelayJobs.values.toList()
+    groupDelayJobs.clear()
+    for (job in activeJobs) {
+        job.cancel()
+    }
+    _uiState.update { cur ->
+        if (!cur.testingAllGroups && cur.testingGroups.isEmpty()) {
+            cur
+        } else {
+            cur.copy(testingAllGroups = false, testingGroups = emptySet())
+        }
+    }
+}
+
 internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
     if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
         showToast(msg("Подключите VPN для замера задержки", "Connect VPN to run latency tests"))
         return
     }
-    if (groupName in _uiState.value.testingGroups) return
-    viewModelScope.launch {
+    // Tapping a spinning group button cancels its in-flight latency test.
+    groupDelayJobs[groupName]?.let { existing ->
+        if (existing.isActive) {
+            existing.cancel()
+            return
+        }
+    }
+    val snapshotState = _uiState.value
+    if (groupName in snapshotState.testingGroups) return
+    val targetGroup = snapshotState.proxyGroups.firstOrNull { it.name == groupName } ?: return
+    val allByName = snapshotState.proxyGroups.associateBy { it.name }
+    val settings = snapshotState.settings
+    val (probes, requirements) = ProxyDelayTestPlanner.planForGroups(
+        targetGroups = listOf(targetGroup),
+        allGroupsByName = allByName,
+        defaultTestUrl = settings.delayTestUrl,
+        timeoutMs = settings.delayTestTimeoutMs,
+    )
+
+    lateinit var job: Job
+    job = viewModelScope.launch {
         _uiState.update { it.copy(testingGroups = it.testingGroups + groupName) }
         try {
-            val st = _uiState.value.settings
-            val results = apiClient.testGroupDelay(groupName, st.delayTestUrl, st.delayTestTimeoutMs)
-            if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
-            applyProxyDelayResults(results)
+            proxyDelayRunner.runProbes(
+                uniqueProbes = probes,
+                groupRequirements = requirements,
+                isStillConnected = { _uiState.value.vpn.state == VpnConnectionState.CONNECTED },
+                probe = { key ->
+                    manualDelayProbeCount.incrementAndGet()
+                    apiClient.testNodeDelay(
+                        node = key.nodeName,
+                        testUrl = key.testUrl,
+                        timeoutMs = key.timeoutMs,
+                        expectedStatus = key.expectedStatus,
+                    )
+                },
+                onBatch = { results, finishedGroups ->
+                    if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                        applyProxyDelayResults(results, finishedGroups)
+                    }
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
         } finally {
+            groupDelayJobs.remove(groupName, job)
             _uiState.update { cur -> cur.copy(testingGroups = cur.testingGroups - groupName) }
         }
     }
+    groupDelayJobs.put(groupName, job)?.cancel()
 }
 
 internal fun QzyriumViewModel.performTestAllGroupsDelays() {
@@ -164,13 +214,29 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
         showToast(msg("Подключите VPN для замера задержки", "Connect VPN to run latency tests"))
         return
     }
-    if (_uiState.value.testingAllGroups) return
-    val alreadyTesting = _uiState.value.testingGroups
-    val visibleGroups = _uiState.value.visibleProxyGroups().filter { it.name !in alreadyTesting }
+    // Tapping the active "Testing..." button cancels the running mass latency test.
+    if (allGroupsDelayJob?.isActive == true || _uiState.value.testingAllGroups) {
+        allGroupsDelayJob?.cancel()
+        allGroupsDelayJob = null
+        return
+    }
+    val snapshotState = _uiState.value
+    val alreadyTesting = snapshotState.testingGroups
+    val visibleGroups = snapshotState.visibleProxyGroups().filter { it.name !in alreadyTesting }
     if (visibleGroups.isEmpty()) return
 
-    viewModelScope.launch {
-        val allNames = visibleGroups.map { it.name }.toSet()
+    val allByName = snapshotState.proxyGroups.associateBy { it.name }
+    val settings = snapshotState.settings
+    val allNames = visibleGroups.map { it.name }.toSet()
+    val (probes, requirements) = ProxyDelayTestPlanner.planForGroups(
+        targetGroups = visibleGroups,
+        allGroupsByName = allByName,
+        defaultTestUrl = settings.delayTestUrl,
+        timeoutMs = settings.delayTestTimeoutMs,
+    )
+
+    lateinit var job: Job
+    job = viewModelScope.launch {
         _uiState.update {
             it.copy(
                 testingAllGroups = true,
@@ -178,55 +244,31 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
             )
         }
         try {
-            val st = _uiState.value.settings
-            val gate = Semaphore(3)
-            val batchMutex = Mutex()
-            val pendingResults = LinkedHashMap<String, Int>()
-            val pendingFinished = LinkedHashSet<String>()
-            var flushScheduled = false
-            var flushJob: Job? = null
-
-            suspend fun flushPending(fromScheduledFlush: Boolean = false) {
-                val resultsSnapshot: Map<String, Int>
-                val finishedSnapshot: Set<String>
-                batchMutex.withLock {
-                    if (fromScheduledFlush) flushScheduled = false
-                    if (pendingResults.isEmpty() && pendingFinished.isEmpty()) return
-                    resultsSnapshot = HashMap(pendingResults)
-                    finishedSnapshot = HashSet(pendingFinished)
-                    pendingResults.clear()
-                    pendingFinished.clear()
-                }
-                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-                    applyProxyDelayResults(resultsSnapshot, finishedSnapshot)
-                }
-            }
-
-            coroutineScope {
-                visibleGroups.map { group ->
-                    async {
-                        gate.withPermit {
-                            if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
-                            val results = apiClient.testGroupDelay(group.name, st.delayTestUrl, st.delayTestTimeoutMs)
-                            if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
-                            batchMutex.withLock {
-                                pendingResults.putAll(results)
-                                pendingFinished.add(group.name)
-                                if (!flushScheduled) {
-                                    flushScheduled = true
-                                    flushJob = this@coroutineScope.launch {
-                                        delay(DELAY_BATCH_COALESCE_MS)
-                                        flushPending(fromScheduledFlush = true)
-                                    }
-                                }
-                            }
-                        }
+            proxyDelayRunner.runProbes(
+                uniqueProbes = probes,
+                groupRequirements = requirements,
+                isStillConnected = { _uiState.value.vpn.state == VpnConnectionState.CONNECTED },
+                probe = { key ->
+                    manualDelayProbeCount.incrementAndGet()
+                    apiClient.testNodeDelay(
+                        node = key.nodeName,
+                        testUrl = key.testUrl,
+                        timeoutMs = key.timeoutMs,
+                        expectedStatus = key.expectedStatus,
+                    )
+                },
+                onBatch = { results, finishedGroups ->
+                    if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                        applyProxyDelayResults(results, finishedGroups)
                     }
-                }.awaitAll()
-                flushJob?.cancel()
-                flushPending()
-            }
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
         } finally {
+            if (allGroupsDelayJob === job) {
+                allGroupsDelayJob = null
+            }
             _uiState.update { cur ->
                 cur.copy(
                     testingAllGroups = false,
@@ -235,6 +277,7 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
             }
         }
     }
+    allGroupsDelayJob = job
 }
 
 internal fun QzyriumViewModel.refreshLiveProxiesWithRetry() {

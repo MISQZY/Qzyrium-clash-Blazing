@@ -171,6 +171,8 @@ data class ProxyGroup(
     val all: List<String> = emptyList(),
     val icon: String? = null,
     val hidden: Boolean = false,
+    val testUrl: String? = null,
+    val expectedStatus: String? = null,
 )
 
 fun List<ProxyGroup>.visibleGroups(mode: RoutingMode = RoutingMode.RULE): List<ProxyGroup> =
