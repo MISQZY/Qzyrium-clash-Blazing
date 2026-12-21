@@ -28,17 +28,29 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _common import (
+    MAX_DECOMPRESSED_BYTES,
+    RESOURCES_LOCK_PATH,
+    _GO_LEGACY_RE,
+    github_release_endpoint,
+    is_checksums_asset_name,
+    is_official_repo_download_url,
+    load_core_spec,
+    load_geodata_lock,
+    parse_checksums_file,
+    validate_core_spec,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 ANDROID_DIR = ROOT / "android"
 JNI_LIBS = ANDROID_DIR / "app" / "src" / "main" / "jniLibs"
 GEO_ASSETS = ANDROID_DIR / "app" / "src" / "main" / "assets" / "geo"
 DEFAULT_ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
 USER_AGENT = "QzyriumClash-AndroidBuilder/1.0"
-RESOURCES_LOCK_PATH = ROOT / "scripts" / "resources.lock.json"
-MAX_DECOMPRESSED_BYTES = 200 * 1024 * 1024
-_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$")
-_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$")
-_TAG_RE = re.compile(r"^[A-Za-z0-9_+-](?:[A-Za-z0-9._+-]{0,94}[A-Za-z0-9_+-])?$")
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -50,11 +62,6 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 _HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler)
-
-
-def load_geodata_lock() -> list[dict[str, str]]:
-    lock = json.loads(RESOURCES_LOCK_PATH.read_text(encoding="utf-8"))
-    return lock["geodata"]["files"]
 
 
 def run(cmd: list[str], cwd: Path = ROOT) -> None:
@@ -90,87 +97,31 @@ def verify_sha256(data: bytes, expected_hex: str | None, label: str) -> None:
     print(f"Verified SHA-256 for {label}: {actual[:12]}…")
 
 
-def _validate_core_spec(repo: str, prefix: str, tag: str) -> None:
-    parts = repo.split("/")
-    if len(parts) != 2 or not all(_REPO_PART_RE.match(p) and ".." not in p for p in parts):
-        raise RuntimeError(f"Invalid GitHub repository {repo!r} (expected 'owner/repo')")
-    if not _PREFIX_RE.match(prefix) or ".." in prefix:
-        raise RuntimeError(f"Invalid core asset prefix {prefix!r}")
-    if tag and tag.lower() != "latest" and (not _TAG_RE.match(tag) or ".." in tag):
-        raise RuntimeError(f"Invalid core release tag {tag!r}")
-
-
-def _is_official_repo_download_url(url: str, repo: str) -> bool:
-    parsed = urllib.parse.urlparse(url)
-    return (
-        parsed.scheme == "https"
-        and (parsed.hostname or "").lower() == "github.com"
-        and parsed.path.lower().startswith(f"/{repo.lower()}/releases/download/")
-    )
-
-
-def load_core_spec(
-    preset: str | None = None,
-    repo: str | None = None,
-    prefix: str | None = None,
-    tag: str | None = None,
-) -> tuple[str, str, str]:
-    lock = json.loads(RESOURCES_LOCK_PATH.read_text(encoding="utf-8"))
-    cfg = dict(lock.get("core") or {})
-    presets = cfg.get("presets") or {}
-    if preset:
-        if preset not in presets:
-            raise RuntimeError(f"Unknown core preset {preset!r} (available: {', '.join(sorted(presets))})")
-        cfg.update(presets[preset])
-    base_repo = (cfg.get("repo") or "MetaCubeX/mihomo").strip()
-    resolved_repo = (repo or base_repo).strip()
-    if prefix:
-        resolved_prefix = prefix.strip()
-    elif repo and resolved_repo.lower() != base_repo.lower():
-        resolved_prefix = resolved_repo.split("/")[-1].lower()
-    else:
-        resolved_prefix = (cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
-    resolved_tag = (tag or cfg.get("tag") or "latest").strip()
-    _validate_core_spec(resolved_repo, resolved_prefix, resolved_tag)
-    return resolved_repo, resolved_prefix, resolved_tag
-
-
 def fetch_mihomo_android(
     abis: list[str],
     core_spec: tuple[str, str, str] | None = None,
 ) -> None:
     repo, asset_prefix, wanted_tag = core_spec or load_core_spec()
-    _validate_core_spec(repo, asset_prefix, wanted_tag)
+    validate_core_spec(repo, asset_prefix, wanted_tag)
     print(f"Fetching {repo} ({wanted_tag}) Android binaries...")
-    encoded_tag = urllib.parse.quote(wanted_tag, safe="")
-    endpoint = (
-        f"https://api.github.com/repos/{repo}/releases/latest"
-        if not wanted_tag or wanted_tag.lower() == "latest"
-        else f"https://api.github.com/repos/{repo}/releases/tags/{encoded_tag}"
-    )
+    endpoint = github_release_endpoint(repo, wanted_tag)
     rel = json.loads(http_get_bytes(endpoint))
     assets = rel.get("assets", [])
 
     # Load all optional checksum files (checksums.txt, sha256sums*, SHA256SUMS*) from official repo URLs
     checksums: dict[str, str] = {}
     for a in assets:
-        aname = (a.get("name") or "").lower()
-        if aname != "checksums.txt" and not aname.startswith("sha256sums"):
+        if not is_checksums_asset_name(a.get("name")):
             continue
         cs_url = a.get("browser_download_url") or ""
-        if not _is_official_repo_download_url(cs_url, repo):
+        if not is_official_repo_download_url(cs_url, repo):
             continue
         txt = http_get_bytes(cs_url, max_bytes=2 * 1024 * 1024).decode("utf-8", "ignore")
-        for line in txt.splitlines():
-            parts = line.strip().split()
-            if len(parts) >= 2 and len(parts[0]) == 64:
-                fname = parts[-1].lstrip("*").removeprefix("./")
-                checksums[fname.lower()] = parts[0].lower()
+        checksums.update(parse_checksums_file(txt))
 
     esc = re.escape(asset_prefix)
     # Require `v<digits>.` for semver tags so `v2-`, `v3-`, `go1xx`, `compressed` never match as version tags
     ver_pat = r"(?:v\d+\.[0-9A-Za-z._+-]+|alpha-[0-9A-Za-z._+-]+|beta-[0-9A-Za-z._+-]+)"
-    go_legacy_re = re.compile(r"-go1\d", re.IGNORECASE)
     patterns = {
         "arm64-v8a": re.compile(rf"^{esc}-android-arm64-v8-{ver_pat}\.gz$", re.IGNORECASE),
         "armeabi-v7a": re.compile(rf"^{esc}-android-armv7-{ver_pat}\.gz$", re.IGNORECASE),
@@ -183,7 +134,7 @@ def fetch_mihomo_android(
     def is_clean_variant(name: str) -> bool:
         nl = name.lower()
         return (
-            not go_legacy_re.search(nl)
+            not _GO_LEGACY_RE.search(nl)
             and "-compressed-" not in nl
             and "-v2-" not in nl
             and "-v3-" not in nl
@@ -219,7 +170,7 @@ def fetch_mihomo_android(
 
         name = asset["name"]
         dl_url = asset.get("browser_download_url", "")
-        if not _is_official_repo_download_url(dl_url, repo):
+        if not is_official_repo_download_url(dl_url, repo):
             raise RuntimeError(f"Refusing untrusted Android core download URL: {dl_url}")
         print(f"Downloading {name} -> jniLibs/{abi}/libmihomo.so")
         raw = http_get_bytes(dl_url)
@@ -259,7 +210,7 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
         if not aar:
             raise RuntimeError("No prebuilt Android AAR found in heiher/hev-socks5-tunnel release")
         aar_url = aar.get("browser_download_url", "")
-        if not _is_official_repo_download_url(aar_url, "heiher/hev-socks5-tunnel"):
+        if not is_official_repo_download_url(aar_url, "heiher/hev-socks5-tunnel"):
             raise RuntimeError(f"Refusing untrusted hev-socks5-tunnel download URL: {aar_url}")
         raw = http_get_bytes(aar_url)
         verify_sha256(raw, aar.get("digest"), aar["name"])

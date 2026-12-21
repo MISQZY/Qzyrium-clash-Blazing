@@ -8,14 +8,30 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tarfile
 import tomllib
-import urllib.parse
 import zipfile
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _common import (
+    MAX_DECOMPRESSED_BYTES,
+    _GO_LEGACY_RE,
+    github_release_endpoint,
+    is_checksums_asset_name,
+    is_official_repo_download_url,
+    load_core_spec,
+    load_geodata_lock,
+    load_resources_lock,
+    parse_checksums_file,
+    validate_core_spec,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OS = platform.system().lower()
@@ -23,7 +39,7 @@ MACHINE = platform.machine().lower()
 ARCH_TAG = "arm64" if MACHINE in ("arm64", "aarch64") else "x64"
 CORE_ARCH = "arm64" if ARCH_TAG == "arm64" else "amd64"
 EXT = ".exe" if OS == "windows" else ""
-LOCK = json.loads((ROOT / "scripts/resources.lock.json").read_text())
+LOCK = load_resources_lock()
 VERSION = tomllib.loads((ROOT / "crates/qzyrium-desktop/Cargo.toml").read_text())["package"]["version"]
 DESKTOP_VERSION_CRATES = (
     "crates/qzyrium-core/Cargo.toml",
@@ -66,50 +82,11 @@ def fetch(url, expected):
         return path.read_bytes()
 
 
-MAX_DECOMPRESSED_CORE_BYTES = 200 * 1024 * 1024
-_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$")
-_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$")
-_TAG_RE = re.compile(r"^[A-Za-z0-9_+-](?:[A-Za-z0-9._+-]{0,94}[A-Za-z0-9_+-])?$")
-_GO_LEGACY_RE = re.compile(r"-go1\d", re.IGNORECASE)
-
-
-def _validate_core_spec(repo, prefix, tag):
-    parts = repo.split("/")
-    if len(parts) != 2 or not all(_REPO_PART_RE.match(p) and ".." not in p for p in parts):
-        raise ValueError(f"Invalid GitHub repository {repo!r} (expected 'owner/repo')")
-    if not _PREFIX_RE.match(prefix) or ".." in prefix:
-        raise ValueError(f"Invalid core asset prefix {prefix!r}")
-    if tag and tag.lower() != "latest" and (not _TAG_RE.match(tag) or ".." in tag):
-        raise ValueError(f"Invalid core release tag {tag!r}")
+MAX_DECOMPRESSED_CORE_BYTES = MAX_DECOMPRESSED_BYTES
 
 
 def resolve_core_spec(preset=None, repo=None, prefix=None, tag=None):
-    core_cfg = dict(LOCK.get("core") or {})
-    presets = core_cfg.get("presets") or {}
-    if preset:
-        if preset not in presets:
-            raise ValueError(f"Unknown core preset {preset!r} (available: {', '.join(sorted(presets))})")
-        core_cfg.update(presets[preset])
-    base_repo = (core_cfg.get("repo") or "MetaCubeX/mihomo").strip()
-    resolved_repo = (repo or base_repo).strip()
-    if prefix:
-        resolved_prefix = prefix.strip()
-    elif repo and resolved_repo.lower() != base_repo.lower():
-        resolved_prefix = resolved_repo.split("/")[-1].lower()
-    else:
-        resolved_prefix = (core_cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
-    resolved_tag = (tag or core_cfg.get("tag") or "latest").strip()
-    _validate_core_spec(resolved_repo, resolved_prefix, resolved_tag)
-    return resolved_repo, resolved_prefix, resolved_tag
-
-
-def _is_official_repo_download_url(url, repo):
-    parsed = urllib.parse.urlparse(url)
-    return (
-        parsed.scheme == "https"
-        and (parsed.hostname or "").lower() == "github.com"
-        and parsed.path.lower().startswith(f"/{repo.lower()}/releases/download/")
-    )
+    return load_core_spec(preset, repo, prefix, tag, lock=LOCK)
 
 
 def _pick_desktop_asset(assets, asset_prefix, os_name=OS, arch_name=CORE_ARCH):
@@ -133,12 +110,12 @@ def _pick_desktop_asset(assets, asset_prefix, os_name=OS, arch_name=CORE_ARCH):
 
 def _fetch_checksum_fallback(assets, repo, asset_name):
     curl = "curl.exe" if OS == "windows" else "curl"
+    wanted = asset_name.lower()
     for a in assets:
-        name = (a.get("name") or "").lower()
-        if name != "checksums.txt" and not name.startswith("sha256sums"):
+        if not is_checksums_asset_name(a.get("name")):
             continue
         url = a.get("browser_download_url") or ""
-        if not _is_official_repo_download_url(url, repo):
+        if not is_official_repo_download_url(url, repo):
             continue
         try:
             raw = subprocess.check_output(
@@ -146,18 +123,15 @@ def _fetch_checksum_fallback(assets, repo, asset_name):
             )
         except Exception:
             continue
-        for line in raw.decode("utf-8", "ignore").splitlines():
-            parts = line.strip().split()
-            if len(parts) >= 2 and len(parts[0]) == 64:
-                fname = parts[-1].lstrip("*").removeprefix("./")
-                if fname.lower() == asset_name.lower():
-                    return parts[0].lower()
+        checksums = parse_checksums_file(raw.decode("utf-8", "ignore"))
+        if wanted in checksums:
+            return checksums[wanted]
     return None
 
 
 def latest_core(core_spec=None):
     repo, asset_prefix, wanted_tag = core_spec or resolve_core_spec()
-    _validate_core_spec(repo, asset_prefix, wanted_tag)
+    validate_core_spec(repo, asset_prefix, wanted_tag)
     cmd = [
         "curl.exe" if OS == "windows" else "curl", "-fsSL", "--proto", "=https",
         "--retry", "3", "--max-time", "60",
@@ -170,12 +144,7 @@ def latest_core(core_spec=None):
         # Pass Authorization header via stdin config so token never appears in process argv
         cmd.extend(["-K", "-"])
         stdin_cfg = f'header = "Authorization: Bearer {token}"\n'.encode("utf-8")
-    encoded_tag = urllib.parse.quote(wanted_tag, safe="")
-    endpoint = (
-        f"https://api.github.com/repos/{repo}/releases/latest"
-        if not wanted_tag or wanted_tag.lower() == "latest"
-        else f"https://api.github.com/repos/{repo}/releases/tags/{encoded_tag}"
-    )
+    endpoint = github_release_endpoint(repo, wanted_tag)
     cmd.append(endpoint)
     release = json.loads(subprocess.check_output(cmd, input=stdin_cfg))
     assets = release.get("assets") or []
@@ -190,7 +159,7 @@ def latest_core(core_spec=None):
     if not expected_sha or len(expected_sha) != 64:
         raise ValueError(f"No verified SHA-256 checksum for {asset['name']} in {repo}. Supply --mihomo PATH.")
     dl_url = asset.get("browser_download_url") or ""
-    if not _is_official_repo_download_url(dl_url, repo):
+    if not is_official_repo_download_url(dl_url, repo):
         raise ValueError(f"Refusing untrusted core download URL: {dl_url}")
     archive = fetch(dl_url, expected_sha)
     if OS == "windows":
@@ -231,7 +200,7 @@ def prepare_core(dest, source, core_spec=None, explicit_core_spec=False):
 
 def prepare(dest, source=None, core_spec=None, explicit_core_spec=False):
     prepare_core(dest, source, core_spec, explicit_core_spec=explicit_core_spec)
-    entries = [(Path("files") / g["name"], g) for g in LOCK["geodata"]["files"]]
+    entries = [(Path("files") / g["name"], g) for g in load_geodata_lock(lock=LOCK)]
     for rel, item in entries:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
