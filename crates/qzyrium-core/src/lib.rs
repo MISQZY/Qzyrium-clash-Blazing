@@ -7,6 +7,7 @@ pub mod background;
 pub mod backup;
 pub mod config_builder;
 pub mod converter;
+pub mod error_i18n;
 pub mod geo;
 pub mod log_format;
 pub mod models;
@@ -36,7 +37,7 @@ pub use converter::{
     split_emoji_segments, SubscriptionMetadata, DEEP_LINK_SCHEMES,
 };
 pub use models::*;
-pub use profile_manager::{ProfileFetchOptions, ProfileManager};
+pub use profile_manager::{fetch_remote_subscription, ProfileFetchOptions, ProfileManager};
 pub use settings::{
     SettingService, DEFAULT_CONTROLLER_PORT, DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT,
     DEFAULT_SUBSCRIPTION_USER_AGENT, DEFAULT_SYSPROXY_BYPASS,

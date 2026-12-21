@@ -1,4 +1,5 @@
 use super::{err_json, ok_json};
+use qzyrium_core::themes::palette::SemanticPalette;
 use qzyrium_core::themes::{CustomThemePack, JsonPack, ThemeStore};
 
 fn parse_and_validate_custom_theme(raw_json: &str) -> Result<CustomThemePack, String> {
@@ -37,4 +38,24 @@ pub fn bridge_validate_custom_theme_result(raw_json: &str) -> String {
 /// Returns the canonical sample custom theme pack template JSON from `qzyrium-core`.
 pub fn bridge_sample_theme_template() -> String {
     ThemeStore::sample_template_json()
+}
+
+/// Resolves the semantic ARGB palette for `preference` (`"system"`, `"light"`, `"dark"`, or a
+/// custom theme pack ID). An invalid or empty `custom_pack_json` safely falls back to no custom pack.
+pub fn bridge_resolve_theme_palette(
+    preference: &str,
+    is_system_dark: bool,
+    custom_pack_json: &str,
+) -> String {
+    let custom_pack = if custom_pack_json.trim().is_empty() {
+        None
+    } else {
+        parse_and_validate_custom_theme(custom_pack_json).ok()
+    };
+    let packs = custom_pack.as_slice();
+    let argb = SemanticPalette::resolve(preference.trim(), is_system_dark, packs).to_argb();
+    match serde_json::to_value(argb) {
+        Ok(val) => ok_json("palette", val),
+        Err(_) => err_json("Serialization failed"),
+    }
 }

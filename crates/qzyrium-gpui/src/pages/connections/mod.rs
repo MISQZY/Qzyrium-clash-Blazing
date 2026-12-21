@@ -430,43 +430,7 @@ impl Render for ConnectionsPageView {
     }
 }
 
-fn extract_domain_suffix(host: &str) -> String {
-    const TWO_LEVEL_SUFFIXES: &[&str] = &[
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
-        "com.au", "net.au", "org.au", "edu.au", "gov.au",
-        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-        "co.kr", "or.kr", "ne.kr",
-        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-        "com.br", "net.br", "org.br", "gov.br",
-        "com.ua", "org.ua", "net.ua", "gov.ua",
-        "com.tr", "org.tr", "net.tr", "gov.tr",
-        "com.sg", "com.hk", "com.tw", "org.tw",
-        "co.nz", "co.za", "co.in", "co.il",
-        "com.mx", "com.ar", "spb.ru", "msk.ru",
-    ];
-    let clean = host.trim().trim_end_matches('.');
-    let parts: Vec<&str> = clean.split('.').filter(|s| !s.is_empty()).collect();
-    if parts.len() >= 3 {
-        let last_two = format!(
-            "{}.{}",
-            parts[parts.len() - 2].to_ascii_lowercase(),
-            parts[parts.len() - 1].to_ascii_lowercase()
-        );
-        if TWO_LEVEL_SUFFIXES.contains(&last_two.as_str()) {
-            return format!(
-                "{}.{}.{}",
-                parts[parts.len() - 3],
-                parts[parts.len() - 2],
-                parts[parts.len() - 1]
-            );
-        }
-    }
-    if parts.len() >= 2 {
-        format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
-    } else {
-        clean.to_string()
-    }
-}
+use qzyrium_core::net::extract_domain_suffix;
 
 #[cfg(test)]
 mod suffix_tests {

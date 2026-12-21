@@ -5,14 +5,16 @@ use crate::bridge::{
     bridge_build_config_with_settings_result, bridge_check_app_update, bridge_check_app_update_ex,
     bridge_classify_service_check, bridge_collect_proxy_groups_from_yaml,
     bridge_convert_subscription, bridge_core_version, bridge_decrypt_backup_json,
-    bridge_download_geo_file_result, bridge_encrypt_backup_json, bridge_is_blocked_ip,
+    bridge_download_and_sanitize_background, bridge_download_geo_file_result,
+    bridge_encrypt_backup_json, bridge_fetch_direct_origin, bridge_fetch_profile_logo,
+    bridge_fetch_subscription, bridge_is_blocked_ip, bridge_localize_core_error,
     bridge_merge_rule_overrides, bridge_normalize_mobile_backup_json_result,
     bridge_parse_base_rules_from_yaml, bridge_parse_clash_deep_link, bridge_parse_mihomo_log_line,
     bridge_parse_offline_proxies, bridge_parse_subscription_metadata,
-    bridge_parse_yaml_to_visual_rules,
-    bridge_resolve_effective_rules, bridge_resolve_effective_rules_checked,
-    bridge_resolve_globe_locations, bridge_run_service_checks_result,
-    bridge_sample_theme_template, bridge_serialize_rules_to_yaml, bridge_service_check_presets,
+    bridge_parse_yaml_to_visual_rules, bridge_resolve_effective_rules,
+    bridge_resolve_effective_rules_checked, bridge_resolve_globe_locations,
+    bridge_resolve_theme_palette, bridge_run_service_checks_result, bridge_sample_theme_template,
+    bridge_sanitize_settings_json, bridge_serialize_rules_to_yaml, bridge_service_check_presets,
     bridge_to_custom_rules, bridge_validate_custom_theme_result,
     bridge_validate_external_url_result, bridge_validate_rule,
 };
@@ -219,6 +221,30 @@ define_c_str_fns! {
     qzyrium_normalize_mobile_backup_json(
         opt raw_json,
     ) => String bridge_normalize_mobile_backup_json_result;
+    qzyrium_localize_core_error(
+        opt raw,
+        opt locale = "en",
+    ) => String bridge_localize_core_error;
+    qzyrium_fetch_direct_origin()
+        => String bridge_fetch_direct_origin;
+    qzyrium_fetch_subscription(
+        opt url,
+        opt user_agent,
+        opt hwid_salt,
+        opt proxy_url,
+    ) => String bridge_fetch_subscription;
+    qzyrium_fetch_profile_logo(
+        opt url,
+        opt cache_dir,
+    ) => String bridge_fetch_profile_logo;
+    qzyrium_download_and_sanitize_background(
+        opt url,
+        opt cache_dir,
+        opt fallback_proxy,
+    ) => String bridge_download_and_sanitize_background;
+    qzyrium_sanitize_settings_json(
+        opt raw_json,
+    ) => String bridge_sanitize_settings_json;
 }
 
 /// # Safety
@@ -333,6 +359,21 @@ pub unsafe extern "C" fn qzyrium_is_blocked_ip(ip: *const c_char) -> bool {
         _ => true,
     }))
     .unwrap_or(true)
+}
+
+/// # Safety
+/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_resolve_theme_palette(
+    preference: *const c_char,
+    is_system_dark: bool,
+    custom_pack_json: *const c_char,
+) -> *mut c_char {
+    c_catch_ptr!({
+        let pref = c_opt_str!(preference, "dark");
+        let custom = c_opt_str!(custom_pack_json);
+        Some(bridge_resolve_theme_palette(pref, is_system_dark, custom))
+    })
 }
 
 /// # Safety

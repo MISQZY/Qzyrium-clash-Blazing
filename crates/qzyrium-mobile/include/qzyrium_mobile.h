@@ -97,6 +97,26 @@ char *qzyrium_run_service_checks(
     const char *node_name,
     const char *targets_json
 );
+char *qzyrium_localize_core_error(const char *raw, const char *locale);
+char *qzyrium_resolve_theme_palette(
+    const char *preference,
+    bool is_system_dark,
+    const char *custom_pack_json
+);
+char *qzyrium_fetch_direct_origin(void);
+char *qzyrium_fetch_subscription(
+    const char *url,
+    const char *user_agent,
+    const char *hwid_salt,
+    const char *proxy_url
+);
+char *qzyrium_fetch_profile_logo(const char *url, const char *cache_dir);
+char *qzyrium_download_and_sanitize_background(
+    const char *url,
+    const char *cache_dir,
+    const char *fallback_proxy
+);
+char *qzyrium_sanitize_settings_json(const char *raw_json);
 void qzyrium_free_string(char *s);
 
 #ifdef __cplusplus

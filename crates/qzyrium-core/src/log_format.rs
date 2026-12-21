@@ -2,7 +2,18 @@
 //! Ported 1-to-1 from `QzyriumVPN/src/shared/logs.ts` and `lib/log-presentation.ts`.
 
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::OnceLock;
+
+/// Normalize CRLF/CR line endings to LF so line-based diffs never flag every unchanged
+/// line on Windows profiles as deleted + inserted.
+pub fn normalize_newlines(input: &str) -> Cow<'_, str> {
+    if input.contains('\r') {
+        Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(input)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionLogPartKind {
@@ -366,5 +377,11 @@ mod tests {
             .expect("plain stderr line should parse");
         assert_eq!(fallback.log_type, "error");
         assert_eq!(fallback.payload, "ERRO[0001] bind: address already in use");
+    }
+
+    #[test]
+    fn normalize_newlines_borrows_lf_and_normalizes_crlf_and_cr() {
+        assert!(matches!(normalize_newlines("a\nb\n"), Cow::Borrowed("a\nb\n")));
+        assert_eq!(normalize_newlines("a\r\nb\rc\n").as_ref(), "a\nb\nc\n");
     }
 }

@@ -571,97 +571,7 @@ impl ProfileManager {
         url_str: &str,
         opts: &ProfileFetchOptions,
     ) -> Result<(String, SubscriptionMetadata)> {
-        let initial_url = Url::parse(url_str).context("Invalid subscription URL")?;
-        validate_subscription_url(&initial_url)?;
-
-        let timeout = Duration::from_secs(
-            opts.timeout_secs
-                .unwrap_or(DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS)
-                .clamp(5, 300),
-        );
-
-        let proxy_url = if opts.update_via_proxy {
-            let Some(port) = opts.proxy_port else {
-                bail!("Proxy update requested but local proxy port is unavailable");
-            };
-            Some(format!("http://127.0.0.1:{}", port))
-        } else {
-            None
-        };
-
-        let ua = subscription_user_agent(
-            opts.custom_ua
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or(opts.default_ua.as_deref()),
-        );
-
-        let device_os = match std::env::consts::OS {
-            "windows" => "Windows",
-            "macos" => "macOS",
-            "linux" => "Linux",
-            "android" => "Android",
-            "ios" => "iOS",
-            other => other,
-        };
-
-        info!(
-            "Fetching remote subscription: {}",
-            sanitize_url_for_log(&initial_url)
-        );
-
-        let resp = fetch_external_safe(
-            &initial_url,
-            SafeFetchOpts {
-                allow_http: true,
-                max_redirects: 8,
-                timeout,
-                proxy_url: proxy_url.as_deref(),
-                user_agent: None,
-            },
-            validate_subscription_url,
-            |current_url| {
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    USER_AGENT,
-                    HeaderValue::from_str(&ua)
-                        .unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_SUBSCRIPTION_USER_AGENT)),
-                );
-                // Send HWID headers only to the original origin (never leak across cross-origin redirects)
-                if opts.send_hwid && current_url.origin() == initial_url.origin() {
-                    let hwid = compute_hwid_header(url_str, &self.machine_salt);
-                    if let Ok(v) = HeaderValue::from_str(&hwid) {
-                        headers.insert("x-hwid", v);
-                    }
-                    headers.insert("x-device-os", HeaderValue::from_static(device_os));
-                }
-                headers
-            },
-        )
-        .await?;
-
-        let resp_headers = resp.headers().clone();
-        let metadata = parse_metadata(&resp_headers);
-
-        if let Err(status_err) = resp.error_for_status_ref() {
-            if let Some(ref dev_status) = metadata.device_status {
-                bail!(
-                    "Subscription rejected (device status: {}): {}",
-                    dev_status,
-                    status_err
-                );
-            }
-            return Err(status_err.into());
-        }
-
-        // Stream response with strict 15 MiB ceiling before buffering
-        let buf = read_response_capped(resp, MAX_SUBSCRIPTION_BYTES).await?;
-        let raw_text = String::from_utf8(buf).context("Subscription body is not valid UTF-8")?;
-
-        let converted = convert_subscription(&raw_text)
-            .with_context(|| "Failed to parse and convert subscription content")?;
-
-        Ok((converted, metadata))
+        fetch_remote_subscription_with_salt(url_str, opts, Some(self.machine_salt.as_str())).await
     }
 
     async fn save_profiles_locked(&self, list: &[ProfileItem]) -> Result<()> {
@@ -671,6 +581,121 @@ impl ProfileManager {
             .await
             .context("Profiles save task panicked")?
     }
+}
+
+/// Fetch and convert a remote subscription using the shared SSRF-safe HTTP client,
+/// redirect validation, 15 MiB size cap, and User-Agent handling.
+///
+/// For requests that also need origin-scoped `x-hwid` headers derived from a persistent device
+/// seed, use [`fetch_remote_subscription_with_salt`] or [`ProfileManager`].
+pub async fn fetch_remote_subscription(
+    url: &str,
+    opts: &ProfileFetchOptions,
+) -> Result<(String, SubscriptionMetadata)> {
+    fetch_remote_subscription_with_salt(url, opts, None).await
+}
+
+/// Same as [`fetch_remote_subscription`], additionally sending origin-scoped `x-hwid` and
+/// `x-device-os` headers when `opts.send_hwid` is true and a non-empty `machine_salt` is provided.
+pub async fn fetch_remote_subscription_with_salt(
+    url_str: &str,
+    opts: &ProfileFetchOptions,
+    machine_salt: Option<&str>,
+) -> Result<(String, SubscriptionMetadata)> {
+    let initial_url = Url::parse(url_str).context("Invalid subscription URL")?;
+    validate_subscription_url(&initial_url)?;
+
+    let timeout = Duration::from_secs(
+        opts.timeout_secs
+            .unwrap_or(DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS)
+            .clamp(5, 300),
+    );
+
+    let proxy_url = if opts.update_via_proxy {
+        let Some(port) = opts.proxy_port else {
+            bail!("Proxy update requested but local proxy port is unavailable");
+        };
+        Some(format!("http://127.0.0.1:{}", port))
+    } else {
+        None
+    };
+
+    let ua = subscription_user_agent(
+        opts.custom_ua
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(opts.default_ua.as_deref()),
+    );
+
+    let device_os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "android" => "Android",
+        "ios" => "iOS",
+        other => other,
+    };
+
+    info!(
+        "Fetching remote subscription: {}",
+        sanitize_url_for_log(&initial_url)
+    );
+
+    let salt = machine_salt.map(str::trim).filter(|s| !s.is_empty());
+    let resp = fetch_external_safe(
+        &initial_url,
+        SafeFetchOpts {
+            allow_http: true,
+            max_redirects: 8,
+            timeout,
+            proxy_url: proxy_url.as_deref(),
+            user_agent: None,
+        },
+        validate_subscription_url,
+        |current_url| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                USER_AGENT,
+                HeaderValue::from_str(&ua)
+                    .unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_SUBSCRIPTION_USER_AGENT)),
+            );
+            // Send HWID headers only to the original origin (never leak across cross-origin redirects)
+            if opts.send_hwid && current_url.origin() == initial_url.origin() {
+                if let Some(s) = salt {
+                    let hwid = compute_hwid_header(url_str, s);
+                    if let Ok(v) = HeaderValue::from_str(&hwid) {
+                        headers.insert("x-hwid", v);
+                    }
+                    headers.insert("x-device-os", HeaderValue::from_static(device_os));
+                }
+            }
+            headers
+        },
+    )
+    .await?;
+
+    let resp_headers = resp.headers().clone();
+    let metadata = parse_metadata(&resp_headers);
+
+    if let Err(status_err) = resp.error_for_status_ref() {
+        if let Some(ref dev_status) = metadata.device_status {
+            bail!(
+                "Subscription rejected (device status: {}): {}",
+                dev_status,
+                status_err
+            );
+        }
+        return Err(status_err.into());
+    }
+
+    // Stream response with strict 15 MiB ceiling before buffering
+    let buf = read_response_capped(resp, MAX_SUBSCRIPTION_BYTES).await?;
+    let raw_text = String::from_utf8(buf).context("Subscription body is not valid UTF-8")?;
+
+    let converted = convert_subscription(&raw_text)
+        .with_context(|| "Failed to parse and convert subscription content")?;
+
+    Ok((converted, metadata))
 }
 
 pub(crate) fn read_profile_in(data_dir: &Path, id: &str) -> Result<String> {

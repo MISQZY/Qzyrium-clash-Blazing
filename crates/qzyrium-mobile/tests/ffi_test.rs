@@ -444,3 +444,70 @@ fn test_c_abi_ios_parity_exports() {
         qzyrium_free_string(dec_ptr);
     }
 }
+
+#[test]
+fn test_c_abi_unified_error_palette_and_remote_exports() {
+    use qzyrium_mobile::{
+        qzyrium_download_and_sanitize_background, qzyrium_fetch_direct_origin,
+        qzyrium_fetch_profile_logo, qzyrium_fetch_subscription, qzyrium_localize_core_error,
+        qzyrium_resolve_theme_palette, qzyrium_sanitize_settings_json,
+    };
+
+    // Confirm zero-arg async export is linked without performing network I/O in tests.
+    let _direct_origin_fn: extern "C" fn() -> *mut std::os::raw::c_char =
+        qzyrium_fetch_direct_origin;
+
+    unsafe {
+        let raw_err = CString::new("Payload is required").unwrap();
+        let ru = CString::new("ru").unwrap();
+        let en = CString::new("en").unwrap();
+
+        let p_ru = qzyrium_localize_core_error(raw_err.as_ptr(), ru.as_ptr());
+        assert!(!p_ru.is_null());
+        assert_eq!(
+            CStr::from_ptr(p_ru).to_str().unwrap(),
+            "Укажите значение правила."
+        );
+        qzyrium_free_string(p_ru);
+
+        let p_en = qzyrium_localize_core_error(raw_err.as_ptr(), en.as_ptr());
+        assert!(!p_en.is_null());
+        assert_eq!(
+            CStr::from_ptr(p_en).to_str().unwrap(),
+            "Payload is required"
+        );
+        qzyrium_free_string(p_en);
+
+        let pref_dark = CString::new("dark").unwrap();
+        let p_pal = qzyrium_resolve_theme_palette(pref_dark.as_ptr(), true, ptr::null());
+        assert!(!p_pal.is_null());
+        let pal_json: Value =
+            serde_json::from_str(CStr::from_ptr(p_pal).to_str().unwrap()).unwrap();
+        assert_eq!(pal_json["ok"], true);
+        assert_eq!(pal_json["palette"]["mode"], "dark");
+        assert_eq!(pal_json["palette"]["globeRoutes"].as_array().unwrap().len(), 12);
+        qzyrium_free_string(p_pal);
+
+        let raw_settings = CString::new(r#"{"kernel":{"mixedPort":7897}}"#).unwrap();
+        let p_set = qzyrium_sanitize_settings_json(raw_settings.as_ptr());
+        assert!(!p_set.is_null());
+        let set_json: Value =
+            serde_json::from_str(CStr::from_ptr(p_set).to_str().unwrap()).unwrap();
+        assert_eq!(set_json["ok"], true);
+        assert_eq!(set_json["settings"]["kernel"]["mixedPort"], 7897);
+        qzyrium_free_string(p_set);
+
+        for ptr_res in [
+            qzyrium_fetch_subscription(ptr::null(), ptr::null(), ptr::null(), ptr::null()),
+            qzyrium_fetch_profile_logo(ptr::null(), ptr::null()),
+            qzyrium_download_and_sanitize_background(ptr::null(), ptr::null(), ptr::null()),
+            qzyrium_sanitize_settings_json(ptr::null()),
+        ] {
+            assert!(!ptr_res.is_null());
+            let parsed: Value =
+                serde_json::from_str(CStr::from_ptr(ptr_res).to_str().unwrap()).unwrap();
+            assert_eq!(parsed["ok"], false);
+            qzyrium_free_string(ptr_res);
+        }
+    }
+}

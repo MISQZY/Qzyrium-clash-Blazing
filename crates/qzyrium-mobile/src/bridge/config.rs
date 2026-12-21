@@ -7,7 +7,9 @@ use qzyrium_core::service_check::{
     classify_service_check_response, default_service_check_targets, remnawave_geocheck_targets,
     run_checks_via_proxy, validate_service_check_targets,
 };
-use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
+use qzyrium_core::{
+    convert_subscription, ActiveConfigBuilder, CustomRuleItem, SubscriptionMetadata,
+};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -97,6 +99,32 @@ pub fn bridge_parse_clash_deep_link(uri: &str) -> String {
     }
 }
 
+pub(super) fn subscription_metadata_json(
+    meta: &SubscriptionMetadata,
+    comment_title: Option<String>,
+) -> Value {
+    let title = meta.provider_name.clone().or_else(|| comment_title.clone());
+    let user_info = meta.user_info.as_ref();
+    let clamp_i64 = |v: u64| v.min(i64::MAX as u64);
+
+    json!({
+        "title": title,
+        "commentTitle": comment_title,
+        "upload": user_info.and_then(|u| u.upload).map(clamp_i64),
+        "download": user_info.and_then(|u| u.download).map(clamp_i64),
+        "total": user_info.and_then(|u| u.total).map(clamp_i64),
+        "expire": user_info.and_then(|u| u.expire).map(clamp_i64),
+        "updateInterval": meta.server_interval,
+        "profileLogo": meta.profile_logo,
+        "profileBackground": meta.profile_background,
+        "announce": meta.announce,
+        "supportUrl": meta.support_url,
+        "displayMode": meta.display_mode,
+        "protocolsHidden": meta.protocols_hidden,
+        "deviceStatus": meta.device_status,
+    })
+}
+
 pub fn bridge_parse_subscription_metadata(headers_json: &str, yaml_content: &str) -> String {
     let mut headers = HeaderMap::new();
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(headers_json) {
@@ -127,28 +155,20 @@ pub fn bridge_parse_subscription_metadata(headers_json: &str, yaml_content: &str
 
     let meta = parse_metadata(&headers);
     let comment_title = extract_yaml_comment_title(yaml_content);
-    let title = meta.provider_name.or_else(|| comment_title.clone());
-    let user_info = meta.user_info.as_ref();
+    serde_json::to_string(&subscription_metadata_json(&meta, comment_title))
+        .unwrap_or_else(|_| "{}".to_string())
+}
 
-    let clamp_i64 = |v: u64| v.min(i64::MAX as u64);
-
-    serde_json::to_string(&json!({
-        "title": title,
-        "commentTitle": comment_title,
-        "upload": user_info.and_then(|u| u.upload).map(clamp_i64),
-        "download": user_info.and_then(|u| u.download).map(clamp_i64),
-        "total": user_info.and_then(|u| u.total).map(clamp_i64),
-        "expire": user_info.and_then(|u| u.expire).map(clamp_i64),
-        "updateInterval": meta.server_interval,
-        "profileLogo": meta.profile_logo,
-        "profileBackground": meta.profile_background,
-        "announce": meta.announce,
-        "supportUrl": meta.support_url,
-        "displayMode": meta.display_mode,
-        "protocolsHidden": meta.protocols_hidden,
-        "deviceStatus": meta.device_status,
-    }))
-    .unwrap_or_else(|_| "{}".to_string())
+/// Parses, normalizes, and validates settings JSON via `qzyrium_core::settings::normalize_settings`.
+pub fn bridge_sanitize_settings_json(raw_json: &str) -> String {
+    let val: Value = match serde_json::from_str(raw_json) {
+        Ok(v) => v,
+        Err(e) => return err_json(format!("Invalid settings JSON: {e}")),
+    };
+    match qzyrium_core::settings::normalize_settings(&val) {
+        Ok(normalized) => ok_json("settings", normalized),
+        Err(e) => err_json(e.to_string()),
+    }
 }
 
 pub fn bridge_service_check_presets() -> String {

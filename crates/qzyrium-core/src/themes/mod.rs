@@ -1,3 +1,5 @@
+pub mod palette;
+
 use crate::atomic::{ensure_safe_identifier, write_atomic};
 use crate::models::CustomLocalizationPack;
 use anyhow::{bail, Context, Result};

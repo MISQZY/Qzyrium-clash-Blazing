@@ -211,6 +211,30 @@ mod jni_exports {
         Java_com_qzyrium_vpn_NativeCore_normalizeMobileBackupJson(
             opt raw_json,
         ) => String bridge_normalize_mobile_backup_json_result;
+        Java_com_qzyrium_vpn_NativeCore_localizeCoreError(
+            opt raw,
+            opt locale = "en",
+        ) => String bridge_localize_core_error;
+        Java_com_qzyrium_vpn_NativeCore_fetchDirectOrigin()
+            => String bridge_fetch_direct_origin;
+        Java_com_qzyrium_vpn_NativeCore_fetchSubscription(
+            opt url,
+            opt user_agent,
+            opt hwid_salt,
+            opt proxy_url,
+        ) => String bridge_fetch_subscription;
+        Java_com_qzyrium_vpn_NativeCore_fetchProfileLogo(
+            opt url,
+            opt cache_dir,
+        ) => String bridge_fetch_profile_logo;
+        Java_com_qzyrium_vpn_NativeCore_downloadAndSanitizeBackground(
+            opt url,
+            opt cache_dir,
+            opt fallback_proxy,
+        ) => String bridge_download_and_sanitize_background;
+        Java_com_qzyrium_vpn_NativeCore_sanitizeSettingsJson(
+            opt raw_json,
+        ) => String bridge_sanitize_settings_json;
     }
 
     /// # Safety
@@ -311,6 +335,27 @@ mod jni_exports {
             jboolean::from(blocked)
         }))
         .unwrap_or(1)
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_resolveThemePalette(
+        mut env: JNIEnv,
+        _: JClass,
+        preference: JString,
+        is_system_dark: jboolean,
+        custom_pack_json: JString,
+    ) -> jstring {
+        jni_catch_string!(env, {
+            let pref = jni_str_arg!(env, preference, "dark");
+            let custom = jni_str_arg!(env, custom_pack_json);
+            Some(bridge_resolve_theme_palette(
+                &pref,
+                is_system_dark != 0,
+                &custom,
+            ))
+        })
     }
 
     /// # Safety

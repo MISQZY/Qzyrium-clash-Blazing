@@ -11,7 +11,6 @@ use crate::AppState;
 use gpui::{AppContext, Context, Entity, SharedString, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState};
 use similar::{ChangeTag, TextDiff};
-use std::borrow::Cow;
 
 #[derive(Clone, Debug)]
 pub(crate) struct UnifiedDiffRow {
@@ -31,15 +30,7 @@ pub(crate) struct SideDiffCell {
 pub(crate) type DiffCell = Option<SideDiffCell>;
 pub(crate) type NormalizedDiff = (Vec<UnifiedDiffRow>, Vec<(DiffCell, DiffCell)>);
 
-/// Normalize CRLF/CR line endings to LF so line-based diffs never flag every unchanged
-/// line on Windows profiles as deleted + inserted.
-pub(crate) fn normalize_newlines(input: &str) -> Cow<'_, str> {
-    if input.contains('\r') {
-        Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(input)
-    }
-}
+pub(crate) use qzyrium_core::log_format::normalize_newlines;
 
 /// Compute unified diff lines and hunk-paired side-by-side diff rows with normalized newlines.
 pub(crate) fn compute_normalized_diff(orig: &str, current: &str) -> NormalizedDiff {

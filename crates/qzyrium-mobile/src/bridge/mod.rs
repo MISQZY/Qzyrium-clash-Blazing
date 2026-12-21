@@ -6,6 +6,7 @@
 
 mod config;
 mod globe;
+mod remote;
 mod rules;
 mod themes;
 mod updater;
@@ -15,9 +16,14 @@ pub use config::{
     bridge_build_config_with_settings_result, bridge_classify_service_check,
     bridge_convert_subscription, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
     bridge_parse_subscription_metadata, bridge_run_service_checks,
-    bridge_run_service_checks_result, bridge_service_check_presets, checked_ports,
+    bridge_run_service_checks_result, bridge_sanitize_settings_json,
+    bridge_service_check_presets, checked_ports,
 };
 pub use globe::bridge_resolve_globe_locations;
+pub use remote::{
+    bridge_download_and_sanitize_background, bridge_fetch_direct_origin,
+    bridge_fetch_profile_logo, bridge_fetch_subscription,
+};
 pub use rules::{
     bridge_collect_proxy_groups_from_yaml, bridge_merge_rule_overrides,
     bridge_parse_base_rules_from_yaml, bridge_parse_yaml_to_visual_rules,
@@ -25,7 +31,7 @@ pub use rules::{
     bridge_serialize_rules_to_yaml, bridge_to_custom_rules, bridge_validate_rule,
 };
 pub use themes::{
-    bridge_sample_theme_template, bridge_validate_custom_theme,
+    bridge_resolve_theme_palette, bridge_sample_theme_template, bridge_validate_custom_theme,
     bridge_validate_custom_theme_result,
 };
 pub use updater::{
@@ -123,6 +129,10 @@ pub(super) use parse_optional_json_vec;
 
 pub fn bridge_core_version() -> &'static str {
     qzyrium_core::core_version()
+}
+
+pub fn bridge_localize_core_error(raw: &str, locale: &str) -> String {
+    qzyrium_core::error_i18n::localize_core_error(raw, locale)
 }
 
 pub fn bridge_encrypt_backup_json(plaintext_json: &str, password: &str) -> String {
@@ -616,5 +626,141 @@ mod tests {
             serde_json::from_str(&bridge_run_service_checks_result(7895, "", ssrf_targets))
                 .unwrap();
         assert_eq!(ssrf_res["ok"], false);
+    }
+
+    #[test]
+    fn localize_core_error_translates_ru_and_passes_through_en() {
+        let raw = "Profile not found";
+        let ru = bridge_localize_core_error(raw, "ru");
+        assert_ne!(ru, raw);
+        assert!(ru.contains("Профиль"));
+        assert_eq!(bridge_localize_core_error(raw, "en"), raw);
+        assert_eq!(bridge_localize_core_error("Custom unknown error", "ru"), "Custom unknown error");
+    }
+
+    #[test]
+    fn resolve_theme_palette_handles_builtin_custom_and_invalid_json() {
+        let dark: Value =
+            serde_json::from_str(&bridge_resolve_theme_palette("dark", false, "")).unwrap();
+        assert_eq!(dark["ok"], true);
+        assert_eq!(dark["palette"]["id"], "dark");
+        assert_eq!(dark["palette"]["mode"], "dark");
+        assert_eq!(dark["palette"]["globeRoutes"].as_array().unwrap().len(), 12);
+
+        let light: Value =
+            serde_json::from_str(&bridge_resolve_theme_palette("light", true, "")).unwrap();
+        assert_eq!(light["ok"], true);
+        assert_eq!(light["palette"]["id"], "light");
+        assert_eq!(light["palette"]["mode"], "light");
+
+        let sys_light: Value =
+            serde_json::from_str(&bridge_resolve_theme_palette("system", false, "")).unwrap();
+        assert_eq!(sys_light["palette"]["mode"], "light");
+        let sys_dark: Value =
+            serde_json::from_str(&bridge_resolve_theme_palette("system", true, "")).unwrap();
+        assert_eq!(sys_dark["palette"]["mode"], "dark");
+
+        let template = bridge_sample_theme_template();
+        let custom: Value =
+            serde_json::from_str(&bridge_resolve_theme_palette("arctic-ocean", true, &template))
+                .unwrap();
+        assert_eq!(custom["ok"], true);
+        assert_eq!(custom["palette"]["id"], "arctic-ocean");
+        assert_eq!(custom["palette"]["mode"], "dark");
+
+        // Invalid custom pack JSON safely falls back to built-in dark palette.
+        let fallback: Value =
+            serde_json::from_str(&bridge_resolve_theme_palette("arctic-ocean", false, "not-json"))
+                .unwrap();
+        assert_eq!(fallback["ok"], true);
+        assert_eq!(fallback["palette"]["id"], "dark");
+    }
+
+    #[test]
+    fn sanitize_settings_json_normalizes_and_validates() {
+        let ok: Value =
+            serde_json::from_str(&bridge_sanitize_settings_json(r#"{"kernel":{"mixedPort":7899}}"#))
+                .unwrap();
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["settings"]["kernel"]["mixedPort"], 7899);
+        assert!(ok["settings"]["kernel"]["controllerPort"].is_u64());
+
+        let bad_json: Value =
+            serde_json::from_str(&bridge_sanitize_settings_json("{not-json")).unwrap();
+        assert_eq!(bad_json["ok"], false);
+        assert!(bad_json["error"].as_str().unwrap().contains("Invalid settings JSON"));
+
+        let bad_mirror: Value = serde_json::from_str(&bridge_sanitize_settings_json(
+            r#"{"kernel":{"coreDownloadMirror":"http://127.0.0.1/mirror"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(bad_mirror["ok"], false);
+        assert!(bad_mirror["error"]
+            .as_str()
+            .unwrap()
+            .contains("coreDownloadMirror"));
+    }
+
+    #[test]
+    fn remote_bridges_validate_inputs_synchronously() {
+        // Subscription validation: empty, SSRF, bad proxy URL
+        let empty_sub: Value =
+            serde_json::from_str(&bridge_fetch_subscription("", "", "", "")).unwrap();
+        assert_eq!(empty_sub["ok"], false);
+
+        let ssrf_sub: Value = serde_json::from_str(&bridge_fetch_subscription(
+            "https://127.0.0.1/sub",
+            "",
+            "",
+            "",
+        ))
+        .unwrap();
+        assert_eq!(ssrf_sub["ok"], false);
+        assert_eq!(ssrf_sub["securityPolicy"], true);
+
+        let localhost_sub: Value = serde_json::from_str(&bridge_fetch_subscription(
+            "http://localhost/sub",
+            "",
+            "",
+            "",
+        ))
+        .unwrap();
+        assert_eq!(localhost_sub["ok"], false);
+        assert_eq!(localhost_sub["securityPolicy"], true);
+
+        let bad_proxy: Value = serde_json::from_str(&bridge_fetch_subscription(
+            "https://example.com/sub",
+            "",
+            "",
+            "https://evil.example:8080",
+        ))
+        .unwrap();
+        assert_eq!(bad_proxy["ok"], false);
+
+        // Logo validation: empty URL, empty cache dir, plain HTTP, SSRF
+        for (url, dir) in [
+            ("", "/tmp/qzyrium-logo-test"),
+            ("https://example.com/logo.png", ""),
+            ("http://example.com/logo.png", "/tmp/qzyrium-logo-test"),
+            ("https://127.0.0.1/logo.png", "/tmp/qzyrium-logo-test"),
+        ] {
+            let res: Value = serde_json::from_str(&bridge_fetch_profile_logo(url, dir)).unwrap();
+            assert_eq!(res["ok"], false, "expected error for logo ({url}, {dir})");
+        }
+
+        // Background validation: empty URL, empty cache dir, plain HTTP, SVG, SSRF
+        for (url, dir) in [
+            ("", "/tmp/qzyrium-bg-test"),
+            ("https://example.com/bg.png", ""),
+            ("http://example.com/bg.png", "/tmp/qzyrium-bg-test"),
+            ("https://example.com/bg.svg", "/tmp/qzyrium-bg-test"),
+            ("https://127.0.0.1/bg.png", "/tmp/qzyrium-bg-test"),
+        ] {
+            let res: Value = serde_json::from_str(&bridge_download_and_sanitize_background(
+                url, dir, "",
+            ))
+            .unwrap();
+            assert_eq!(res["ok"], false, "expected error for bg ({url}, {dir})");
+        }
     }
 }

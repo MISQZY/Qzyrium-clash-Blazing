@@ -1,9 +1,12 @@
-//! OKLCH / OKLab theme engine ported 1-to-1 from `QzyriumVPN/src/shared/theme.ts` and `lib/contrast.ts`.
+//! GPUI adapter over `qzyrium_core::themes::palette`.
 
 use gpui::{App, Global, Hsla, Rgba, SharedString, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
+use qzyrium_core::themes::palette::{self, RgbaF32, SemanticPalette};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+pub use qzyrium_core::themes::palette::ThemeModeKind;
 
 pub const DISPLAY_FONT_FAMILY: &str = "Science Gothic";
 
@@ -23,13 +26,6 @@ pub fn mono_font(cx: &App) -> SharedString {
         .unwrap_or_else(|| default_mono_font_family().into())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemeModeKind {
-    Light,
-    Dark,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomThemePack {
     pub id: String,
@@ -38,6 +34,20 @@ pub struct CustomThemePack {
     pub mode: ThemeModeKind,
     #[serde(default, alias = "tokens")]
     pub colors: HashMap<String, String>,
+}
+
+impl CustomThemePack {
+    fn to_core(&self) -> qzyrium_core::CustomThemePack {
+        qzyrium_core::CustomThemePack {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            base: match self.mode {
+                ThemeModeKind::Light => "light".to_string(),
+                ThemeModeKind::Dark => "dark".to_string(),
+            },
+            tokens: self.colors.clone(),
+        }
+    }
 }
 
 impl From<qzyrium_core::CustomThemePack> for CustomThemePack {
@@ -53,6 +63,28 @@ impl From<qzyrium_core::CustomThemePack> for CustomThemePack {
             colors: p.tokens,
         }
     }
+}
+
+#[inline]
+fn hsla_to_rgba_f32(c: Hsla) -> RgbaF32 {
+    let rgb = c.to_rgb();
+    RgbaF32 {
+        r: rgb.r,
+        g: rgb.g,
+        b: rgb.b,
+        a: rgb.a,
+    }
+}
+
+#[inline]
+fn rgba_f32_to_hsla(c: RgbaF32) -> Hsla {
+    Rgba {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+    .into()
 }
 
 #[derive(Debug, Clone)]
@@ -122,681 +154,140 @@ pub struct QzyriumPalette {
 
 impl Global for QzyriumPalette {}
 
-/// 12 distinct globe route accent colors matching Electron's `globe-palette.ts` (precomputed OnceLock LUT).
+impl From<SemanticPalette> for QzyriumPalette {
+    fn from(s: SemanticPalette) -> Self {
+        Self {
+            id: s.id,
+            name: s.name,
+            mode: s.mode,
+            background: rgba_f32_to_hsla(s.background),
+            foreground: rgba_f32_to_hsla(s.foreground),
+            card: rgba_f32_to_hsla(s.card),
+            card_foreground: rgba_f32_to_hsla(s.card_foreground),
+            popover: rgba_f32_to_hsla(s.popover),
+            popover_foreground: rgba_f32_to_hsla(s.popover_foreground),
+            primary: rgba_f32_to_hsla(s.primary),
+            primary_foreground: rgba_f32_to_hsla(s.primary_foreground),
+            glow: rgba_f32_to_hsla(s.glow),
+            glow_bg: rgba_f32_to_hsla(s.glow_bg),
+            glow_secondary: rgba_f32_to_hsla(s.glow_secondary),
+            secondary: rgba_f32_to_hsla(s.secondary),
+            secondary_foreground: rgba_f32_to_hsla(s.secondary_foreground),
+            muted: rgba_f32_to_hsla(s.muted),
+            muted_foreground: rgba_f32_to_hsla(s.muted_foreground),
+            accent: rgba_f32_to_hsla(s.accent),
+            accent_foreground: rgba_f32_to_hsla(s.accent_foreground),
+            destructive: rgba_f32_to_hsla(s.destructive),
+            destructive_foreground: rgba_f32_to_hsla(s.destructive_foreground),
+            success: rgba_f32_to_hsla(s.success),
+            warning: rgba_f32_to_hsla(s.warning),
+            warning_foreground: rgba_f32_to_hsla(s.warning_foreground),
+            info: rgba_f32_to_hsla(s.info),
+            border: rgba_f32_to_hsla(s.border),
+            input: rgba_f32_to_hsla(s.input),
+            ring: rgba_f32_to_hsla(s.ring),
+            sidebar: rgba_f32_to_hsla(s.sidebar),
+            sidebar_foreground: rgba_f32_to_hsla(s.sidebar_foreground),
+            sidebar_primary: rgba_f32_to_hsla(s.sidebar_primary),
+            sidebar_primary_foreground: rgba_f32_to_hsla(s.sidebar_primary_foreground),
+            sidebar_accent: rgba_f32_to_hsla(s.sidebar_accent),
+            sidebar_accent_foreground: rgba_f32_to_hsla(s.sidebar_accent_foreground),
+            sidebar_border: rgba_f32_to_hsla(s.sidebar_border),
+            globe_active: rgba_f32_to_hsla(s.globe_active),
+            globe_inactive: rgba_f32_to_hsla(s.globe_inactive),
+            globe_surface: rgba_f32_to_hsla(s.globe_surface),
+            log_debug: rgba_f32_to_hsla(s.log_debug),
+            log_info: rgba_f32_to_hsla(s.log_info),
+            log_warning: rgba_f32_to_hsla(s.log_warning),
+            log_error: rgba_f32_to_hsla(s.log_error),
+            log_arrow: rgba_f32_to_hsla(s.log_arrow),
+            log_destination: rgba_f32_to_hsla(s.log_destination),
+            log_rule: rgba_f32_to_hsla(s.log_rule),
+            log_source: rgba_f32_to_hsla(s.log_source),
+            log_proxy: rgba_f32_to_hsla(s.log_proxy),
+            log_node: rgba_f32_to_hsla(s.log_node),
+            mascot_fur_top: rgba_f32_to_hsla(s.mascot_fur_top),
+            mascot_fur_bottom: rgba_f32_to_hsla(s.mascot_fur_bottom),
+            mascot_paws: rgba_f32_to_hsla(s.mascot_paws),
+            mascot_tag: rgba_f32_to_hsla(s.mascot_tag),
+            mascot_ink: rgba_f32_to_hsla(s.mascot_ink),
+            mascot_edge: rgba_f32_to_hsla(s.mascot_edge),
+            mascot_visor: rgba_f32_to_hsla(s.mascot_visor),
+            mascot_eye_white: rgba_f32_to_hsla(s.mascot_eye_white),
+            mascot_glitch: rgba_f32_to_hsla(s.mascot_glitch),
+            radius: s.radius,
+        }
+    }
+}
+
+/// 12 distinct globe route accent colors matching Electron's `globe-palette.ts`.
 pub fn globe_route_color(index: usize, is_dark: bool) -> Hsla {
-    static DARK_LUT: std::sync::OnceLock<[Hsla; 12]> = std::sync::OnceLock::new();
-    static LIGHT_LUT: std::sync::OnceLock<[Hsla; 12]> = std::sync::OnceLock::new();
-    const HUES: [f32; 12] = [
-        149.0, 210.0, 38.0, 285.0, 345.0, 180.0, 82.0, 250.0, 15.0, 315.0, 120.0, 200.0,
-    ];
-    let lut = if is_dark {
-        DARK_LUT.get_or_init(|| std::array::from_fn(|i| oklch(0.76, 0.17, HUES[i], 1.0)))
-    } else {
-        LIGHT_LUT.get_or_init(|| std::array::from_fn(|i| oklch(0.56, 0.17, HUES[i], 1.0)))
-    };
-    lut[index % 12]
+    rgba_f32_to_hsla(palette::globe_route_color(index, is_dark))
 }
 
 /// Convert OKLCH (L in 0..1, C >= 0, H in degrees, alpha 0..1) to sRGB `Hsla`.
 pub fn oklch(l: f32, c: f32, h_deg: f32, alpha: f32) -> Hsla {
-    let h_rad = h_deg.to_radians();
-    let a = c * h_rad.cos();
-    let b = c * h_rad.sin();
-    oklab_to_hsla(l, a, b, alpha)
+    rgba_f32_to_hsla(palette::oklch(l, c, h_deg, alpha))
 }
 
 pub fn oklab_to_hsla(l: f32, a: f32, b: f32, alpha: f32) -> Hsla {
-    let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
-    let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
-    let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
-
-    let l3 = l_ * l_ * l_;
-    let m3 = m_ * m_ * m_;
-    let s3 = s_ * s_ * s_;
-
-    let lin_r = 4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3;
-    let lin_g = -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_38 * s3;
-    let lin_b = -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3;
-
-    let to_srgb = |x: f32| -> f32 {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.003_130_8 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        }
-    };
-
-    Rgba {
-        r: to_srgb(lin_r),
-        g: to_srgb(lin_g),
-        b: to_srgb(lin_b),
-        a: alpha.clamp(0.0, 1.0),
-    }
-    .into()
+    rgba_f32_to_hsla(palette::oklab_to_rgba(l, a, b, alpha))
 }
 
 pub fn mix_hsla(c1: Hsla, weight1: f32, c2: Hsla) -> Hsla {
-    let r1 = c1.to_rgb();
-    let r2 = c2.to_rgb();
-    let w1 = weight1.clamp(0.0, 1.0);
-    let w2 = 1.0 - w1;
-    // Premultiplied-alpha mixing matching CSS `color-mix(..., primary 14%, transparent)` so
-    // mixing with transparent preserves full RGB chromaticity instead of darkening toward black.
-    let a = r1.a * w1 + r2.a * w2;
-    if a <= 1e-6 {
-        return Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.0,
-        }
-        .into();
-    }
-    let p1 = r1.a * w1;
-    let p2 = r2.a * w2;
-    Rgba {
-        r: ((r1.r * p1 + r2.r * p2) / a).clamp(0.0, 1.0),
-        g: ((r1.g * p1 + r2.g * p2) / a).clamp(0.0, 1.0),
-        b: ((r1.b * p1 + r2.b * p2) / a).clamp(0.0, 1.0),
-        a: a.clamp(0.0, 1.0),
-    }
-    .into()
-}
-
-fn relative_luminance(c: Hsla) -> f32 {
-    let rgb = c.to_rgb();
-    let lin = |ch: f32| {
-        if ch <= 0.03928 {
-            ch / 12.92
-        } else {
-            ((ch + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b)
+    rgba_f32_to_hsla(palette::mix_rgba(
+        hsla_to_rgba_f32(c1),
+        weight1,
+        hsla_to_rgba_f32(c2),
+    ))
 }
 
 pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
-    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
+    palette::contrast_ratio(hsla_to_rgba_f32(a), hsla_to_rgba_f32(b))
 }
 
 pub fn ensure_readable_contrast(fg: Hsla, bg: Hsla, min_ratio: f32) -> Hsla {
-    if contrast_ratio(fg, bg) >= min_ratio {
-        return fg;
-    }
-    let light_target: Hsla = Rgba { r: 0.97, g: 0.98, b: 0.98, a: 1.0 }.into();
-    let dark_target: Hsla = Rgba { r: 0.07, g: 0.09, b: 0.08, a: 1.0 }.into();
-    // Pick whichever extreme actually gives higher WCAG contrast against `bg`
-    // (true luminance crossover is ~0.179, NOT 0.5).
-    let target = if contrast_ratio(light_target, bg) >= contrast_ratio(dark_target, bg) {
-        light_target
-    } else {
-        dark_target
-    };
-    for step in 1..=20 {
-        let candidate = mix_hsla(target, step as f32 * 0.05, fg);
-        if contrast_ratio(candidate, bg) >= min_ratio {
-            return candidate;
-        }
-    }
-    if contrast_ratio(target, bg) >= min_ratio {
-        return target;
-    }
-    let pure_light: Hsla = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }.into();
-    let pure_dark: Hsla = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }.into();
-    if contrast_ratio(pure_light, bg) >= contrast_ratio(pure_dark, bg) {
-        pure_light
-    } else {
-        pure_dark
-    }
+    rgba_f32_to_hsla(palette::ensure_readable_contrast(
+        hsla_to_rgba_f32(fg),
+        hsla_to_rgba_f32(bg),
+        min_ratio,
+    ))
 }
 
 /// Adjust `fg` just enough so it satisfies `min_ratio` contrast on BOTH `bg1` and `bg2`.
 pub fn ensure_readable_on_surfaces(fg: Hsla, bg1: Hsla, bg2: Hsla, min_ratio: f32) -> Hsla {
-    if contrast_ratio(fg, bg1) >= min_ratio && contrast_ratio(fg, bg2) >= min_ratio {
-        return fg;
-    }
-    let light_target: Hsla = Rgba { r: 0.97, g: 0.98, b: 0.98, a: 1.0 }.into();
-    let dark_target: Hsla = Rgba { r: 0.07, g: 0.09, b: 0.08, a: 1.0 }.into();
-    let light_min = contrast_ratio(light_target, bg1).min(contrast_ratio(light_target, bg2));
-    let dark_min = contrast_ratio(dark_target, bg1).min(contrast_ratio(dark_target, bg2));
-    let target = if light_min >= dark_min {
-        light_target
-    } else {
-        dark_target
-    };
-    for step in 1..=20 {
-        let candidate = mix_hsla(target, step as f32 * 0.05, fg);
-        if contrast_ratio(candidate, bg1) >= min_ratio
-            && contrast_ratio(candidate, bg2) >= min_ratio
-        {
-            return candidate;
-        }
-    }
-    target
-}
-
-fn parse_hex_color(hex: &str) -> Option<Hsla> {
-    let hex = hex.trim().trim_start_matches('#');
-    if !hex.is_ascii() {
-        return None;
-    }
-    let parse_nibble = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|v| v as f32 / 15.0);
-    let parse_byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok().map(|v| v as f32 / 255.0);
-    match hex.len() {
-        3 => Some(
-            Rgba {
-                r: parse_nibble(0)?,
-                g: parse_nibble(1)?,
-                b: parse_nibble(2)?,
-                a: 1.0,
-            }
-            .into(),
-        ),
-        4 => Some(
-            Rgba {
-                r: parse_nibble(0)?,
-                g: parse_nibble(1)?,
-                b: parse_nibble(2)?,
-                a: parse_nibble(3)?,
-            }
-            .into(),
-        ),
-        6 => Some(
-            Rgba {
-                r: parse_byte(0)?,
-                g: parse_byte(2)?,
-                b: parse_byte(4)?,
-                a: 1.0,
-            }
-            .into(),
-        ),
-        8 => Some(
-            Rgba {
-                r: parse_byte(0)?,
-                g: parse_byte(2)?,
-                b: parse_byte(4)?,
-                a: parse_byte(6)?,
-            }
-            .into(),
-        ),
-        _ => None,
-    }
+    rgba_f32_to_hsla(palette::ensure_readable_on_surfaces(
+        hsla_to_rgba_f32(fg),
+        hsla_to_rgba_f32(bg1),
+        hsla_to_rgba_f32(bg2),
+        min_ratio,
+    ))
 }
 
 pub fn hex_color(hex: &str) -> Hsla {
-    parse_hex_color(hex).unwrap_or_else(|| Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }.into())
-}
-
-fn parse_finite_f32(raw: &str) -> Option<f32> {
-    let v = raw.parse::<f32>().ok()?;
-    v.is_finite().then_some(v)
-}
-
-fn parse_finite_unit_or_pct(raw: &str) -> Option<f32> {
-    if let Some(pct) = raw.strip_suffix('%') {
-        let v = parse_finite_f32(pct)?;
-        let scaled = v / 100.0;
-        scaled.is_finite().then_some(scaled)
-    } else {
-        parse_finite_f32(raw)
-    }
+    rgba_f32_to_hsla(palette::hex_color(hex))
 }
 
 pub fn hsla_to_hex(c: Hsla) -> String {
-    let rgb = c.to_rgb();
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8
-    )
+    palette::rgba_to_hex(hsla_to_rgba_f32(c))
 }
 
 /// Parse CSS color strings (`#hex`, `oklch(...)`, `rgb(...)`, `rgba(...)`, `hsl(...)`) into `Hsla`.
 pub fn parse_css_color(raw: &str, fallback: Hsla) -> Hsla {
-    let s = raw.trim();
-    if s.starts_with('#') {
-        return parse_hex_color(s).unwrap_or(fallback);
-    }
-    if let Some(inner) = s.strip_prefix("oklch(").and_then(|v| v.strip_suffix(')')) {
-        let (coords_part, alpha_part) = match inner.split_once('/') {
-            Some((left, right)) => (left.trim(), Some(right.trim())),
-            None => (inner.trim(), None),
-        };
-        let tokens: Vec<&str> = coords_part.split_whitespace().collect();
-        if tokens.len() == 3 {
-            let parsed = (
-                parse_finite_unit_or_pct(tokens[0]),
-                parse_finite_unit_or_pct(tokens[1]),
-                parse_finite_f32(tokens[2].trim_end_matches("deg")),
-            );
-            let alpha = match alpha_part {
-                Some(a) => parse_finite_unit_or_pct(a),
-                None => Some(1.0),
-            };
-            if let ((Some(l), Some(c), Some(h)), Some(a)) = (parsed, alpha) {
-                return oklch(l.clamp(0.0, 1.0), c.max(0.0), h, a.clamp(0.0, 1.0));
-            }
-        }
-        return fallback;
-    }
-    if let Some(inner) = s
-        .strip_prefix("rgba(")
-        .or_else(|| s.strip_prefix("rgb("))
-        .and_then(|v| v.strip_suffix(')'))
-    {
-        let cleaned = inner.replace('/', ",");
-        let tokens: Vec<&str> = cleaned
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|t| !t.is_empty())
-            .collect();
-        if tokens.len() == 3 || tokens.len() == 4 {
-            let parsed: Option<Vec<f32>> = tokens
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    if i == 3 {
-                        parse_finite_unit_or_pct(t)
-                    } else if let Some(pct) = t.strip_suffix('%') {
-                        parse_finite_f32(pct).map(|v| (v / 100.0) * 255.0)
-                    } else {
-                        parse_finite_f32(t)
-                    }
-                })
-                .collect();
-            if let Some(nums) = parsed {
-                let r = (nums[0] / 255.0).clamp(0.0, 1.0);
-                let g = (nums[1] / 255.0).clamp(0.0, 1.0);
-                let b = (nums[2] / 255.0).clamp(0.0, 1.0);
-                let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
-                return Rgba { r, g, b, a }.into();
-            }
-        }
-        return fallback;
-    }
-    if let Some(inner) = s
-        .strip_prefix("hsla(")
-        .or_else(|| s.strip_prefix("hsl("))
-        .and_then(|v| v.strip_suffix(')'))
-    {
-        let cleaned = inner.replace('/', ",");
-        let tokens: Vec<&str> = cleaned
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|t| !t.is_empty())
-            .collect();
-        if tokens.len() == 3 || tokens.len() == 4 {
-            let parsed: Option<Vec<f32>> = tokens
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    if i == 3 {
-                        parse_finite_unit_or_pct(t)
-                    } else {
-                        parse_finite_f32(t.trim_end_matches("deg").trim_end_matches('%'))
-                    }
-                })
-                .collect();
-            if let Some(nums) = parsed {
-                let h = nums[0].rem_euclid(360.0) / 360.0;
-                let sat = (nums[1] / 100.0).clamp(0.0, 1.0);
-                let l = (nums[2] / 100.0).clamp(0.0, 1.0);
-                let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
-                return Hsla { h, s: sat, l, a };
-            }
-        }
-        return fallback;
-    }
-    fallback
+    rgba_f32_to_hsla(palette::parse_css_color(raw, hsla_to_rgba_f32(fallback)))
 }
 
 impl QzyriumPalette {
     pub fn light() -> Self {
-        let background = oklch(0.975, 0.002, 160.0, 1.0);
-        let foreground = oklch(0.17, 0.004, 160.0, 1.0);
-        let primary = oklch(0.51, 0.16, 149.0, 1.0);
-        let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
-        let card = oklch(0.995, 0.001, 160.0, 1.0);
-        let border = oklch(0.91, 0.003, 160.0, 1.0);
-        let info = oklch(0.55, 0.18, 250.0, 1.0);
-        let success = oklch(0.52, 0.12, 172.0, 1.0);
-        let warning = oklch(0.48, 0.16, 62.0, 1.0);
-        let warning_fg = ensure_readable_contrast(oklch(0.99, 0.01, 62.0, 1.0), warning, 4.5);
-        let destructive = oklch(0.48, 0.215, 27.0, 1.0);
-        let muted_fg = oklch(0.40, 0.005, 160.0, 1.0);
-        let primary_fg = ensure_readable_contrast(oklch(0.99, 0.01, 149.0, 1.0), primary, 4.5);
-
-        Self {
-            id: "light".into(),
-            name: "Light".into(),
-            mode: ThemeModeKind::Light,
-            background,
-            foreground,
-            card,
-            card_foreground: foreground,
-            popover: card,
-            popover_foreground: foreground,
-            primary,
-            primary_foreground: primary_fg,
-            glow: mix_hsla(primary, 0.35, transparent),
-            glow_bg: mix_hsla(primary, 0.07, transparent),
-            glow_secondary: mix_hsla(primary, 0.07, transparent),
-            secondary: oklch(0.95, 0.003, 160.0, 1.0),
-            secondary_foreground: oklch(0.22, 0.004, 160.0, 1.0),
-            muted: oklch(0.95, 0.003, 160.0, 1.0),
-            muted_foreground: muted_fg,
-            accent: oklch(0.95, 0.03, 149.0, 1.0),
-            accent_foreground: oklch(0.36, 0.1, 149.0, 1.0),
-            destructive,
-            destructive_foreground: ensure_readable_contrast(oklch(0.99, 0.005, 27.0, 1.0), destructive, 4.5),
-            success,
-            warning,
-            warning_foreground: warning_fg,
-            info,
-            border,
-            input: border,
-            ring: primary,
-            sidebar: oklch(0.985, 0.0015, 160.0, 1.0),
-            sidebar_foreground: foreground,
-            sidebar_primary: primary,
-            sidebar_primary_foreground: primary_fg,
-            sidebar_accent: oklch(0.935, 0.003, 160.0, 1.0),
-            sidebar_accent_foreground: foreground,
-            sidebar_border: border,
-            globe_active: primary,
-            globe_inactive: muted_fg,
-            globe_surface: mix_hsla(foreground, 0.08, background),
-            log_debug: muted_fg,
-            log_info: info,
-            log_warning: warning,
-            log_error: destructive,
-            log_arrow: muted_fg,
-            log_destination: oklch(0.45, 0.14, 250.0, 1.0),
-            log_rule: oklch(0.50, 0.16, 300.0, 1.0),
-            log_source: oklch(0.45, 0.02, 160.0, 1.0),
-            log_proxy: primary,
-            log_node: oklch(0.55, 0.14, 55.0, 1.0),
-            mascot_fur_top: mix_hsla(primary, 0.07, hex_color("#ffffff")),
-            mascot_fur_bottom: mix_hsla(primary, 0.13, hex_color("#d7dfeb")),
-            mascot_paws: mix_hsla(primary, 0.09, hex_color("#eef1f8")),
-            mascot_tag: hex_color("#f9fafc"),
-            mascot_ink: hex_color("#222532"),
-            mascot_edge: mix_hsla(primary, 0.50, hex_color("#35394a")),
-            mascot_visor: mix_hsla(primary, 0.15, hex_color("#c5cedc")),
-            mascot_eye_white: mix_hsla(primary, 0.07, hex_color("#ffffff")),
-            mascot_glitch: mix_hsla(primary, 0.45, hex_color("#547bb8")),
-            radius: 10.0,
-        }
+        SemanticPalette::light().into()
     }
 
     pub fn dark() -> Self {
-        let background = oklch(0.115, 0.002, 165.0, 1.0);
-        let foreground = oklch(0.965, 0.003, 160.0, 1.0);
-        let primary = oklch(0.76, 0.19, 149.0, 1.0);
-        let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
-        let border = oklch(1.0, 0.0, 0.0, 0.08);
-        let muted_fg = oklch(0.7, 0.005, 160.0, 1.0);
-        let info = oklch(0.70, 0.18, 250.0, 1.0);
-        let success = oklch(0.76, 0.11, 178.0, 1.0);
-        let warning = oklch(0.8, 0.15, 75.0, 1.0);
-        let warning_fg = ensure_readable_contrast(oklch(0.14, 0.02, 75.0, 1.0), warning, 4.5);
-        let destructive = oklch(0.7, 0.18, 22.0, 1.0);
-
-        Self {
-            id: "dark".into(),
-            name: "Dark".into(),
-            mode: ThemeModeKind::Dark,
-            background,
-            foreground,
-            card: oklch(0.16, 0.0035, 165.0, 1.0),
-            card_foreground: foreground,
-            popover: oklch(0.17, 0.0035, 165.0, 1.0),
-            popover_foreground: foreground,
-            primary,
-            primary_foreground: oklch(0.18, 0.04, 149.0, 1.0),
-            glow: mix_hsla(primary, 0.45, transparent),
-            glow_bg: mix_hsla(primary, 0.12, transparent),
-            glow_secondary: mix_hsla(primary, 0.14, transparent),
-            secondary: oklch(0.20, 0.004, 165.0, 1.0),
-            secondary_foreground: foreground,
-            muted: oklch(0.18, 0.003, 165.0, 1.0),
-            muted_foreground: muted_fg,
-            accent: oklch(0.29, 0.06, 149.0, 1.0),
-            accent_foreground: oklch(0.88, 0.13, 149.0, 1.0),
-            destructive,
-            destructive_foreground: oklch(0.12, 0.02, 22.0, 1.0),
-            success,
-            warning,
-            warning_foreground: warning_fg,
-            info,
-            border,
-            input: oklch(1.0, 0.0, 0.0, 0.12),
-            ring: primary,
-            sidebar: oklch(0.13, 0.0025, 165.0, 1.0),
-            sidebar_foreground: foreground,
-            sidebar_primary: primary,
-            sidebar_primary_foreground: oklch(0.18, 0.04, 149.0, 1.0),
-            sidebar_accent: oklch(0.19, 0.003, 165.0, 1.0),
-            sidebar_accent_foreground: foreground,
-            sidebar_border: border,
-            globe_active: primary,
-            globe_inactive: muted_fg,
-            globe_surface: mix_hsla(foreground, 0.06, background),
-            log_debug: muted_fg,
-            log_info: info,
-            log_warning: warning,
-            log_error: destructive,
-            log_arrow: muted_fg,
-            log_destination: oklch(0.74, 0.14, 240.0, 1.0),
-            log_rule: oklch(0.75, 0.15, 300.0, 1.0),
-            log_source: oklch(0.72, 0.02, 160.0, 1.0),
-            log_proxy: primary,
-            log_node: oklch(0.80, 0.14, 65.0, 1.0),
-            mascot_fur_top: mix_hsla(primary, 0.06, hex_color("#16102a")),
-            mascot_fur_bottom: hex_color("#08060e"),
-            mascot_paws: hex_color("#0e0a18"),
-            mascot_tag: hex_color("#12101e"),
-            mascot_ink: hex_color("#040208"),
-            mascot_edge: mix_hsla(primary, 0.65, hex_color("#d3d9f2")),
-            mascot_visor: hex_color("#0c0816"),
-            mascot_eye_white: mix_hsla(primary, 0.20, hex_color("#f0e6ff")),
-            mascot_glitch: mix_hsla(primary, 0.45, hex_color("#8cddf8")),
-            radius: 10.0,
-        }
+        SemanticPalette::dark().into()
     }
 
     pub fn from_pack(pack: &CustomThemePack) -> Self {
-        let mut base = match pack.mode {
-            ThemeModeKind::Light => Self::light(),
-            ThemeModeKind::Dark => Self::dark(),
-        };
-        base.id = pack.id.clone();
-        base.name = pack.name.clone();
-        let is_dark = base.mode == ThemeModeKind::Dark;
-
-        let get = |k: &str, def: Hsla| -> Hsla {
-            pack.colors
-                .get(k)
-                .map(|v| parse_css_color(v, def))
-                .unwrap_or(def)
-        };
-
-        base.background = get("--background", base.background);
-        base.card = get("--card", base.card);
-        base.popover = get("--popover", base.card);
-        base.sidebar = get("--sidebar", base.sidebar);
-
-        let raw_fg = get("--foreground", base.foreground);
-        base.foreground = ensure_readable_on_surfaces(raw_fg, base.background, base.card, 4.5);
-        base.card_foreground = ensure_readable_contrast(
-            get("--card-foreground", base.foreground),
-            base.card,
-            4.5,
-        );
-        base.popover_foreground = ensure_readable_contrast(
-            get("--popover-foreground", base.foreground),
-            base.popover,
-            4.5,
-        );
-        // Ensure `foreground` is also readable on `popover` (dropdown items / popups often use `p.foreground`)
-        base.foreground = ensure_readable_contrast(base.foreground, base.popover, 4.5);
-
-        let raw_primary = get("--primary", base.primary);
-        base.primary = ensure_readable_on_surfaces(raw_primary, base.card, base.background, 3.0);
-        base.primary_foreground = ensure_readable_contrast(
-            get("--primary-foreground", base.primary_foreground),
-            base.primary,
-            4.5,
-        );
-
-        let default_secondary = mix_hsla(
-            base.foreground,
-            if is_dark { 0.09 } else { 0.05 },
-            base.card,
-        );
-        base.secondary = get("--secondary", default_secondary);
-        base.secondary_foreground = ensure_readable_contrast(
-            get("--secondary-foreground", base.foreground),
-            base.secondary,
-            4.5,
-        );
-
-        let default_muted = mix_hsla(
-            base.foreground,
-            if is_dark { 0.07 } else { 0.04 },
-            base.card,
-        );
-        base.muted = get("--muted", default_muted);
-        base.muted_foreground = ensure_readable_on_surfaces(
-            get("--muted-foreground", base.muted_foreground),
-            base.background,
-            base.card,
-            3.5,
-        );
-
-        // Derive harmonious accent & sidebar_accent from the custom palette when omitted,
-        // instead of leaking the built-in emerald green accent into unrelated custom themes.
-        let default_accent = mix_hsla(
-            base.primary,
-            if is_dark { 0.20 } else { 0.12 },
-            base.card,
-        );
-        base.accent = get("--accent", default_accent);
-        base.accent_foreground = ensure_readable_contrast(
-            get("--accent-foreground", base.primary),
-            base.accent,
-            4.5,
-        );
-
-        let raw_destructive = get("--destructive", base.destructive);
-        base.destructive =
-            ensure_readable_on_surfaces(raw_destructive, base.card, base.background, 3.0);
-        base.destructive_foreground = ensure_readable_contrast(
-            get("--destructive-foreground", base.destructive_foreground),
-            base.destructive,
-            4.5,
-        );
-
-        base.success = ensure_readable_on_surfaces(
-            get("--success", base.success),
-            base.card,
-            base.background,
-            3.0,
-        );
-        base.warning = ensure_readable_on_surfaces(
-            get("--warning", base.warning),
-            base.card,
-            base.background,
-            3.0,
-        );
-        base.warning_foreground = ensure_readable_contrast(
-            get("--warning-foreground", base.warning_foreground),
-            base.warning,
-            4.5,
-        );
-        base.info = ensure_readable_on_surfaces(
-            get("--info", base.info),
-            base.card,
-            base.background,
-            3.0,
-        );
-
-        base.border = get("--border", base.border);
-        base.input = get("--input", base.border);
-        base.ring = get("--ring", base.primary);
-
-        base.sidebar_foreground = ensure_readable_contrast(
-            get("--sidebar-foreground", base.foreground),
-            base.sidebar,
-            4.5,
-        );
-        base.sidebar_primary =
-            ensure_readable_contrast(get("--sidebar-primary", base.primary), base.sidebar, 3.0);
-        base.sidebar_primary_foreground = ensure_readable_contrast(
-            get("--sidebar-primary-foreground", base.primary_foreground),
-            base.sidebar_primary,
-            4.5,
-        );
-        let default_sidebar_accent = mix_hsla(
-            base.sidebar_foreground,
-            if is_dark { 0.09 } else { 0.06 },
-            base.sidebar,
-        );
-        base.sidebar_accent = get("--sidebar-accent", default_sidebar_accent);
-        base.sidebar_accent_foreground = ensure_readable_contrast(
-            get("--sidebar-accent-foreground", base.sidebar_foreground),
-            base.sidebar_accent,
-            4.5,
-        );
-        base.sidebar_border = get("--sidebar-border", base.border);
-
-        // Sync semantic log colors with the resolved custom palette and guarantee readability on cards.
-        base.log_debug = base.muted_foreground;
-        base.log_info = base.info;
-        base.log_warning = base.warning;
-        base.log_error = base.destructive;
-        base.log_arrow = base.muted_foreground;
-        base.log_proxy = base.primary;
-        base.log_destination = ensure_readable_contrast(base.log_destination, base.card, 3.0);
-        base.log_rule = ensure_readable_contrast(base.log_rule, base.card, 3.0);
-        base.log_source = ensure_readable_contrast(base.log_source, base.card, 3.0);
-        base.log_node = ensure_readable_contrast(base.log_node, base.card, 3.0);
-
-        if let Some(r_str) = pack.colors.get("--radius") {
-            if let Ok(r) = r_str.trim().trim_end_matches("px").trim().parse::<f32>() {
-                if r.is_finite() {
-                    base.radius = r.clamp(0.0, 20.0);
-                }
-            }
-        }
-
-        let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
-        base.glow = mix_hsla(base.primary, if is_dark { 0.45 } else { 0.35 }, transparent);
-        base.glow_bg = mix_hsla(base.primary, if is_dark { 0.12 } else { 0.07 }, transparent);
-        base.glow_secondary = mix_hsla(base.primary, if is_dark { 0.14 } else { 0.07 }, transparent);
-        base.globe_active = base.primary;
-        base.globe_inactive = base.muted_foreground;
-        base.globe_surface = mix_hsla(base.foreground, if is_dark { 0.06 } else { 0.08 }, base.background);
-
-        // Recompute mascot colors from custom primary
-        if is_dark {
-            base.mascot_fur_top = mix_hsla(base.primary, 0.06, hex_color("#16102a"));
-            base.mascot_edge = mix_hsla(base.primary, 0.65, hex_color("#d3d9f2"));
-            base.mascot_eye_white = mix_hsla(base.primary, 0.20, hex_color("#f0e6ff"));
-            base.mascot_glitch = mix_hsla(base.primary, 0.45, hex_color("#8cddf8"));
-        } else {
-            base.mascot_fur_top = mix_hsla(base.primary, 0.07, hex_color("#ffffff"));
-            base.mascot_fur_bottom = mix_hsla(base.primary, 0.13, hex_color("#d7dfeb"));
-            base.mascot_paws = mix_hsla(base.primary, 0.09, hex_color("#eef1f8"));
-            base.mascot_edge = mix_hsla(base.primary, 0.50, hex_color("#35394a"));
-            base.mascot_visor = mix_hsla(base.primary, 0.15, hex_color("#c5cedc"));
-            base.mascot_eye_white = base.mascot_fur_top;
-            base.mascot_glitch = mix_hsla(base.primary, 0.45, hex_color("#547bb8"));
-        }
-        base
+        SemanticPalette::from_pack(&pack.to_core()).into()
     }
 
     pub fn resolve(
@@ -804,19 +295,13 @@ impl QzyriumPalette {
         appearance: WindowAppearance,
         custom_packs: &[CustomThemePack],
     ) -> Self {
-        match preference {
-            "system" => match appearance {
-                WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
-                _ => Self::dark(),
-            },
-            "light" => Self::light(),
-            "dark" => Self::dark(),
-            other => custom_packs
-                .iter()
-                .find(|p| p.id == other)
-                .map(Self::from_pack)
-                .unwrap_or_else(Self::dark),
-        }
+        let is_system_dark = !matches!(
+            appearance,
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let core_packs: Vec<qzyrium_core::CustomThemePack> =
+            custom_packs.iter().map(CustomThemePack::to_core).collect();
+        SemanticPalette::resolve(preference, is_system_dark, &core_packs).into()
     }
 
     pub fn apply(&self, cx: &mut App) {
