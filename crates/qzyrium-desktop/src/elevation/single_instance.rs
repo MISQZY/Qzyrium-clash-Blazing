@@ -725,10 +725,18 @@ fn restart_waits_for_shutdown_but_regular_launch_exits() {
 #[cfg(all(test, windows))]
 #[test]
 fn ipc_pipe_security_descriptor_builds_and_roundtrips() {
+    fn notify_with_retry(deep_link: Option<&str>) -> bool {
+        for _ in 0..50 {
+            if notify_running_instance(deep_link) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
+
     let mut rx = spawn_single_instance_ipc_server();
-    // Give listener thread a moment to call CreateNamedPipeW
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(notify_running_instance(Some(
+    assert!(notify_with_retry(Some(
         "clash://install-config?url=https://example.com"
     )));
     let msg = rx.blocking_recv().expect("IPC server must receive message");
@@ -739,8 +747,7 @@ fn ipc_pipe_security_descriptor_builds_and_roundtrips() {
     // Stopping must release the pipe handle immediately so a replacement can rebind.
     stop_single_instance_ipc_server();
     let mut rx2 = spawn_single_instance_ipc_server();
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(notify_running_instance(None));
+    assert!(notify_with_retry(None));
     assert_eq!(rx2.blocking_recv(), Some(None));
     stop_single_instance_ipc_server();
 }

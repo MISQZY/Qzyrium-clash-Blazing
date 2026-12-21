@@ -278,7 +278,7 @@ fn sysproxy_tun_warning_modal_flow(cx: &mut TestAppContext) {
     });
 
     let wait_until = |cx: &mut TestAppContext, pred: &dyn Fn(&AppState) -> bool| {
-        for _ in 0..200 {
+        for _ in 0..600 {
             cx.run_until_parked();
             if cx.read(|app| pred(state.read(app))) {
                 return;
@@ -433,7 +433,7 @@ fn sidebar_collapsed_state_persists_across_restart(cx: &mut TestAppContext) {
 
     // Wait for queued settings write to hit disk, then reload from a fresh SettingService.
     rt.block_on(async {
-        for _ in 0..50 {
+        for _ in 0..150 {
             let v = services.settings.get_value().await;
             if v["general"]["sidebarCollapsed"].as_bool() == Some(true) {
                 break;

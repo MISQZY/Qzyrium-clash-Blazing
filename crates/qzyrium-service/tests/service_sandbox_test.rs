@@ -76,6 +76,19 @@ fn unique_pipe(label: &str) -> String {
     )
 }
 
+async fn wait_for_pipe_ready(pipe_name: &str) {
+    for _ in 0..40 {
+        if matches!(
+            send_request_on_pipe(pipe_name, &ServiceRequest::Ping, Duration::from_secs(2)).await,
+            Ok(ServiceResponse::Pong(_))
+        ) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("sandbox IPC pipe {pipe_name} did not become ready in time");
+}
+
 #[tokio::test]
 async fn sandbox_ipc_rapid_status_and_ping_no_disconnect_race() {
     let sandbox = TempDirGuard::new("qzyrium-svc-ipc");
@@ -87,8 +100,8 @@ async fn sandbox_ipc_rapid_status_and_ping_no_disconnect_race() {
     let srv_pipe = pipe_name.clone();
     let srv_task = tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
 
-    // Wait briefly for listener creation
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Wait for listener creation
+    wait_for_pipe_ready(&pipe_name).await;
 
     // Hammer 40 sequential + 20 concurrent Ping/Status calls to catch any pipe.disconnect() race
     for i in 0..40 {
@@ -139,7 +152,7 @@ async fn sandbox_ipc_server_exits_cleanly_when_shutdown_sender_is_dropped() {
     let srv_task =
         tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    wait_for_pipe_ready(&pipe_name).await;
     let pong = send_request_on_pipe(&pipe_name, &ServiceRequest::Ping, Duration::from_secs(2))
         .await
         .expect("Ping before dropping shutdown_tx");
@@ -176,7 +189,7 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
     let srv_root = sandbox.path().to_path_buf();
     let srv_pipe = pipe_name.clone();
     let srv_task = tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    wait_for_pipe_ready(&pipe_name).await;
 
     let sample_yaml = "proxies: []\nrules:\n  - MATCH,DIRECT\n".to_string();
     let mixed_port = free_port();
@@ -388,7 +401,7 @@ async fn sandbox_adversarial_empty_settings_auth_nonblocking_status_and_slowlori
     let srv_pipe = pipe_name.clone();
     let srv_task =
         tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    wait_for_pipe_ready(&pipe_name).await;
 
     // 1. Slowloris 16 MiB length header + immediate EOF must not crash or OOM the service
     for _ in 0..8 {
@@ -397,7 +410,7 @@ async fn sandbox_adversarial_empty_settings_auth_nonblocking_status_and_slowlori
             loop {
                 match ClientOptions::new().open(&pipe_name) {
                     Ok(c) => break c,
-                    Err(e) if e.raw_os_error() == Some(231) && tries < 20 => {
+                    Err(e) if matches!(e.raw_os_error(), Some(2 | 231)) && tries < 60 => {
                         tries += 1;
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
@@ -438,8 +451,9 @@ async fn sandbox_adversarial_empty_settings_auth_nonblocking_status_and_slowlori
     // When `settings` is `{}`, ActiveConfigBuilder picks default ctrl_port=9095 unless specified.
     // To avoid colliding with any live user Mihomo on 9095, only assert empty `{}` if 9095 is free,
     // otherwise verify `{"general": {"lowMemoryMode": true}}` vs explicit ports.
-    let can_bind_9095 = TcpListener::bind("127.0.0.1:9095").is_ok();
-    let settings_payload = if can_bind_9095 {
+    let can_bind_defaults =
+        TcpListener::bind("127.0.0.1:9095").is_ok() && TcpListener::bind("127.0.0.1:7895").is_ok();
+    let settings_payload = if can_bind_defaults {
         serde_json::json!({})
     } else {
         serde_json::json!({
