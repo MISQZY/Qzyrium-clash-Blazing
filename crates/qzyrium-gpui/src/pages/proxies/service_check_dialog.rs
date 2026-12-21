@@ -7,7 +7,7 @@ use crate::components::dialog::{
 use crate::components::form::mode_card;
 use crate::components::toolbar::segmented_tabs_full;
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, copy_with_toast, lucide_icon, modal_backdrop,
+    BadgeTone, app_tooltip, badge_pill, copy_with_feedback, lucide_icon, modal_backdrop,
     reduced_motion, render_emoji_text, rotating_icon,
 };
 use crate::i18n::ActiveI18n;
@@ -174,6 +174,8 @@ pub(super) fn render_service_check_dialog(
                         )
                         .child({
                             let copy_hover = p.muted.opacity(0.8);
+                            let copy_active = crate::theme::mix_hsla(p.muted, 0.85, p.background);
+                            let ip_copied = state_entity.read(cx).is_copied("svc:copy-ip");
                             div()
                                 .id("svc-copy-ip")
                                 .flex_shrink_0()
@@ -181,15 +183,38 @@ pub(super) fn render_service_check_dialog(
                                 .py(px(4.0))
                                 .rounded(px(6.0))
                                 .bg(p.muted)
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
                                 .text_size(px(11.0))
                                 .whitespace_nowrap()
-                                .text_color(p.foreground)
+                                .text_color(if ip_copied {
+                                    p.success
+                                } else {
+                                    p.foreground
+                                })
                                 .cursor_pointer()
                                 .hover(move |st| st.bg(copy_hover))
+                                .active(move |st| st.bg(copy_active))
                                 .on_click(move |_, _, cx| {
                                     let msg = cx.t("proxies", "ipCopied");
-                                    copy_with_toast(&st_copy, ip_copy.clone(), msg, cx);
+                                    copy_with_feedback(
+                                        &st_copy,
+                                        "svc:copy-ip",
+                                        ip_copy.clone(),
+                                        msg,
+                                        cx,
+                                    );
                                 })
+                                .child(lucide_icon(
+                                    if ip_copied { "check" } else { "copy" },
+                                    px(11.0),
+                                    if ip_copied {
+                                        p.success
+                                    } else {
+                                        p.muted_foreground
+                                    },
+                                ))
                                 .child(cx.t("proxies", "copyIp"))
                         }),
                 )

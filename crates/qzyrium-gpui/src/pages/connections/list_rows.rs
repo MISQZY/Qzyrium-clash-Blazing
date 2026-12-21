@@ -4,7 +4,7 @@ use super::ConnectionsPageView;
 use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
 use crate::components::process_icon::process_icon;
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, badge_pill_el, copy_with_toast, lucide_icon,
+    BadgeTone, app_tooltip, badge_pill, badge_pill_el, copy_with_feedback, lucide_icon,
     proxy_target_colors, render_emoji_text,
 };
 use crate::format::format_elapsed_since_rfc3339_locale;
@@ -613,7 +613,10 @@ pub(super) fn render_flat_connection_row(
                                 }),
                         )
                         // Bottom line: Destination code-chip (click to copy)
-                        .child(
+                        .child({
+                            let host_copy_key = format!("conn-host:{}", conn.id);
+                            let host_copied = st_copy.read(cx).is_copied(&host_copy_key);
+                            let host_copy_key_c = host_copy_key.clone();
                             div()
                                 .w_full()
                                 .flex()
@@ -638,8 +641,9 @@ pub(super) fn render_flat_connection_row(
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             let copied_lbl = cx.t("connections", "copied");
-                                            copy_with_toast(
+                                            copy_with_feedback(
                                                 &st_copy,
+                                                host_copy_key_c.clone(),
                                                 host_copy.clone(),
                                                 copied_lbl,
                                                 cx,
@@ -657,16 +661,25 @@ pub(super) fn render_flat_connection_row(
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .opacity(0.0)
-                                                .group_hover("conn-host", |st| st.opacity(0.8))
+                                                .when(host_copied, |ic| ic.opacity(1.0))
+                                                .when(!host_copied, |ic| {
+                                                    ic.opacity(0.0).group_hover(
+                                                        "conn-host",
+                                                        |st| st.opacity(0.8),
+                                                    )
+                                                })
                                                 .child(lucide_icon(
-                                                    "copy",
+                                                    if host_copied { "check" } else { "copy" },
                                                     px(11.0),
-                                                    p_c.muted_foreground,
+                                                    if host_copied {
+                                                        p_c.success
+                                                    } else {
+                                                        p_c.muted_foreground
+                                                    },
                                                 )),
                                         ),
-                                ),
-                        ),
+                                )
+                        }),
                 )
                 .child(row_traffic_tail(
                     &p_c,

@@ -9,8 +9,8 @@ use crate::components::toolbar::{
     search_toolbar, segmented_tabs, toolbar_btn, toolbar_checkbox_pill,
 };
 use crate::components::{
-    app_tooltip, card_frame, copy_with_toast, empty_state, lucide_icon, page_heading,
-    tour_target_probe,
+    BadgeTone, app_tooltip, badge_pill, card_frame, copy_with_feedback, empty_state, lucide_icon,
+    page_heading, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{ConnectionSortMode, QuickRuleTarget};
@@ -38,6 +38,7 @@ impl ConnectionsPageView {
         group_by_process: bool,
         has_selected_process: bool,
         has_connections: bool,
+        paused: bool,
         proc_count: usize,
         filtered_count: usize,
         cx: &Context<Self>,
@@ -145,7 +146,15 @@ impl ConnectionsPageView {
                             } else {
                                 cx.t_plural("connections", "sessions", filtered_count)
                             }),
-                    ),
+                    )
+                    .when(paused, |row| {
+                        row.child(badge_pill(
+                            &p,
+                            cx.t("connections", "paused"),
+                            BadgeTone::Warning,
+                            false,
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -277,18 +286,56 @@ impl ConnectionsPageView {
                             },
                         )),
                 )
-                .child(toolbar_checkbox_pill(
-                    &p,
-                    "conn-pause-btn",
-                    paused,
-                    pause_lbl,
-                    move |_, _, cx| {
-                        st_pause.update(cx, |s, cx| {
-                            s.connections_ui.paused = !s.connections_ui.paused;
-                            cx.notify();
-                        });
-                    },
-                )),
+                .child(if paused {
+                    let warn_hover = crate::theme::mix_hsla(p.warning, 0.22, p.card);
+                    let warn_active = crate::theme::mix_hsla(p.warning, 0.30, p.card);
+                    let warn_fg = p.warning;
+                    div()
+                        .id("conn-pause-btn")
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
+                        .border_1()
+                        .border_color(p.warning.opacity(0.45))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(move |st| st.bg(warn_hover).text_color(warn_fg))
+                        .active(move |st| st.bg(warn_active).text_color(warn_fg))
+                        .on_click(move |_, _, cx| {
+                            st_pause.update(cx, |s, cx| {
+                                s.connections_ui.paused = !s.connections_ui.paused;
+                                cx.notify();
+                            });
+                        })
+                        .child(crate::components::render_checkbox_visual(true, &p))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_medium()
+                                .text_color(p.warning)
+                                .child(pause_lbl),
+                        )
+                        .into_any_element()
+                } else {
+                    toolbar_checkbox_pill(
+                        &p,
+                        "conn-pause-btn",
+                        false,
+                        pause_lbl,
+                        move |_, _, cx| {
+                            st_pause.update(cx, |s, cx| {
+                                s.connections_ui.paused = !s.connections_ui.paused;
+                                cx.notify();
+                            });
+                        },
+                    )
+                    .into_any_element()
+                }),
         )
     }
 
@@ -364,6 +411,8 @@ impl ConnectionsPageView {
                                 let path_tip = path_str.clone();
                                 let path_copy = path_str.clone();
                                 let st_copy_path = self.state.clone();
+                                let hero_path_copied =
+                                    self.state.read(cx).is_copied("conn:hero-path");
                                 let p_hover = p.clone();
                                 col.child(
                                     div()
@@ -385,8 +434,9 @@ impl ConnectionsPageView {
                                                 .hover(move |st| st.text_color(p_hover.foreground))
                                                 .tooltip(app_tooltip(path_tip))
                                                 .on_click(move |_, _, cx| {
-                                                    copy_with_toast(
+                                                    copy_with_feedback(
                                                         &st_copy_path,
+                                                        "conn:hero-path",
                                                         path_copy.clone(),
                                                         cx.t("connections", "copied"),
                                                         cx,
@@ -404,14 +454,27 @@ impl ConnectionsPageView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .opacity(0.0)
-                                                        .group_hover("hero-path", |st| {
-                                                            st.opacity(0.8)
+                                                        .when(hero_path_copied, |ic| {
+                                                            ic.opacity(1.0)
+                                                        })
+                                                        .when(!hero_path_copied, |ic| {
+                                                            ic.opacity(0.0).group_hover(
+                                                                "hero-path",
+                                                                |st| st.opacity(0.8),
+                                                            )
                                                         })
                                                         .child(lucide_icon(
-                                                            "copy",
+                                                            if hero_path_copied {
+                                                                "check"
+                                                            } else {
+                                                                "copy"
+                                                            },
                                                             px(11.0),
-                                                            p.muted_foreground,
+                                                            if hero_path_copied {
+                                                                p.success
+                                                            } else {
+                                                                p.muted_foreground
+                                                            },
                                                         )),
                                                 ),
                                         ),
@@ -540,6 +603,7 @@ impl ConnectionsPageView {
         query: &str,
         group_by_process: bool,
         no_selected_process: bool,
+        paused: bool,
         filtered_count: usize,
         proc_count: usize,
         proc_groups_rc: Rc<Vec<ProcGroupSummary>>,
@@ -567,6 +631,12 @@ impl ConnectionsPageView {
             .min_h(px(0.0))
             .flex()
             .flex_col()
+            .when(paused, |el| {
+                el.rounded(px(12.0))
+                    .border_1()
+                    .border_color(p.warning.opacity(0.35))
+                    .p(px(4.0))
+            })
             .when(filtered_count == 0, |col| {
                 col.child(
                     card_frame(&p)

@@ -59,6 +59,7 @@
     "other": "{count} соединения"
   },
   "pause": "Пауза",
+  "paused": "На паузе",
   "createRule": "Создать правило",
   "quickRule": "Быстрое правило",
   "ruleTarget": "Условие",

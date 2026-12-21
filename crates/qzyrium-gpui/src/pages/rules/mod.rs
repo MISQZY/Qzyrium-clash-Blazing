@@ -7,7 +7,7 @@ mod split_dialog;
 use crate::components::form::{SelectConfig, plain_select};
 use crate::components::toolbar::{search_toolbar, toolbar_btn};
 use crate::components::{
-    BadgeTone, badge_pill, badge_pill_el, card_frame, copy_with_toast, empty_state, lucide_icon,
+    BadgeTone, badge_pill, badge_pill_el, card_frame, copy_with_feedback, empty_state, lucide_icon,
     page_heading, page_spacing, proxy_target_colors, render_emoji_text,
 };
 use crate::i18n::ActiveI18n;
@@ -407,7 +407,13 @@ impl Render for RulesPageView {
                                                                 .py(px(0.0)),
                                                             ),
                                                     )
-                                                    .child(
+                                                    .child({
+                                                        let rule_copy_key =
+                                                            format!("rule:{}:{}", idx, r.payload);
+                                                        let rule_copied = st_copy
+                                                            .read(cx)
+                                                            .is_copied(&rule_copy_key);
+                                                        let rule_copy_key_c = rule_copy_key.clone();
                                                         div()
                                                             .id(("rule-copy", idx))
                                                             .group("rule-payload")
@@ -433,8 +439,9 @@ impl Render for RulesPageView {
                                                                         "connections",
                                                                         "copied",
                                                                     );
-                                                                    copy_with_toast(
+                                                                    copy_with_feedback(
                                                                         &st_copy,
+                                                                        rule_copy_key_c.clone(),
                                                                         payload_copy.clone(),
                                                                         copied_lbl,
                                                                         cx,
@@ -456,19 +463,36 @@ impl Render for RulesPageView {
                                                                 el.child(
                                                                     div()
                                                                         .flex_shrink_0()
-                                                                        .opacity(0.0)
-                                                                        .group_hover(
-                                                                            "rule-payload",
-                                                                            |st| st.opacity(0.85),
-                                                                        )
+                                                                        .when(rule_copied, |ic| {
+                                                                            ic.opacity(1.0)
+                                                                        })
+                                                                        .when(!rule_copied, |ic| {
+                                                                            ic.opacity(0.0)
+                                                                                .group_hover(
+                                                                                    "rule-payload",
+                                                                                    |st| {
+                                                                                        st.opacity(
+                                                                                            0.85,
+                                                                                        )
+                                                                                    },
+                                                                                )
+                                                                        })
                                                                         .child(lucide_icon(
-                                                                            "copy",
+                                                                            if rule_copied {
+                                                                                "check"
+                                                                            } else {
+                                                                                "copy"
+                                                                            },
                                                                             px(11.0),
-                                                                            p_c.muted_foreground,
+                                                                            if rule_copied {
+                                                                                p_c.success
+                                                                            } else {
+                                                                                p_c.muted_foreground
+                                                                            },
                                                                         )),
                                                                 )
-                                                            }),
-                                                    )
+                                                            })
+                                                    })
                                                     .child(
                                                         div()
                                                             .w(gpui::relative(0.24))

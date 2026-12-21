@@ -8,7 +8,7 @@ use crate::components::diff_viewer::{
 };
 use crate::components::form::checkbox_toggle;
 use crate::components::toolbar::toolbar_btn;
-use crate::components::{copy_with_toast, flag_text, modal_backdrop};
+use crate::components::{copy_with_feedback, flag_text, lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -167,13 +167,31 @@ impl SettingsPageView {
                             })
                             .into_any_element(),
                     ),
-                    [toolbar_btn(&p, "cp-copy", Some("copy"), cx.t("connections", "copy"))
-                        .text_color(p.foreground)
+                    [{
+                        let cfg_copied = self.state.read(cx).is_copied("cfg:copy");
+                        toolbar_btn(
+                            &p,
+                            "cp-copy",
+                            if cfg_copied { None } else { Some("copy") },
+                            cx.t("connections", "copy"),
+                        )
+                        .when(cfg_copied, |b| {
+                            b.border_color(p.success.opacity(0.45))
+                                .child(lucide_icon("check", px(14.0), p.success))
+                        })
+                        .text_color(if cfg_copied { p.success } else { p.foreground })
                         .on_click(move |_, _, cx| {
                             let copied = cx.t("connections", "copied");
-                            copy_with_toast(&st_copy, yaml_for_copy.to_string(), copied, cx);
+                            copy_with_feedback(
+                                &st_copy,
+                                "cfg:copy",
+                                yaml_for_copy.to_string(),
+                                copied,
+                                cx,
+                            );
                         })
-                        .into_any_element()],
+                        .into_any_element()
+                    }],
                 )
                 .pt(px(8.0))
                 .border_t_1()

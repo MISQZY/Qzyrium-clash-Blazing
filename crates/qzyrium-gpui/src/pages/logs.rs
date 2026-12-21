@@ -10,7 +10,8 @@
 use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_checkbox_pill};
 use crate::components::{
-    app_tooltip, card_frame, copy_with_toast, empty_state, lucide_icon, page_heading, page_spacing,
+    app_tooltip, card_frame, copy_with_feedback, empty_state, lucide_icon, page_heading,
+    page_spacing,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -142,6 +143,7 @@ impl Render for LogsPageView {
         let st_src_app = self.state.clone();
         let st_copy = self.state.clone();
         let st_row_copy = self.state.clone();
+        let logs_copied = self.state.read(cx).is_copied("logs:all");
         let copied_msg = cx.t("logs", "copied");
         let st_clear = self.state.clone();
         let st_lvl = self.state.clone();
@@ -224,7 +226,22 @@ impl Render for LogsPageView {
                             .items_center()
                             .justify_end()
                             .gap(px(8.0))
-                            .child(
+                            .child(if logs_copied {
+                                div()
+                                    .id("logs-copy-btn")
+                                    .size(px(32.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.90))
+                                    .border_1()
+                                    .border_color(p.success.opacity(0.45))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .child(lucide_icon("check", px(14.0), p.success))
+                                    .into_any_element()
+                            } else {
                                 icon_btn(&p, "logs-copy-btn", "copy", 32.0)
                                     .when(visible_count == 0, |b| b.opacity(0.45))
                                     .when(visible_count > 0, |b| {
@@ -245,26 +262,47 @@ impl Render for LogsPageView {
                                                     .collect::<Vec<_>>()
                                                     .join("\n");
                                                 let msg = cx.t("logs", "copied");
-                                                copy_with_toast(&st_copy, copy_text, msg, cx);
+                                                copy_with_feedback(
+                                                    &st_copy, "logs:all", copy_text, msg, cx,
+                                                );
                                             })
-                                    }),
-                            )
-                            .child(
+                                    })
+                                    .into_any_element()
+                            })
+                            .child(if total_count > 0 {
+                                let dest = p.destructive;
+                                let card = p.card;
+                                let dest_active = crate::theme::mix_hsla(dest, 0.32, card);
+                                div()
+                                    .id("logs-clear-btn")
+                                    .size(px(32.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.90))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .tooltip(app_tooltip(cx.t("logs", "clearLogs")))
+                                    .hover(move |st| {
+                                        st.bg(crate::theme::mix_hsla(dest, 0.22, card))
+                                            .border_color(dest.opacity(0.45))
+                                    })
+                                    .active(move |st| {
+                                        st.bg(dest_active).border_color(dest.opacity(0.55))
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        st_clear.update(cx, |s, cx| s.clear_logs(cx));
+                                    })
+                                    .child(lucide_icon("trash", px(14.0), p.muted_foreground))
+                                    .into_any_element()
+                            } else {
                                 icon_btn(&p, "logs-clear-btn", "trash", 32.0)
-                                    .when(total_count == 0, |b| b.opacity(0.45))
-                                    .when(total_count > 0, |b| {
-                                        let dest = p.destructive;
-                                        let card = p.card;
-                                        b.tooltip(app_tooltip(cx.t("logs", "clearLogs")))
-                                            .hover(move |st| {
-                                                st.bg(crate::theme::mix_hsla(dest, 0.22, card))
-                                                    .border_color(dest.opacity(0.45))
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                st_clear.update(cx, |s, cx| s.clear_logs(cx));
-                                            })
-                                    }),
-                            ),
+                                    .opacity(0.45)
+                                    .into_any_element()
+                            }),
                     ),
             )
             // Toolbar: Adaptive Search left | [Level filter -> Autoscroll switch] right
@@ -364,6 +402,8 @@ impl Render for LogsPageView {
                                             .map_or(entry.time.as_str(), |(_, time)| time);
                                         let is_mihomo = entry.source == LogSource::Mihomo;
                                         let st_cp = st_row_copy.clone();
+                                        let row_copy_key = format!("log-row:{}:{}", entry.time, idx);
+                                        let row_copied = st_row_copy.read(cx).is_copied(&row_copy_key);
                                         let raw_copy = entry.payload.clone();
                                         let copied_lbl = copied_msg.clone();
                                         div()
@@ -389,8 +429,9 @@ impl Render for LogsPageView {
                                                 ))
                                             })
                                             .on_click(move |_, _, cx| {
-                                                copy_with_toast(
+                                                copy_with_feedback(
                                                     &st_cp,
+                                                    row_copy_key.clone(),
                                                     raw_copy.clone(),
                                                     copied_lbl.clone(),
                                                     cx,
@@ -426,12 +467,21 @@ impl Render for LogsPageView {
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .opacity(0.0)
-                                                    .group_hover("log-row", |st| st.opacity(0.75))
+                                                    .when(row_copied, |el| el.opacity(1.0))
+                                                    .when(!row_copied, |el| {
+                                                        el.opacity(0.0).group_hover(
+                                                            "log-row",
+                                                            |st| st.opacity(0.75),
+                                                        )
+                                                    })
                                                     .child(lucide_icon(
-                                                        "copy",
+                                                        if row_copied { "check" } else { "copy" },
                                                         px(12.0),
-                                                        p_c.muted_foreground,
+                                                        if row_copied {
+                                                            p_c.success
+                                                        } else {
+                                                            p_c.muted_foreground
+                                                        },
                                                     )),
                                             )
                                             .into_any_element()

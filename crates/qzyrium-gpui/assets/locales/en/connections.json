@@ -55,6 +55,7 @@
     "other": "{count} sessions"
   },
   "pause": "Pause",
+  "paused": "Paused",
   "createRule": "Create rule",
   "quickRule": "Quick rule",
   "ruleTarget": "Condition",

@@ -5,7 +5,7 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
 };
 use crate::components::process_icon::process_icon;
-use crate::components::{copy_with_toast, lucide_icon, modal_backdrop};
+use crate::components::{copy_with_feedback, lucide_icon, modal_backdrop};
 use crate::format::format_elapsed_since_rfc3339_locale;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, QuickRuleTarget};
@@ -40,6 +40,9 @@ pub(super) fn render_connection_details_dialog(
     let render_kv = |label: String, value: String, key_id: String| {
         let copy_val = value.clone();
         let st_cp = state_entity.clone();
+        let kv_copy_key = format!("conn-kv:{key_id}");
+        let is_kv_copied = state_entity.read(cx).is_copied(&kv_copy_key);
+        let kv_copy_key_c = kv_copy_key.clone();
         div()
             .flex()
             .items_center()
@@ -68,16 +71,27 @@ pub(super) fn render_connection_details_dialog(
                     .whitespace_nowrap()
                     .text_size(px(11.0))
                     .font_family(mono.clone())
-                    .text_color(p.foreground)
+                    .text_color(if is_kv_copied {
+                        p.success
+                    } else {
+                        p.foreground
+                    })
                     .cursor_pointer()
                     .hover(move |st| st.text_color(p.primary))
                     .on_click(move |_, _, cx| {
                         if !copy_val.is_empty() && copy_val != "-" {
                             let copied_lbl = cx.t("connections", "copied");
-                            copy_with_toast(&st_cp, copy_val.clone(), copied_lbl, cx);
+                            copy_with_feedback(
+                                &st_cp,
+                                kv_copy_key_c.clone(),
+                                copy_val.clone(),
+                                copied_lbl,
+                                cx,
+                            );
                         }
                     })
-                    .child(crate::components::flag_text(if value.is_empty() { "-" } else { &value })),
+                    .child(crate::components::flag_text(if value.is_empty() { "-" } else { &value }))
+                    .children(is_kv_copied.then(|| lucide_icon("check", px(11.0), p.success))),
             )
     };
 
