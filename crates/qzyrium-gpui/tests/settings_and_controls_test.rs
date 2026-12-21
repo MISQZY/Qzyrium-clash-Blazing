@@ -410,3 +410,55 @@ fn background_source_detection(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
+
+#[gpui::test]
+fn sidebar_collapsed_state_persists_across_restart(cx: &mut TestAppContext) {
+    let (rt, sandbox_dir, services) = create_test_services();
+    let appearance = cx.update(|app| {
+        init_gpui_headless(app, "en", "dark", &[]);
+        app.window_appearance()
+    });
+
+    let initial_settings = rt.block_on(services.settings.get_value());
+    let state = cx.new(|cx| AppState::new(services.clone(), cx));
+    cx.update(|app| {
+        state.update(app, |s, cx| {
+            s.apply_settings_snapshot(&initial_settings, appearance, cx);
+            assert!(s.sidebar_open);
+            s.toggle_sidebar(cx);
+            assert!(!s.sidebar_open);
+            assert_eq!(s.settings["general"]["sidebarCollapsed"].as_bool(), Some(true));
+        });
+    });
+
+    // Wait for queued settings write to hit disk, then reload from a fresh SettingService.
+    rt.block_on(async {
+        for _ in 0..50 {
+            let v = services.settings.get_value().await;
+            if v["general"]["sidebarCollapsed"].as_bool() == Some(true) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+
+    let reloaded_service = SettingService::new(&sandbox_dir);
+    let reloaded_settings = rt.block_on(reloaded_service.get_value());
+    assert_eq!(
+        reloaded_settings["general"]["sidebarCollapsed"].as_bool(),
+        Some(true)
+    );
+
+    let state2 = cx.new(|cx| AppState::new(services.clone(), cx));
+    cx.update(|app| {
+        state2.update(app, |s, cx| {
+            s.apply_settings_snapshot(&reloaded_settings, appearance, cx);
+            assert!(!s.sidebar_open);
+            s.toggle_sidebar(cx);
+            assert!(s.sidebar_open);
+            assert_eq!(s.settings["general"]["sidebarCollapsed"].as_bool(), Some(false));
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}

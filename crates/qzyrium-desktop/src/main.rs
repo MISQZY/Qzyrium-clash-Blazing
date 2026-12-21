@@ -349,6 +349,7 @@ fn run_app() -> Result<()> {
     let file_logger = Arc::new(FileLogger::new(&data_dir));
 
     let (
+        startup_settings,
         controller_port,
         secret,
         locale,
@@ -380,7 +381,7 @@ fn run_app() -> Result<()> {
             .unwrap_or("stable")
             .to_string();
         let cfg = LogRuntimeConfig::from_settings(&s);
-        (cp, sec, lang, theme, silent, hover_window, channel, cfg)
+        (s, cp, sec, lang, theme, silent, hover_window, channel, cfg)
     });
     let log_cfg = Arc::new(RwLock::new(log_cfg_init));
 
@@ -590,6 +591,7 @@ fn run_app() -> Result<()> {
         }
         let startup_appearance = cx.window_appearance();
         state_entity.update(cx, |s, cx| {
+            s.apply_settings_snapshot(&startup_settings, startup_appearance, cx);
             s.load_initial_with_appearance(startup_appearance, cx);
             if !hidden {
                 s.check_clipboard(cx);

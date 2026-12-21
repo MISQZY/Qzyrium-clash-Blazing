@@ -84,6 +84,9 @@ impl AppState {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         let collapsed = !self.sidebar_open;
+        if let Some(gen) = self.settings.get_mut("general").and_then(|v| v.as_object_mut()) {
+            gen.insert("sidebarCollapsed".to_string(), json!(collapsed));
+        }
         self.save_settings_patch(
             json!({ "general": { "sidebarCollapsed": collapsed } }),
             cx,
