@@ -48,11 +48,11 @@ class DirectTunEngineConfigTest {
     }
 
     @Test
-    fun appSettingsDefaultsToHevAndRoundTripsDirectTunEngine() {
-        assertEquals(TunEngine.HEV, AppSettings().tunEngine)
-        val encoded = JsonFormats.Default.encodeToString(AppSettings(tunEngine = TunEngine.MIHOMO_DIRECT))
+    fun appSettingsDefaultsToDirectAndRoundTripsHevTunEngine() {
+        assertEquals(TunEngine.MIHOMO_DIRECT, AppSettings().tunEngine)
+        val encoded = JsonFormats.Default.encodeToString(AppSettings(tunEngine = TunEngine.HEV))
         val decoded = JsonFormats.Default.decodeFromString<AppSettings>(encoded)
-        assertEquals(TunEngine.MIHOMO_DIRECT, decoded.tunEngine)
+        assertEquals(TunEngine.HEV, decoded.tunEngine)
     }
 
     @Test

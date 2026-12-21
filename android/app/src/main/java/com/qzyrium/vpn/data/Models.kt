@@ -177,7 +177,7 @@ data class AppSettings(
     val uriImportAutoGroup: Boolean = false,
     val autoTestIntervalSec: Int = 600,
     val autoTestMaxNodes: Int = 0,
-    val tunEngine: TunEngine = TunEngine.HEV,
+    val tunEngine: TunEngine = TunEngine.MIHOMO_DIRECT,
     val tunStack: TunStack = TunStack.MIXED,
 )
 

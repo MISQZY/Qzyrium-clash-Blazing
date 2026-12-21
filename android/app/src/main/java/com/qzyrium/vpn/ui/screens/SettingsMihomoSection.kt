@@ -225,7 +225,7 @@ internal fun SettingsMihomoCoreCard(
 
         val tunEngineOptions = listOf(
             "hev" to tr("HEV (Стабильный)", "HEV (Stable)"),
-            "direct" to tr("Direct Mihomo TUN (Beta · Батарея)", "Direct Mihomo TUN (Beta · Battery)"),
+            "direct" to tr("Direct Mihomo TUN (Рекомендуемый)", "Direct Mihomo TUN (Recommended)"),
         )
         DesktopSelectSettingRow(
             title = tr("Движок TUN", "TUN Engine"),
