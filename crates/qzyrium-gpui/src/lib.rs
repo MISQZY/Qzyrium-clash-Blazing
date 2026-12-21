@@ -123,7 +123,7 @@ impl QzyriumRootView {
         let st = state.clone();
         match tab {
             NavTab::Dashboard => {
-                ActivePage::Dashboard(cx.new(|cx| components::globe::GlobeView::new(st, cx)))
+                ActivePage::Dashboard(cx.new(|cx| components::globe::GlobeView::new(st, window, cx)))
             }
             NavTab::Proxies => {
                 ActivePage::Proxies(cx.new(|cx| pages::proxies::ProxiesPageView::new(st, window, cx)))

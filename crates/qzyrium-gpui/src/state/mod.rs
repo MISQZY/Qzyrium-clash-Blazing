@@ -52,6 +52,7 @@ pub struct AppState {
     pub sidebar_open: bool,
     pub sidebar_position: SidebarPosition,
     pub lite_dashboard: bool,
+    pub globe_twinkle: bool,
     pub only_vpn_traffic: bool,
 
     // Core / network / mode state
@@ -246,6 +247,7 @@ impl AppState {
             sidebar_open: true,
             sidebar_position: SidebarPosition::Left,
             lite_dashboard: false,
+            globe_twinkle: true,
             only_vpn_traffic: true,
             core_status: CoreState::Stopped,
             busy: false,

@@ -23,7 +23,7 @@ impl SettingsPageView {
     ) -> impl IntoElement {
         let p = cx.palette().clone();
         #[cfg(windows)]
-        let (sb_pos, lite_dash, custom_themes, custom_locs, lang, theme_pref, selected_loc, tray_hover) = {
+        let (sb_pos, lite_dash, globe_twinkle, custom_themes, custom_locs, lang, theme_pref, selected_loc, tray_hover) = {
             let s = self.state.read(cx);
             let mut sorted_themes: Vec<_> = s.custom_themes.iter().collect();
             sorted_themes.sort_by(|a, b| {
@@ -38,6 +38,7 @@ impl SettingsPageView {
             (
                 s.sidebar_position,
                 s.lite_dashboard,
+                s.globe_twinkle,
                 sorted_themes
                     .into_iter()
                     .map(|theme| {
@@ -70,7 +71,7 @@ impl SettingsPageView {
             )
         };
         #[cfg(not(windows))]
-        let (sb_pos, lite_dash, custom_themes, custom_locs, lang, theme_pref, selected_loc) = {
+        let (sb_pos, lite_dash, globe_twinkle, custom_themes, custom_locs, lang, theme_pref, selected_loc) = {
             let s = self.state.read(cx);
             let mut sorted_themes: Vec<_> = s.custom_themes.iter().collect();
             sorted_themes.sort_by(|a, b| {
@@ -85,6 +86,7 @@ impl SettingsPageView {
             (
                 s.sidebar_position,
                 s.lite_dashboard,
+                s.globe_twinkle,
                 sorted_themes
                     .into_iter()
                     .map(|theme| {
@@ -122,6 +124,7 @@ impl SettingsPageView {
                 let st_theme = this.state.clone();
                 let st_pos = this.state.clone();
                 let st_lite = this.state.clone();
+                let st_twinkle = this.state.clone();
                 #[cfg(windows)]
                 let tray_hover_row = {
                     let st_thover = this.state.clone();
@@ -446,6 +449,24 @@ impl SettingsPageView {
                                 }
                                 s.save_settings_patch(
                                     json!({ "general": { "liteDashboard": next } }),
+                                    cx,
+                                );
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(setting_toggle_row(
+                        &p,
+                        "set-globe-twinkle",
+                        cx.t("networksettings", "globeTwinkle"),
+                        cx.t("networksettings", "globeTwinkleDescription"),
+                        globe_twinkle,
+                        move |cx| {
+                            st_twinkle.update(cx, |s, cx| {
+                                let next = !s.globe_twinkle;
+                                s.globe_twinkle = next;
+                                s.save_settings_patch(
+                                    json!({ "general": { "globeTwinkle": next } }),
                                     cx,
                                 );
                                 cx.notify();

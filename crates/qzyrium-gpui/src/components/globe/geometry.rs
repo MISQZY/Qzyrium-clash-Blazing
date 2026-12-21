@@ -6,6 +6,76 @@ use std::f32::consts::PI;
 use std::sync::OnceLock;
 
 static LAND_POINTS: OnceLock<Vec<[f32; 3]>> = OnceLock::new();
+static LAND_DOT_LAYERS: OnceLock<LandDotLayers> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TwinkleDot {
+    pub(super) pos: [f32; 3],
+    pub(super) phase: f32,
+    pub(super) speed: f32,
+    pub(super) is_spark: bool,
+}
+
+pub(super) struct LandDotLayers {
+    pub(super) static_dots: Vec<[f32; 3]>,
+    pub(super) twinkle_dots: Vec<TwinkleDot>,
+}
+
+#[inline]
+fn hash_u32(mut x: u32) -> u32 {
+    x = (x ^ 61) ^ (x >> 16);
+    x = x.wrapping_add(x << 3);
+    x ^= x >> 4;
+    x = x.wrapping_mul(0x27d4_eb2d);
+    x ^ (x >> 15)
+}
+
+#[inline]
+fn hash_unit(seed: u32) -> f32 {
+    hash_u32(seed) as f32 / u32::MAX as f32
+}
+
+pub(super) fn land_dot_layers() -> &'static LandDotLayers {
+    LAND_DOT_LAYERS.get_or_init(|| {
+        let points = land_points();
+        let mut static_dots = Vec::with_capacity(points.len());
+        let mut twinkle_dots = Vec::with_capacity(points.len() / 4);
+        for (idx, &pos) in points.iter().enumerate() {
+            let [x, y, z] = pos;
+            if y <= -0.78 || y >= 0.88 {
+                static_dots.push(pos);
+                continue;
+            }
+            let seed = hash_u32((idx as u32).wrapping_mul(0x9e37_79b9) ^ 0x517c_c1b7);
+            let cluster = 0.5
+                + 0.5
+                    * ((x * 5.3 + z * 3.7).sin() * (y * 6.1 - x * 2.9).cos()
+                        + 0.4 * (z * 9.7 - y * 4.3).sin())
+                    .clamp(-1.0, 1.0);
+            if hash_unit(seed) < (0.12 + 0.16 * cluster) {
+                let is_spark = hash_unit(seed ^ 0x27d4_eb2d) < 0.18;
+                let phase = hash_unit(seed ^ 0x9e37_79b9) * std::f32::consts::TAU;
+                let speed = if is_spark {
+                    0.22 + hash_unit(seed ^ 0xc2b2_ae35) * 0.28
+                } else {
+                    0.18 + hash_unit(seed ^ 0x85eb_ca6b) * 0.24
+                };
+                twinkle_dots.push(TwinkleDot {
+                    pos,
+                    phase,
+                    speed,
+                    is_spark,
+                });
+            } else {
+                static_dots.push(pos);
+            }
+        }
+        LandDotLayers {
+            static_dots,
+            twinkle_dots,
+        }
+    })
+}
 
 pub fn land_points() -> &'static [[f32; 3]] {
     LAND_POINTS.get_or_init(|| {
@@ -480,5 +550,29 @@ mod tests {
             },
         );
         assert!((zoom_under.radius - zoom_min.radius).abs() < 1e-3);
+    }
+
+    #[test]
+    fn land_dot_layers_partition_points_and_filter_poles() {
+        let all = land_points();
+        let layers = land_dot_layers();
+        assert!(!all.is_empty());
+        assert_eq!(layers.static_dots.len() + layers.twinkle_dots.len(), all.len());
+        assert!(!layers.twinkle_dots.is_empty());
+
+        let mut spark_count = 0usize;
+        let mut breath_count = 0usize;
+        for dot in &layers.twinkle_dots {
+            assert!(dot.pos[1] > -0.78 && dot.pos[1] < 0.88);
+            assert!(dot.phase.is_finite() && (0.0..=std::f32::consts::TAU).contains(&dot.phase));
+            assert!(dot.speed.is_finite() && dot.speed > 0.0);
+            if dot.is_spark {
+                spark_count += 1;
+            } else {
+                breath_count += 1;
+            }
+        }
+        assert!(spark_count > 0);
+        assert!(breath_count > 0);
     }
 }

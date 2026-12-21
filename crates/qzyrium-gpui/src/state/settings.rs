@@ -118,6 +118,9 @@ impl AppState {
         self.lite_dashboard = settings["general"]["liteDashboard"]
             .as_bool()
             .unwrap_or(false);
+        self.globe_twinkle = settings["general"]["globeTwinkle"]
+            .as_bool()
+            .unwrap_or(true);
         if !self.traffic_chart_allowed() {
             self.clear_traffic_history();
         }

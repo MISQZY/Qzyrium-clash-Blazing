@@ -571,9 +571,10 @@ fn dashboard_traffic_chart_renders_across_modes(cx: &mut TestAppContext) {
         s
     });
     let state_for_win = state.clone();
-    let window = cx.add_window(move |_window, cx| {
-        let globe =
-            cx.new(|cx| qzyrium_gpui::components::globe::GlobeView::new(state_for_win.clone(), cx));
+    let window = cx.add_window(move |window, cx| {
+        let globe = cx.new(|cx| {
+            qzyrium_gpui::components::globe::GlobeView::new(state_for_win.clone(), window, cx)
+        });
         DashboardHarness {
             state: state_for_win,
             globe,
@@ -612,6 +613,24 @@ fn dashboard_traffic_chart_renders_across_modes(cx: &mut TestAppContext) {
     vcx.update(|_, cx| {
         state.update(cx, |s, cx| {
             s.lite_dashboard = true;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    // Globe twinkle toggle off/on while connected and disconnected.
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.lite_dashboard = false;
+            s.globe_twinkle = false;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.globe_twinkle = true;
             cx.notify();
         });
     });

@@ -23,7 +23,7 @@ use crate::state::{AppState, CoreState};
 use crate::theme::{ActiveQzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
 use geometry::{
     CachedGlobeGeometry, CachedRouteGeom, GlobeLayout, GlobeProjection, MAX_GLOBE_SCALE,
-    MIN_GLOBE_SCALE,
+    MIN_GLOBE_SCALE, land_dot_layers,
 };
 use gpui::{
     BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, Edges, Entity, Hsla,
@@ -52,6 +52,118 @@ fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla)
 const REVEAL_SECONDS: f32 = 2.5;
 const DRAG_STALE_SECS: f32 = 0.08;
 const EDGE_FADE_TRIGGER_PX: f32 = 24.0;
+const TWINKLE_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
+
+pub(super) fn should_run_twinkle_ticker(
+    active: bool,
+    running: bool,
+    globe_twinkle: bool,
+    lite_dashboard: bool,
+    low_memory: bool,
+    reduced_motion: bool,
+    high_fps_playing: bool,
+) -> bool {
+    active
+        && running
+        && globe_twinkle
+        && !lite_dashboard
+        && !low_memory
+        && !reduced_motion
+        && !high_fps_playing
+}
+
+pub(super) fn quiet_base_dot_color(dot_color: Hsla, is_dark: bool, strength: f32) -> Hsla {
+    if strength <= 0.001 {
+        return dot_color;
+    }
+    if is_dark {
+        Hsla {
+            h: dot_color.h,
+            s: dot_color.s,
+            l: (dot_color.l - 0.05 * strength).clamp(0.0, 1.0),
+            a: (dot_color.a * (1.0 - 0.26 * strength)).clamp(0.08, 1.0),
+        }
+    } else {
+        Hsla {
+            h: dot_color.h,
+            s: dot_color.s,
+            l: (dot_color.l + 0.04 * strength).clamp(0.0, 0.96),
+            a: (dot_color.a * (1.0 - 0.22 * strength)).clamp(0.10, 1.0),
+        }
+    }
+}
+
+pub(super) fn twinkle_dot_visual(
+    dot_color: Hsla,
+    dot_r: f32,
+    wave: f32,
+    is_spark: bool,
+    is_dark: bool,
+    strength: f32,
+) -> (Hsla, f32, Option<(Hsla, f32)>) {
+    if strength <= 0.001 {
+        return (dot_color, dot_r, None);
+    }
+    let base = quiet_base_dot_color(dot_color, is_dark, strength);
+    let w = wave.clamp(0.0, 1.0);
+    let smooth = w * w * (3.0 - 2.0 * w);
+    if !is_spark {
+        let col = if is_dark {
+            let peak_l = (dot_color.l + 0.08 * strength).clamp(0.0, 0.95);
+            let peak_a = (dot_color.a * (1.0 + 0.14 * strength)).clamp(0.10, 1.0);
+            Hsla {
+                h: base.h,
+                s: base.s,
+                l: base.l + (peak_l - base.l) * smooth,
+                a: base.a + (peak_a - base.a) * smooth,
+            }
+        } else {
+            let peak_l = (dot_color.l - 0.07 * strength).clamp(0.08, 0.92);
+            let peak_a = (dot_color.a * (1.0 + 0.18 * strength)).clamp(0.12, 1.0);
+            Hsla {
+                h: base.h,
+                s: base.s,
+                l: base.l + (peak_l - base.l) * smooth,
+                a: base.a + (peak_a - base.a) * smooth,
+            }
+        };
+        return (col, dot_r, None);
+    }
+
+    let glint = smooth * smooth * strength;
+    let col = if is_dark {
+        Hsla {
+            h: base.h,
+            s: base.s,
+            l: (base.l + (0.94 - base.l).max(0.0) * 0.56 * glint).clamp(0.0, 0.96),
+            a: (base.a + (1.0 - base.a) * 0.88 * glint).clamp(0.10, 1.0),
+        }
+    } else {
+        Hsla {
+            h: base.h,
+            s: (base.s + 0.16 * glint).min(1.0),
+            l: (base.l - 0.16 * glint).clamp(0.08, 0.92),
+            a: (base.a + (1.0 - base.a) * 0.90 * glint).clamp(0.12, 1.0),
+        }
+    };
+    let r = dot_r * (1.0 + 0.20 * glint);
+    let halo_t = ((glint - 0.20) / 0.80).clamp(0.0, 1.0);
+    let halo = (halo_t > 0.01).then(|| {
+        let halo_r = r * (1.55 + 0.55 * halo_t);
+        let halo_col = Hsla {
+            h: dot_color.h,
+            s: dot_color.s,
+            l: if is_dark {
+                (dot_color.l + 0.10).min(0.90)
+            } else {
+                dot_color.l
+            },
+            a: (if is_dark { 0.22 } else { 0.15 }) * halo_t * halo_t,
+        };
+        (halo_col, halo_r)
+    });
+    (col, r, halo)
+}
 
 #[inline]
 fn edge_fade_strength(clearance: f32) -> f32 {
@@ -262,6 +374,12 @@ pub struct GlobeView {
     last_frame_at: Option<Instant>,
     pub running: bool,
     suspended: bool,
+    globe_twinkle: bool,
+    lite_dashboard: bool,
+    low_memory: bool,
+    window_active: bool,
+    twinkle_epoch: Instant,
+    twinkle_ticker: Option<gpui::Task<()>>,
     last_globe_version: u64,
     globe_reveal: Reveal,
     origin_reveal: Reveal,
@@ -272,15 +390,28 @@ pub struct GlobeView {
     highlight_route_id: Option<String>,
     dragging: Option<(Point<Pixels>, Instant)>,
     _subscription: gpui::Subscription,
+    _activation_subscription: gpui::Subscription,
 }
 
 impl GlobeView {
-    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let (running, suspended, globe_version, locations, highlight_route_id) = {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (
+            running,
+            suspended,
+            globe_twinkle,
+            lite_dashboard,
+            low_memory,
+            globe_version,
+            locations,
+            highlight_route_id,
+        ) = {
             let s = state.read(cx);
             (
                 s.core_status == CoreState::Running,
                 s.view_suspended,
+                s.globe_twinkle,
+                s.lite_dashboard,
+                s.is_low_memory_mode(),
                 s.globe_version,
                 s.globe_locations.clone(),
                 s.globe_pinned_route
@@ -290,11 +421,23 @@ impl GlobeView {
         };
         let geom = Arc::new(CachedGlobeGeometry::from_locations(&locations, cx.locale()));
 
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
+            let active = window.is_window_active();
+            if this.window_active != active {
+                this.window_active = active;
+                if !active {
+                    this.twinkle_ticker = None;
+                }
+                cx.notify();
+            }
+        });
+
         let subscription = cx.observe(&state, |this, st, cx| {
             let s = st.read(cx);
             if s.view_suspended {
                 let changed = !this.suspended;
                 this.suspended = true;
+                this.twinkle_ticker = None;
                 if changed {
                     this.last_frame_at = None;
                     this.vel_phi = 0.0;
@@ -311,11 +454,24 @@ impl GlobeView {
             this.suspended = false;
 
             let next_running = s.core_status == CoreState::Running;
+            let next_twinkle = s.globe_twinkle;
+            let next_lite = s.lite_dashboard;
+            let next_low_mem = s.is_low_memory_mode();
             let next_ver = s.globe_version;
             let next_highlight = s
                 .globe_pinned_route
                 .as_deref()
                 .or(s.globe_hovered_route.as_deref());
+
+            let twinkle_cfg_changed = this.globe_twinkle != next_twinkle
+                || this.lite_dashboard != next_lite
+                || this.low_memory != next_low_mem;
+            this.globe_twinkle = next_twinkle;
+            this.lite_dashboard = next_lite;
+            this.low_memory = next_low_mem;
+            if !next_twinkle || next_lite || next_low_mem || !next_running {
+                this.twinkle_ticker = None;
+            }
 
             let version_changed = this.last_globe_version != next_ver;
             let running_changed = this.running != next_running;
@@ -323,6 +479,7 @@ impl GlobeView {
 
             if !unsuspended
                 && !running_changed
+                && !twinkle_cfg_changed
                 && (!next_running || (!version_changed && !highlight_changed))
             {
                 return;
@@ -389,6 +546,12 @@ impl GlobeView {
             last_frame_at: None,
             running,
             suspended,
+            globe_twinkle,
+            lite_dashboard,
+            low_memory,
+            window_active: window.is_window_active(),
+            twinkle_epoch: now,
+            twinkle_ticker: None,
             last_globe_version: globe_version,
             globe_reveal: Reveal::new(now),
             origin_reveal: Reveal::new(now),
@@ -399,7 +562,26 @@ impl GlobeView {
             highlight_route_id,
             dragging: None,
             _subscription: subscription,
+            _activation_subscription: activation_subscription,
         }
+    }
+
+    fn sync_twinkle_ticker(&mut self, should_tick: bool, cx: &mut Context<Self>) {
+        if !should_tick {
+            self.twinkle_ticker = None;
+            return;
+        }
+        if self.twinkle_ticker.is_some() {
+            return;
+        }
+        self.twinkle_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TWINKLE_FRAME_INTERVAL).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     fn stop_rotation(&mut self) {
@@ -438,7 +620,7 @@ impl GlobeView {
         cx.notify();
     }
 
-    fn step_animation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn step_animation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let now = Instant::now();
         let dt = self
             .last_frame_at
@@ -494,8 +676,10 @@ impl GlobeView {
             self.last_frame_at = Some(now);
             let view_id = cx.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(view_id));
+            true
         } else {
             self.last_frame_at = None;
+            false
         }
     }
 }
@@ -503,21 +687,21 @@ impl GlobeView {
 impl Render for GlobeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = window.is_window_active() && !self.suspended;
-        if super::reduced_motion() {
+        let camera_animating = if super::reduced_motion() {
             self.rendered_camera = self.target_camera;
             self.vel_phi = 0.0;
             self.vel_theta = 0.0;
+            false
         } else if active {
-            self.step_animation(window, cx);
+            self.step_animation(window, cx)
         } else {
             self.dragging = None;
             self.vel_phi = 0.0;
             self.vel_theta = 0.0;
             self.last_frame_at = None;
-        }
+            false
+        };
 
-        let p = cx.palette();
-        let is_dark = p.mode == ThemeModeKind::Dark;
         let camera = self.rendered_camera;
         let running = self.running;
         let animate = active && !super::reduced_motion();
@@ -571,8 +755,25 @@ impl Render for GlobeView {
         if playing && active {
             window.request_animation_frame();
         }
+        let reduced = super::reduced_motion();
+        let twinkle_allowed =
+            self.globe_twinkle && !self.lite_dashboard && !self.low_memory && !reduced;
+        let need_twinkle_ticker = should_run_twinkle_ticker(
+            active,
+            running,
+            self.globe_twinkle,
+            self.lite_dashboard,
+            self.low_memory,
+            reduced,
+            playing || camera_animating,
+        );
+        self.sync_twinkle_ticker(need_twinkle_ticker, cx);
+        let p = cx.palette();
+        let is_dark = p.mode == ThemeModeKind::Dark;
+        let twinkle_time = now.duration_since(self.twinkle_epoch).as_secs_f32();
         let points = land_points();
         let intensity = super::ease_ui(power);
+        let twinkle_strength = if twinkle_allowed { intensity } else { 0.0 };
         let origin_markers = super::ease_ui(origin_age / 0.35);
         let dot_color = mix_hsla(
             p.globe_active.opacity(if is_dark { 0.84 } else { 0.71 }),
@@ -682,44 +883,154 @@ impl Render for GlobeView {
                     let transparent = Hsla::transparent_black();
 
                     window.paint_layer(|window| {
-                        for &pt in points {
-                            let Some((sx, sy, _)) = proj.project_front(pt, cx_pt, cy_pt, radius)
-                            else {
-                                continue;
-                            };
-                            if sx + dot_r < ox
-                                || sx - dot_r > ox + w
-                                || sy + dot_r < oy
-                                || sy - dot_r > oy + h
-                            {
-                                continue;
-                            }
-                            let color = if any_edge_fade {
-                                let ea = dot_edge_alpha(
-                                    sx,
-                                    sy,
-                                    ox,
-                                    oy,
-                                    w,
-                                    h,
-                                    fade_px,
-                                    edge_strengths,
-                                );
-                                if ea <= 0.01 {
+                        if twinkle_strength <= 0.001 {
+                            for &pt in points {
+                                let Some((sx, sy, _)) = proj.project_front(pt, cx_pt, cy_pt, radius)
+                                else {
+                                    continue;
+                                };
+                                if sx + dot_r < ox
+                                    || sx - dot_r > ox + w
+                                    || sy + dot_r < oy
+                                    || sy - dot_r > oy + h
+                                {
                                     continue;
                                 }
-                                dot_color.opacity(ea)
-                            } else {
-                                dot_color
-                            };
-                            window.paint_quad(quad(
-                                Bounds::new(point(px(sx - dot_r), px(sy - dot_r)), dot_size),
-                                dot_corners,
-                                color,
-                                Edges::default(),
-                                transparent,
-                                BorderStyle::default(),
-                            ));
+                                let color = if any_edge_fade {
+                                    let ea = dot_edge_alpha(
+                                        sx,
+                                        sy,
+                                        ox,
+                                        oy,
+                                        w,
+                                        h,
+                                        fade_px,
+                                        edge_strengths,
+                                    );
+                                    if ea <= 0.01 {
+                                        continue;
+                                    }
+                                    dot_color.opacity(ea)
+                                } else {
+                                    dot_color
+                                };
+                                window.paint_quad(quad(
+                                    Bounds::new(point(px(sx - dot_r), px(sy - dot_r)), dot_size),
+                                    dot_corners,
+                                    color,
+                                    Edges::default(),
+                                    transparent,
+                                    BorderStyle::default(),
+                                ));
+                            }
+                        } else {
+                            let layers = land_dot_layers();
+                            let static_dot_color =
+                                quiet_base_dot_color(dot_color, is_dark, twinkle_strength);
+                            for &pt in &layers.static_dots {
+                                let Some((sx, sy, _)) = proj.project_front(pt, cx_pt, cy_pt, radius)
+                                else {
+                                    continue;
+                                };
+                                if sx + dot_r < ox
+                                    || sx - dot_r > ox + w
+                                    || sy + dot_r < oy
+                                    || sy - dot_r > oy + h
+                                {
+                                    continue;
+                                }
+                                let color = if any_edge_fade {
+                                    let ea = dot_edge_alpha(
+                                        sx,
+                                        sy,
+                                        ox,
+                                        oy,
+                                        w,
+                                        h,
+                                        fade_px,
+                                        edge_strengths,
+                                    );
+                                    if ea <= 0.01 {
+                                        continue;
+                                    }
+                                    static_dot_color.opacity(ea)
+                                } else {
+                                    static_dot_color
+                                };
+                                window.paint_quad(quad(
+                                    Bounds::new(point(px(sx - dot_r), px(sy - dot_r)), dot_size),
+                                    dot_corners,
+                                    color,
+                                    Edges::default(),
+                                    transparent,
+                                    BorderStyle::default(),
+                                ));
+                            }
+                            let max_halo_pad = dot_r * 3.3;
+                            for td in &layers.twinkle_dots {
+                                let Some((sx, sy, _)) =
+                                    proj.project_front(td.pos, cx_pt, cy_pt, radius)
+                                else {
+                                    continue;
+                                };
+                                if sx + max_halo_pad < ox
+                                    || sx - max_halo_pad > ox + w
+                                    || sy + max_halo_pad < oy
+                                    || sy - max_halo_pad > oy + h
+                                {
+                                    continue;
+                                }
+                                let ea = if any_edge_fade {
+                                    let a = dot_edge_alpha(
+                                        sx,
+                                        sy,
+                                        ox,
+                                        oy,
+                                        w,
+                                        h,
+                                        fade_px,
+                                        edge_strengths,
+                                    );
+                                    if a <= 0.01 {
+                                        continue;
+                                    }
+                                    a
+                                } else {
+                                    1.0
+                                };
+                                let wave = 0.5 + 0.5 * (twinkle_time * td.speed + td.phase).sin();
+                                let (col, r, halo) = twinkle_dot_visual(
+                                    dot_color,
+                                    dot_r,
+                                    wave,
+                                    td.is_spark,
+                                    is_dark,
+                                    twinkle_strength,
+                                );
+                                if let Some((halo_col, halo_r)) = halo {
+                                    let hd = halo_r * 2.0;
+                                    window.paint_quad(quad(
+                                        Bounds::new(
+                                            point(px(sx - halo_r), px(sy - halo_r)),
+                                            size(px(hd), px(hd)),
+                                        ),
+                                        Corners::all(px(halo_r)),
+                                        halo_col.opacity(ea),
+                                        Edges::default(),
+                                        transparent,
+                                        BorderStyle::default(),
+                                    ));
+                                }
+                                let d = r * 2.0;
+                                window.paint_quad(quad(
+                                    Bounds::new(point(px(sx - r), px(sy - r)), size(px(d), px(d))),
+                                    Corners::all(px(r)),
+                                    col.opacity(ea),
+                                    Edges::default(),
+                                    transparent,
+                                    BorderStyle::default(),
+                                ));
+                            }
                         }
                     });
 
@@ -1071,5 +1382,95 @@ mod tests {
             dot_edge_alpha(200.0, 0.0, 0.0, 0.0, 400.0, 400.0, 48.0, [1.0, 0.0, 0.0, 0.0]),
             1.0
         );
+    }
+
+    #[test]
+    fn should_run_twinkle_ticker_respects_all_guards() {
+        assert!(should_run_twinkle_ticker(
+            true, true, true, false, false, false, false
+        ));
+        assert!(!should_run_twinkle_ticker(
+            false, true, true, false, false, false, false
+        ));
+        assert!(!should_run_twinkle_ticker(
+            true, false, true, false, false, false, false
+        ));
+        assert!(!should_run_twinkle_ticker(
+            true, true, false, false, false, false, false
+        ));
+        assert!(!should_run_twinkle_ticker(
+            true, true, true, true, false, false, false
+        ));
+        assert!(!should_run_twinkle_ticker(
+            true, true, true, false, true, false, false
+        ));
+        assert!(!should_run_twinkle_ticker(
+            true, true, true, false, false, true, false
+        ));
+        assert!(!should_run_twinkle_ticker(
+            true, true, true, false, false, false, true
+        ));
+    }
+
+    #[test]
+    fn twinkle_dot_visual_handles_disabled_breathing_and_spark_peak() {
+        let base_dark = Hsla {
+            h: 0.42,
+            s: 0.65,
+            l: 0.52,
+            a: 0.84,
+        };
+        let base_light = Hsla {
+            h: 0.42,
+            s: 0.65,
+            l: 0.40,
+            a: 0.71,
+        };
+        let r = 1.5;
+
+        let (c0, r0, h0) = twinkle_dot_visual(base_dark, r, 1.0, true, true, 0.0);
+        assert_eq!(c0, base_dark);
+        assert_eq!(r0, r);
+        assert!(h0.is_none());
+
+        assert_eq!(quiet_base_dot_color(base_dark, true, 0.0), base_dark);
+        assert_eq!(quiet_base_dot_color(base_light, false, 0.0), base_light);
+
+        let quiet_dark = quiet_base_dot_color(base_dark, true, 1.0);
+        let quiet_light = quiet_base_dot_color(base_light, false, 1.0);
+        assert!(quiet_dark.a < base_dark.a && quiet_dark.l < base_dark.l);
+        assert!(quiet_light.a < base_light.a && quiet_light.l > base_light.l);
+
+        let (cb_low, _, _) = twinkle_dot_visual(base_dark, r, 0.0, false, true, 1.0);
+        assert_eq!(cb_low, quiet_dark);
+
+        let (cs_low, _, hs_low) = twinkle_dot_visual(base_dark, r, 0.0, true, true, 1.0);
+        assert_eq!(cs_low, quiet_dark);
+        assert!(hs_low.is_none());
+
+        let (cb, rb, hb) = twinkle_dot_visual(base_dark, r, 1.0, false, true, 1.0);
+        assert!(cb.l > base_dark.l && cb.l > quiet_dark.l && cb.l <= 0.95);
+        assert!(cb.a > base_dark.a && cb.a > quiet_dark.a && cb.a <= 1.0);
+        assert_eq!(rb, r);
+        assert!(hb.is_none());
+
+        let (cs_dark, rs_dark, hs_dark) = twinkle_dot_visual(base_dark, r, 1.0, true, true, 1.0);
+        assert!(rs_dark > r);
+        assert!(cs_dark.l > base_dark.l && cs_dark.l > quiet_dark.l && cs_dark.l <= 0.96);
+        assert!(cs_dark.a > base_dark.a && cs_dark.a > quiet_dark.a && cs_dark.a <= 1.0);
+        let (halo_c, halo_r) = hs_dark.expect("spark peak emits halo");
+        assert!(halo_r > rs_dark);
+        assert!(halo_c.a > 0.0 && halo_c.a <= 1.0);
+
+        let (cs_light, rs_light, hs_light) =
+            twinkle_dot_visual(base_light, r, 1.0, true, false, 1.0);
+        assert!(rs_light > r);
+        assert!(cs_light.l < base_light.l && cs_light.l < quiet_light.l && cs_light.l >= 0.08);
+        assert!(cs_light.a > base_light.a && cs_light.a > quiet_light.a && cs_light.a <= 1.0);
+        assert!(hs_light.is_some());
+
+        let (_, _, hs_onset) = twinkle_dot_visual(base_dark, r, 0.50, true, true, 1.0);
+        let (onset_halo, _) = hs_onset.expect("halo begins fading in smoothly at wave=0.50");
+        assert!(onset_halo.a < 0.01);
     }
 }

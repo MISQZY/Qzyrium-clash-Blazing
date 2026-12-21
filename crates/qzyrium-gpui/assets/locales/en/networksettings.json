@@ -225,6 +225,8 @@
   "subscriptionTimeoutDescription": "Maximum time allowed for downloading and validating a subscription (5–300 s, default 60 s).",
   "liteDashboard": "Lightweight dashboard",
   "liteDashboardDescription": "Hide 3D globe to reduce GPU and memory usage.",
+  "globeTwinkle": "Twinkling globe lights",
+  "globeTwinkleDescription": "Animate subtle twinkling lights on the 3D globe while connected. Disable to restore the original static glow.",
   "autoStart": "Start with Windows",
   "autoStartDescription": "Launch the application automatically when logging into Windows.",
   "autoStartAsAdmin": "Start with administrator privileges",

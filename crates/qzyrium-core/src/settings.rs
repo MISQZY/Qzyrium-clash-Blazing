@@ -80,6 +80,7 @@ pub fn default_app_config_json() -> Value {
             "customLocalization": null,
             "customLocalizations": [],
             "liteDashboard": false,
+            "globeTwinkle": true,
             "onlyVpnTraffic": true,
             "hideSysProxyTunWarning": false,
             "silentStart": false,
