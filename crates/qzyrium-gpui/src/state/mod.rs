@@ -36,6 +36,7 @@ pub(super) type SettingsWriteTx = tokio::sync::mpsc::UnboundedSender<(
     tokio::sync::oneshot::Sender<anyhow::Result<(u64, Value)>>,
 )>;
 
+pub const TRAFFIC_HISTORY_CAPACITY: usize = 60;
 
 pub(crate) struct ProxySelectFlight {
     pub(crate) confirmed_now: String,
@@ -98,6 +99,7 @@ pub struct AppState {
 
     // Live metrics
     pub traffic: TrafficSample,
+    pub traffic_history: VecDeque<TrafficSample>,
     pub traffic_accounting: TrafficAccounting,
     pub session_upload: u64,
     pub session_download: u64,
@@ -286,6 +288,7 @@ impl AppState {
             bg_crop_session: None,
             error: None,
             traffic: TrafficSample::default(),
+            traffic_history: VecDeque::new(),
             traffic_accounting: TrafficAccounting::default(),
             session_upload: 0,
             session_download: 0,

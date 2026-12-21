@@ -3,6 +3,9 @@
 mod control_panel;
 mod globe_footer;
 mod traffic;
+mod traffic_chart;
+
+pub use traffic_chart::TrafficChartTooltipView;
 
 use crate::components::globe::GlobeView;
 use crate::i18n::ActiveI18n;

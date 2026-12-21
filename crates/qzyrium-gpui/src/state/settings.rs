@@ -47,6 +47,8 @@ impl AppState {
                 }
             }
             self.settings = value;
+            if !self.traffic_chart_allowed() {
+                self.clear_traffic_history();
             }
             self.refresh_effective_core();
             self.refresh_service_check_targets();
@@ -116,8 +118,8 @@ impl AppState {
         self.lite_dashboard = settings["general"]["liteDashboard"]
             .as_bool()
             .unwrap_or(false);
-            .as_bool()
-            .unwrap_or(true);
+        if !self.traffic_chart_allowed() {
+            self.clear_traffic_history();
         }
         self.only_vpn_traffic = settings["general"]["onlyVpnTraffic"]
             .as_bool()

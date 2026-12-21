@@ -439,6 +439,7 @@ impl SettingsPageView {
                                 let next = !s.lite_dashboard;
                                 s.lite_dashboard = next;
                                 if next {
+                                    s.clear_traffic_history();
                                 } else {
                                     s.ensure_globe_origin(cx);
                                     s.recompute_globe_locations(cx);

@@ -132,6 +132,7 @@ pub(super) fn render_traffic_grid(
     let s = state_entity.read(cx);
     let running = s.core_status == CoreState::Running;
     let only_vpn = s.only_vpn_traffic;
+    let show_chart = s.traffic_chart_allowed();
     let locale = cx.locale().to_string();
     let traffic_down_rate = format_speed_locale(if running { s.traffic.down } else { 0 }, &locale);
     let traffic_up_rate = format_speed_locale(if running { s.traffic.up } else { 0 }, &locale);
@@ -219,6 +220,53 @@ pub(super) fn render_traffic_grid(
     } else {
         cx.t("dashboard", "trafficExplanationAll")
     };
+    let header_trigger = if show_chart {
+        let fg_hover = p.foreground;
+        div()
+            .id("dashboard-traffic-help")
+            .px(px(6.0))
+            .py(px(1.5))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .when(running, |el| {
+                el.cursor_pointer()
+                    .hover(move |st| st.bg(fg_hover.opacity(0.07)))
+                    .tooltip(super::traffic_chart::traffic_chart_tooltip(
+                        state_entity.clone(),
+                    ))
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(p.muted_foreground)
+                    .child(cx.t("dashboard", "sessionTraffic")),
+            )
+            .when(running, |el| {
+                el.child(lucide_icon("activity", px(13.0), p.primary))
+            })
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(p.muted_foreground)
+                    .child(cx.t("dashboard", "sessionTraffic")),
+            )
+            .child(info_tooltip_icon(
+                p,
+                "dashboard-traffic-help",
+                traffic_tooltip,
+            ))
+            .into_any_element()
+    };
 
     // Session Traffic Metrics: Centered header + 2 centered columns, muted arrows, sans auto-fit totals
     div()
@@ -236,19 +284,7 @@ pub(super) fn render_traffic_grid(
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(p.muted_foreground)
-                        .child(cx.t("dashboard", "sessionTraffic")),
-                )
-                .child(info_tooltip_icon(
-                    p,
-                    "dashboard-traffic-help",
-                    traffic_tooltip,
-                )),
+                .child(header_trigger),
         )
         .child(
             div()

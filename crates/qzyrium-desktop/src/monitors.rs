@@ -71,6 +71,7 @@ fn spawn_traffic_consumer(
     // Ignores samples while core is stopped so external Mihomo traffic never leaks into Dashboard
     cx.spawn(async move |cx| {
         while let Some(sample) = traffic_rx.recv().await {
+            state_entity.update(cx, |s, cx| s.push_traffic_sample(sample, cx));
         }
     })
     .detach();

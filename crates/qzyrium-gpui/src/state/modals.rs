@@ -273,6 +273,7 @@ impl AppState {
             qzyrium_core::background::clear_background_memory_cache();
             self.globe_chains = HashMap::new();
             self.globe_locations = Arc::default();
+            self.clear_traffic_history();
             self.proxies_ui.service_check_geo_cache = None;
             self.proxies_ui.service_check_custom_cache = None;
             self.proxies_ui.service_check_results.clear();

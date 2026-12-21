@@ -462,3 +462,206 @@ fn sidebar_collapsed_state_persists_across_restart(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
+
+#[gpui::test]
+fn traffic_chart_history_respects_lite_low_memory_and_suspend(cx: &mut TestAppContext) {
+    let (rt, sandbox_dir, services) = create_test_services();
+    let appearance = cx.update(|app| {
+        init_gpui_headless(app, "ru", "dark", &[]);
+        app.window_appearance()
+    });
+
+    let initial_settings = rt.block_on(services.settings.get_value());
+    let state = cx.new(|cx| AppState::new(services.clone(), cx));
+    cx.update(|app| {
+        state.update(app, |s, cx| {
+            s.apply_settings_snapshot(&initial_settings, appearance, cx);
+            assert!(s.traffic_chart_allowed());
+            assert!(s.traffic_history.is_empty());
+
+            s.core_status = CoreState::Running;
+            let cap = qzyrium_gpui::state::TRAFFIC_HISTORY_CAPACITY;
+            for i in 1..=(cap as u64 + 10) {
+                s.push_traffic_sample(
+                    qzyrium_core::TrafficSample {
+                        down: i * 100,
+                        up: i * 10,
+                    },
+                    cx,
+                );
+            }
+            assert_eq!(s.traffic_history.len(), cap);
+            assert_eq!(s.traffic_history.front().unwrap().down, 11 * 100);
+            assert_eq!(s.traffic_history.back().unwrap().down, (cap as u64 + 10) * 100);
+
+            // Suspending view to tray clears retained history.
+            s.set_view_suspended(true, cx);
+            assert!(s.traffic_history.is_empty());
+            s.push_traffic_sample(
+                qzyrium_core::TrafficSample { down: 500, up: 50 },
+                cx,
+            );
+            assert!(s.traffic_history.is_empty());
+            s.set_view_suspended(false, cx);
+
+            // Lite mode disables chart and skips/clears history.
+            s.push_traffic_sample(
+                qzyrium_core::TrafficSample { down: 1024, up: 256 },
+                cx,
+            );
+            assert_eq!(s.traffic_history.len(), 1);
+            s.lite_dashboard = true;
+            assert!(!s.traffic_chart_allowed());
+            s.push_traffic_sample(
+                qzyrium_core::TrafficSample { down: 2048, up: 512 },
+                cx,
+            );
+            assert!(s.traffic_history.is_empty());
+
+            // Low memory mode also disables chart and skips/clears history.
+            s.lite_dashboard = false;
+            s.push_traffic_sample(
+                qzyrium_core::TrafficSample { down: 1024, up: 256 },
+                cx,
+            );
+            assert_eq!(s.traffic_history.len(), 1);
+            s.settings["general"]["lowMemoryMode"] = serde_json::json!(true);
+            assert!(!s.traffic_chart_allowed());
+            s.push_traffic_sample(
+                qzyrium_core::TrafficSample { down: 4096, up: 512 },
+                cx,
+            );
+            assert!(s.traffic_history.is_empty());
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}
+
+struct DashboardHarness {
+    state: gpui::Entity<AppState>,
+    globe: gpui::Entity<qzyrium_gpui::components::globe::GlobeView>,
+}
+
+impl Render for DashboardHarness {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette().clone();
+        div().size_full().bg(p.background).child(
+            qzyrium_gpui::pages::dashboard::render_dashboard(
+                self.state.clone(),
+                self.globe.clone(),
+                window,
+                cx,
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn dashboard_traffic_chart_renders_across_modes(cx: &mut TestAppContext) {
+    let (_rt, sandbox_dir, services) = create_test_services();
+    cx.update(|app| {
+        init_gpui_headless(app, "ru", "dark", &[]);
+    });
+
+    let state = cx.new(|cx| {
+        let mut s = AppState::new(services.clone(), cx);
+        s.settings = qzyrium_core::settings::default_app_config_json();
+        s.core_status = CoreState::Running;
+        s
+    });
+    let state_for_win = state.clone();
+    let window = cx.add_window(move |_window, cx| {
+        let globe =
+            cx.new(|cx| qzyrium_gpui::components::globe::GlobeView::new(state_for_win.clone(), cx));
+        DashboardHarness {
+            state: state_for_win,
+            globe,
+        }
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(size(px(1100.0), px(760.0)));
+    vcx.run_until_parked();
+
+    // On-demand tooltip view renders cleanly while idle (empty history).
+    let state_for_tip = state.clone();
+    let tip_window = cx.add_window(move |_window, cx| {
+        qzyrium_gpui::pages::dashboard::TrafficChartTooltipView::new(state_for_tip, cx)
+    });
+    let mut tip_vcx = gpui::VisualTestContext::from_window(tip_window.into(), cx);
+    tip_vcx.simulate_resize(size(px(320.0), px(220.0)));
+    tip_vcx.run_until_parked();
+
+    // Push live samples while dashboard and tooltip view are mounted.
+    tip_vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            for i in 1..=20u64 {
+                s.push_traffic_sample(
+                    qzyrium_core::TrafficSample {
+                        down: i * 1024 * 64,
+                        up: i * 1024 * 16,
+                    },
+                    cx,
+                );
+            }
+        });
+    });
+    tip_vcx.run_until_parked();
+
+    // Lite dashboard mode.
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.lite_dashboard = true;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    // Low memory mode.
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.lite_dashboard = false;
+            s.settings["general"]["lowMemoryMode"] = serde_json::json!(true);
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    // Disconnected state disables tooltip trigger and renders empty tooltip guard cleanly.
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.core_status = CoreState::Stopped;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    tip_vcx.run_until_parked();
+
+    // Minimum window size (840x620) with subscription usage bar and support button.
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.core_status = CoreState::Running;
+            s.settings["general"]["lowMemoryMode"] = serde_json::json!(false);
+            s.lite_dashboard = false;
+            s.profiles_ui.items.push(qzyrium_core::ProfileItem {
+                id: "prof-full".to_string(),
+                name: "Full Profile".to_string(),
+                profile_type: "remote".to_string(),
+                extra: Some(qzyrium_core::SubscriptionUserinfo {
+                    upload: Some(1024 * 1024 * 500),
+                    download: Some(1024 * 1024 * 1024 * 3),
+                    total: Some(1024 * 1024 * 1024 * 100),
+                    expire: None,
+                }),
+                support_url: Some("https://example.com/support".to_string()),
+                ..Default::default()
+            });
+            s.profiles_ui.active_id = Some("prof-full".to_string());
+            cx.notify();
+        });
+    });
+    vcx.simulate_resize(size(px(840.0), px(620.0)));
+    vcx.run_until_parked();
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}

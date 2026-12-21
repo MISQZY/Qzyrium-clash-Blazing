@@ -279,6 +279,7 @@ impl AppState {
         self.session_upload = 0;
         self.session_download = 0;
         self.traffic = TrafficSample::default();
+        self.clear_traffic_history();
         self.traffic_accounting.reset();
         self.connections_ui.items = Arc::default();
         if load_offline {
@@ -420,6 +421,7 @@ impl AppState {
         self.session_started_at = Some(std::time::Instant::now());
         self.session_upload = 0;
         self.session_download = 0;
+        self.clear_traffic_history();
         self.traffic_accounting.reset();
         self.refresh_running_core_state(cx);
         if !self.app_update_check_succeeded
@@ -778,6 +780,7 @@ impl AppState {
                         s.sys_proxy_enabled = proxy;
                         if running && old.0 != tun {
                             s.traffic = TrafficSample::default();
+                            s.clear_traffic_history();
                             s.traffic_accounting.reset();
                             s.refresh_running_core_state(cx);
                         }
@@ -874,6 +877,7 @@ impl AppState {
             .then(|| format!("http://127.0.0.1:{}", self.effective_core.mixed_port))
     }
 
+    // ─── Traffic History & Chart ───────────────────────────────────────────────
 
     pub fn is_low_memory_mode(&self) -> bool {
         self.settings["general"]["lowMemoryMode"]
@@ -881,28 +885,33 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    pub fn traffic_chart_allowed(&self) -> bool {
         !self.lite_dashboard && !self.is_low_memory_mode()
     }
 
+    pub fn clear_traffic_history(&mut self) {
+        self.traffic_history.clear();
+        self.traffic_history.shrink_to_fit();
     }
 
+    pub fn push_traffic_sample(&mut self, sample: TrafficSample, cx: &mut Context<Self>) {
         if self.core_status != CoreState::Running {
             return;
         }
         self.session_upload += sample.up;
         self.session_download += sample.down;
         self.traffic = sample.clone();
+        if self.traffic_chart_allowed() && !self.view_suspended {
+            while self.traffic_history.len() >= super::TRAFFIC_HISTORY_CAPACITY {
+                self.traffic_history.pop_front();
             }
+            self.traffic_history.push_back(sample);
+        } else if !self.traffic_history.is_empty() {
+            self.clear_traffic_history();
         }
         if !self.view_suspended && self.active_tab == super::NavTab::Dashboard {
             cx.notify();
         }
-    }
-
-        self.save_settings_patch(
-            cx,
-        );
-        cx.notify();
     }
 
     // ─── Logs ──────────────────────────────────────────────────────────────────
