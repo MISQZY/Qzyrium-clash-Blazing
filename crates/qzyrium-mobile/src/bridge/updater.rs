@@ -1,6 +1,5 @@
 use super::{err_json, SERIALIZATION_ERROR_JSON};
-use qzyrium_core::atomic::write_atomic;
-use qzyrium_core::geo::LocalGeoIp;
+use qzyrium_core::atomic::rename_with_retry;
 use qzyrium_core::net::is_security_policy_error;
 use qzyrium_core::updater::{
     check_app_update_isolated_with_options, download_geo_file_with_proxy_detailed,
@@ -8,7 +7,8 @@ use qzyrium_core::updater::{
     DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
 };
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub(super) fn parse_preferred_abis_csv(csv: &str) -> Vec<String> {
@@ -26,37 +26,16 @@ fn run_isolated_update_check(
     fallback_proxy: Option<String>,
 ) -> Result<AppUpdateStatus, String> {
     let version = current_version.to_owned();
-    let run = move || -> Result<AppUpdateStatus, String> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
-        rt.block_on(async move {
-            match tokio::time::timeout(
-                Duration::from_secs(20),
-                check_app_update_isolated_with_options(
-                    release_target,
-                    &version,
-                    &preferred_abis,
-                    fallback_proxy.as_deref(),
-                ),
-            )
-            .await
-            {
-                Ok(Ok(status)) => Ok(status),
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => Err("Update check timed out after 20s".to_string()),
-            }
-        })
-    };
-
-    if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::spawn(run)
-            .join()
-            .map_err(|_| "Update check thread panicked".to_string())?
-    } else {
-        run()
-    }
+    super::run_blocking_async(Duration::from_secs(20), "Update check", async move {
+        check_app_update_isolated_with_options(
+            release_target,
+            &version,
+            &preferred_abis,
+            fallback_proxy.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())
+    })?
 }
 
 pub fn bridge_check_app_update_ex(
@@ -116,6 +95,37 @@ fn resolve_geo_file_spec(
     }
 }
 
+fn mirror_geo_file(primary_path: &Path, alt_path: &Path) -> std::io::Result<()> {
+    static MIRROR_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = alt_path.parent().unwrap_or_else(|| Path::new("."));
+    let alt_name = alt_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("geo.mmdb");
+    let seq = MIRROR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{alt_name}.mirror.{}.{seq}.tmp", std::process::id()));
+
+    let _ = std::fs::remove_file(&tmp_path);
+    // Prefer a zero-copy hard link to a sibling temp file and atomically replace `alt_path`.
+    // Never unlink `alt_path` beforehand so case-insensitive filesystems cannot lose `primary_path`.
+    if std::fs::hard_link(primary_path, &tmp_path).is_err() {
+        if let Err(err) = std::fs::copy(primary_path, &tmp_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp_path)
+            .and_then(|f| f.sync_all());
+    }
+
+    if let Err(err) = rename_with_retry(&tmp_path, alt_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn download_geo_file_core(
     file_name: &str,
     dest_dir: &str,
@@ -128,7 +138,7 @@ fn download_geo_file_core(
     if dir_trimmed.is_empty() {
         return Err((false, "Destination directory must not be empty".to_string()));
     }
-    // Validate mirror synchronously before spawning a runtime so SSRF mirrors fail immediately.
+    // Validate mirror synchronously before spawning async work so SSRF mirrors fail immediately.
     if let Err(err) = try_apply_mirror(url, mirror_prefix) {
         return Err((is_security_policy_error(&err), err.to_string()));
     }
@@ -144,47 +154,29 @@ fn download_geo_file_core(
     };
     let primary_for_task = primary_path.clone();
 
-    let run = move || -> Result<GeoDownloadOutcome, (bool, String)> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| (false, e.to_string()))?;
-        rt.block_on(async move {
-            match tokio::time::timeout(
-                Duration::from_secs(180),
-                download_geo_file_with_proxy_detailed(
-                    url,
-                    &mirror_owned,
-                    &primary_for_task,
-                    proxy_owned.as_deref(),
-                ),
+    let outcome = super::run_blocking_async(
+        Duration::from_secs(180),
+        "Geodata download",
+        async move {
+            download_geo_file_with_proxy_detailed(
+                url,
+                &mirror_owned,
+                &primary_for_task,
+                proxy_owned.as_deref(),
             )
             .await
-            {
-                Ok(Ok(outcome)) => Ok(outcome),
-                Ok(Err(e)) => Err((is_security_policy_error(&e), e.to_string())),
-                Err(_) => Err((false, "Geodata download timed out after 180s".to_string())),
-            }
-        })
-    };
-
-    let outcome = if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::spawn(run)
-            .join()
-            .map_err(|_| (false, "Geodata download thread panicked".to_string()))??
-    } else {
-        run()?
-    };
+            .map_err(|e| (is_security_policy_error(&e), e.to_string()))
+        },
+    )
+    .map_err(|msg| (false, msg))??;
 
     // Mirror `country.mmdb` <-> `Country.mmdb` atomically on mobile so both Mihomo and LocalGeoIp
-    // see the updated database immediately on case-sensitive filesystems.
+    // see the updated database immediately on case-sensitive filesystems without buffering into RAM.
+    // `download_geo_file_with_proxy_detailed` already cleared `LocalGeoIp`'s cache.
     if let Some(alt_name) = mirror_name {
         let alt_path = dir.join(alt_name);
-        let bytes = std::fs::read(&primary_path)
-            .map_err(|e| (false, format!("Failed to read downloaded geodata for mirror: {e}")))?;
-        write_atomic(&alt_path, &bytes, false)
+        mirror_geo_file(&primary_path, &alt_path)
             .map_err(|e| (false, format!("Failed to mirror {alt_name}: {e}")))?;
-        LocalGeoIp::clear_cache();
     }
 
     Ok(outcome)

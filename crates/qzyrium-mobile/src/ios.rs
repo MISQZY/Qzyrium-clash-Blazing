@@ -7,8 +7,9 @@ use crate::bridge::{
     bridge_convert_subscription, bridge_core_version, bridge_decrypt_backup_json,
     bridge_download_geo_file_result, bridge_encrypt_backup_json, bridge_is_blocked_ip,
     bridge_merge_rule_overrides, bridge_normalize_mobile_backup_json_result,
-    bridge_parse_base_rules_from_yaml, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
-    bridge_parse_subscription_metadata, bridge_parse_yaml_to_visual_rules,
+    bridge_parse_base_rules_from_yaml, bridge_parse_clash_deep_link, bridge_parse_mihomo_log_line,
+    bridge_parse_offline_proxies, bridge_parse_subscription_metadata,
+    bridge_parse_yaml_to_visual_rules,
     bridge_resolve_effective_rules, bridge_resolve_effective_rules_checked,
     bridge_resolve_globe_locations, bridge_run_service_checks_result,
     bridge_sample_theme_template, bridge_serialize_rules_to_yaml, bridge_service_check_presets,
@@ -30,7 +31,12 @@ unsafe fn ptr_to_str<'a>(ptr: *const c_char) -> Result<Option<&'a str>, ()> {
 }
 
 fn into_c_ptr(value: String) -> *mut c_char {
-    CString::new(value)
+    let sanitized = if value.as_bytes().contains(&0) {
+        value.replace('\0', "")
+    } else {
+        value
+    };
+    CString::new(sanitized)
         .map(CString::into_raw)
         .unwrap_or(std::ptr::null_mut())
 }
@@ -44,7 +50,7 @@ fn catch_c_ptr(f: impl FnOnce() -> Option<String>) -> *mut c_char {
 }
 
 /// Catches panics across the C-ABI boundary and converts an `Option<String>` into an owned
-/// NUL-terminated C string pointer (or null on panic, `None`, or interior NUL).
+/// NUL-terminated C string pointer (stripping any interior NUL bytes; null on panic or `None`).
 macro_rules! c_catch_ptr {
     ($body:block) => {
         catch_c_ptr(|| $body)
@@ -92,22 +98,36 @@ macro_rules! define_c_str_fns {
     (@ret String, $call:expr) => {
         Some($call)
     };
+    (@ret StaticStr, $call:expr) => {
+        Some($call.to_string())
+    };
+    (@fn $c_name:ident () => $ret_kind:ident $bridge:ident) => {
+        #[no_mangle]
+        pub extern "C" fn $c_name() -> *mut c_char {
+            c_catch_ptr!({
+                define_c_str_fns!(@ret $ret_kind, $bridge())
+            })
+        }
+    };
+    (@fn $c_name:ident ( $( $mode:ident $arg:ident $(= $default:expr)? ),+ $(,)? ) => $ret_kind:ident $bridge:ident) => {
+        /// # Safety
+        /// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+        #[no_mangle]
+        pub unsafe extern "C" fn $c_name(
+            $( $arg: *const c_char ),+
+        ) -> *mut c_char {
+            c_catch_ptr!({
+                $( let $arg = define_c_str_fns!(@arg $mode, $arg $(, $default)?); )+
+                define_c_str_fns!(@ret $ret_kind, $bridge( $( $arg ),+ ))
+            })
+        }
+    };
     ($(
         $c_name:ident ( $( $mode:ident $arg:ident $(= $default:expr)? ),* $(,)? )
             => $ret_kind:ident $bridge:ident ;
     )*) => {
         $(
-            /// # Safety
-            /// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-            #[no_mangle]
-            pub unsafe extern "C" fn $c_name(
-                $( $arg: *const c_char ),*
-            ) -> *mut c_char {
-                c_catch_ptr!({
-                    $( let $arg = define_c_str_fns!(@arg $mode, $arg $(, $default)?); )*
-                    define_c_str_fns!(@ret $ret_kind, $bridge( $( $arg ),* ))
-                })
-            }
+            define_c_str_fns!(@fn $c_name ( $( $mode $arg $(= $default)? ),* ) => $ret_kind $bridge);
         )*
     };
 }
@@ -188,6 +208,14 @@ define_c_str_fns! {
         opt mirror_prefix,
         opt fallback_proxy,
     ) => String bridge_download_geo_file_result;
+    qzyrium_core_version()
+        => StaticStr bridge_core_version;
+    qzyrium_sample_theme_template()
+        => String bridge_sample_theme_template;
+    qzyrium_service_check_presets()
+        => String bridge_service_check_presets;
+    qzyrium_parse_mihomo_log_line(opt raw)
+        => String bridge_parse_mihomo_log_line;
     qzyrium_normalize_mobile_backup_json(
         opt raw_json,
     ) => String bridge_normalize_mobile_backup_json_result;
@@ -216,21 +244,6 @@ pub unsafe extern "C" fn qzyrium_free_string(s: *mut c_char) {
             let _ = unsafe { CString::from_raw(s) };
         }
     }));
-}
-
-#[no_mangle]
-pub extern "C" fn qzyrium_core_version() -> *mut c_char {
-    c_catch_ptr!({ Some(bridge_core_version().to_string()) })
-}
-
-#[no_mangle]
-pub extern "C" fn qzyrium_sample_theme_template() -> *mut c_char {
-    c_catch_ptr!({ Some(bridge_sample_theme_template()) })
-}
-
-#[no_mangle]
-pub extern "C" fn qzyrium_service_check_presets() -> *mut c_char {
-    c_catch_ptr!({ Some(bridge_service_check_presets()) })
 }
 
 /// # Safety
@@ -293,16 +306,6 @@ pub unsafe extern "C" fn qzyrium_resolve_globe_locations(
             mode_str,
             core_running,
         ))
-    })
-}
-
-/// # Safety
-/// `raw` must be null or a valid NUL-terminated UTF-8 C string.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_parse_mihomo_log_line(raw: *const c_char) -> *mut c_char {
-    c_catch_ptr!({
-        let text = c_opt_str!(raw);
-        Some(crate::bridge::bridge_parse_mihomo_log_line(text))
     })
 }
 

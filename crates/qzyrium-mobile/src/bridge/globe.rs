@@ -2,19 +2,19 @@ use qzyrium_core::geo::{
     lookup_country_center, parse_profile_header_fast, resolve_globe_chains, LocalGeoIp,
 };
 use qzyrium_core::models::{ConnectionUsage, GlobePoint, ProxyGroup, ProxyNode, VpnMode};
-use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-type CachedServerMap = (u64, HashMap<String, (String, Option<String>)>);
+type ServerMap = HashMap<String, (String, Option<String>)>;
+type CachedServerMap = (u64, Arc<ServerMap>);
 static CACHED_PROFILE_SERVER_MAP: OnceLock<Mutex<Option<CachedServerMap>>> = OnceLock::new();
 
-fn cached_server_map(profile_yaml: &str) -> HashMap<String, (String, Option<String>)> {
+fn cached_server_map(profile_yaml: &str) -> Arc<ServerMap> {
     if profile_yaml.trim().is_empty() {
-        return HashMap::new();
+        return Arc::new(HashMap::new());
     }
     let mut hasher = DefaultHasher::new();
     profile_yaml.hash(&mut hasher);
@@ -23,24 +23,24 @@ fn cached_server_map(profile_yaml: &str) -> HashMap<String, (String, Option<Stri
     if let Ok(guard) = lock.lock() {
         if let Some((cached_key, ref map)) = *guard {
             if cached_key == key {
-                return map.clone();
+                return Arc::clone(map);
             }
         }
     }
-    let map = parse_profile_header_fast(profile_yaml).server_map;
+    let map = Arc::new(parse_profile_header_fast(profile_yaml).server_map);
     if let Ok(mut guard) = lock.lock() {
-        *guard = Some((key, map.clone()));
+        *guard = Some((key, Arc::clone(&map)));
     }
     map
 }
 
 fn parse_globe_groups(groups_json: &str) -> Vec<ProxyGroup> {
-    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(groups_json) else {
+    let Ok(groups) = serde_json::from_str::<Vec<ProxyGroup>>(groups_json) else {
         return Vec::new();
     };
-    arr.into_iter()
-        .filter_map(|item| {
-            let mut group: ProxyGroup = serde_json::from_value(item).ok()?;
+    groups
+        .into_iter()
+        .filter_map(|mut group| {
             if group.name.is_empty() {
                 return None;
             }
@@ -54,33 +54,27 @@ fn parse_globe_groups(groups_json: &str) -> Vec<ProxyGroup> {
 }
 
 fn parse_globe_nodes(nodes_json: &str) -> HashMap<String, ProxyNode> {
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(nodes_json) else {
+    let Ok(mut nodes) = serde_json::from_str::<HashMap<String, ProxyNode>>(nodes_json) else {
         return HashMap::new();
     };
-    let mut nodes = HashMap::with_capacity(map.len());
-    for (k, val) in map {
-        if let Ok(mut node) = serde_json::from_value::<ProxyNode>(val) {
-            if node.name.is_empty() {
-                node.name = k.clone();
-            }
-            node.icon = None;
-            node.hidden = false;
-            nodes.insert(k, node);
+    for (k, node) in &mut nodes {
+        if node.name.is_empty() {
+            node.name.clone_from(k);
         }
+        node.icon = None;
+        node.hidden = false;
     }
     nodes
 }
 
 fn parse_globe_chains(connections_json: &str) -> HashMap<Vec<String>, usize> {
-    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(connections_json) else {
+    let Ok(conns) = serde_json::from_str::<Vec<ConnectionUsage>>(connections_json) else {
         return HashMap::new();
     };
     let mut chain_counts = HashMap::new();
-    for item in arr {
-        if let Ok(conn) = serde_json::from_value::<ConnectionUsage>(item) {
-            if let Some(chains) = conn.chains.filter(|c| !c.is_empty()) {
-                *chain_counts.entry(chains).or_default() += 1;
-            }
+    for conn in conns {
+        if let Some(chains) = conn.chains.filter(|c| !c.is_empty()) {
+            *chain_counts.entry(chains).or_default() += 1;
         }
     }
     chain_counts

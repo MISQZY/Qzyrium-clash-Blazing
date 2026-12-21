@@ -37,6 +37,47 @@ use qzyrium_core::log_format::{
     parse_connection_log_parts, parse_mihomo_log_line, ConnectionLogPartKind,
 };
 use serde_json::{json, Value};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+pub(crate) fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static SHARED_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    match SHARED_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("qzyrium-mobile-rt")
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Failed to initialize async runtime: {e}"))
+    }) {
+        Ok(rt) => Ok(rt),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+pub(crate) fn run_blocking_async<F, T>(timeout: Duration, label: &str, fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let rt = shared_runtime()?;
+    let timeout_msg = format!("{label} timed out after {}s", timeout.as_secs());
+    let run = move || -> Result<T, String> {
+        rt.block_on(async move {
+            tokio::time::timeout(timeout, fut)
+                .await
+                .map_err(|_| timeout_msg)
+        })
+    };
+
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(run)
+            .join()
+            .map_err(|_| format!("{label} thread panicked"))?
+    } else {
+        run()
+    }
+}
 
 pub(super) const SERIALIZATION_ERROR_JSON: &str =
     r#"{"ok":false,"error":"Serialization failed"}"#;

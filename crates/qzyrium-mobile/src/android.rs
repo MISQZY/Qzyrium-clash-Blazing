@@ -99,6 +99,9 @@ mod jni_exports {
         (@ret String, $call:expr) => {
             Some($call)
         };
+        (@ret StaticStr, $call:expr) => {
+            Some($call.to_owned())
+        };
         ($(
             $jni_name:ident ( $( $mode:ident $arg:ident $(= $default:expr)? ),* $(,)? )
                 => $ret_kind:ident $bridge:ident ;
@@ -199,29 +202,15 @@ mod jni_exports {
             opt mirror_prefix,
             opt fallback_proxy,
         ) => String bridge_download_geo_file_result;
+        Java_com_qzyrium_vpn_NativeCore_coreVersion()
+            => StaticStr bridge_core_version;
+        Java_com_qzyrium_vpn_NativeCore_serviceCheckPresets()
+            => String bridge_service_check_presets;
+        Java_com_qzyrium_vpn_NativeCore_sampleThemeTemplate()
+            => String bridge_sample_theme_template;
         Java_com_qzyrium_vpn_NativeCore_normalizeMobileBackupJson(
             opt raw_json,
         ) => String bridge_normalize_mobile_backup_json_result;
-    }
-
-    /// # Safety
-    /// The JVM must supply a valid JNI environment and local references for this call.
-    #[no_mangle]
-    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_coreVersion(
-        mut env: JNIEnv,
-        _: JClass,
-    ) -> jstring {
-        jni_catch_string!(env, { Some(bridge_core_version().to_owned()) })
-    }
-
-    /// # Safety
-    /// The JVM must supply a valid JNI environment and local references for this call.
-    #[no_mangle]
-    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_serviceCheckPresets(
-        mut env: JNIEnv,
-        _: JClass,
-    ) -> jstring {
-        jni_catch_string!(env, { Some(bridge_service_check_presets()) })
     }
 
     /// # Safety
@@ -246,16 +235,6 @@ mod jni_exports {
                 &target, code, &body_s, &url_s, &region_s,
             ))
         })
-    }
-
-    /// # Safety
-    /// The JVM must supply a valid JNI environment and local references for this call.
-    #[no_mangle]
-    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_sampleThemeTemplate(
-        mut env: JNIEnv,
-        _: JClass,
-    ) -> jstring {
-        jni_catch_string!(env, { Some(bridge_sample_theme_template()) })
     }
 
     /// # Safety

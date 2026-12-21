@@ -175,6 +175,10 @@ pub fn bridge_classify_service_check(
     serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_string())
 }
 
+/// Run service checks via the local mixed proxy on `127.0.0.1:{mixed_port}`.
+///
+/// `node_name` is reserved for FFI signature compatibility and is currently ignored because no
+/// Mihomo controller client is passed across the mobile bridge; checks test the active selection.
 pub fn bridge_run_service_checks(
     mixed_port: u16,
     node_name: &str,
@@ -196,38 +200,22 @@ pub fn bridge_run_service_checks(
 
     validate_service_check_targets(&targets).map_err(|e| e.to_string())?;
 
-    let run = move || -> Result<String, String> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
-        rt.block_on(async move {
-            let (ip_info, results) = match tokio::time::timeout(
-                Duration::from_secs(45),
-                run_checks_via_proxy(mixed_port, &targets),
-            )
-            .await
-            {
-                Ok(Ok(outcome)) => outcome,
-                Ok(Err(e)) => return Err(e.to_string()),
-                Err(_) => return Err("Service checks timed out after 45s".to_string()),
-            };
-            serde_json::to_string(&json!({
-                "ok": true,
-                "ipInfo": ip_info,
-                "results": results,
-            }))
-            .map_err(|e| e.to_string())
-        })
-    };
+    let (ip_info, results) = super::run_blocking_async(
+        Duration::from_secs(45),
+        "Service checks",
+        async move {
+            run_checks_via_proxy(mixed_port, &targets)
+                .await
+                .map_err(|e| e.to_string())
+        },
+    )??;
 
-    if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::spawn(run)
-            .join()
-            .map_err(|_| "Service checks thread panicked".to_string())?
-    } else {
-        run()
-    }
+    serde_json::to_string(&json!({
+        "ok": true,
+        "ipInfo": ip_info,
+        "results": results,
+    }))
+    .map_err(|e| e.to_string())
 }
 
 pub fn bridge_run_service_checks_result(
