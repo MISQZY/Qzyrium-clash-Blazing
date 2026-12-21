@@ -71,17 +71,6 @@ fn spawn_traffic_consumer(
     // Ignores samples while core is stopped so external Mihomo traffic never leaks into Dashboard
     cx.spawn(async move |cx| {
         while let Some(sample) = traffic_rx.recv().await {
-            state_entity.update(cx, |s, cx| {
-                if s.core_status != qzyrium_gpui::CoreState::Running {
-                    return;
-                }
-                s.session_upload += sample.up;
-                s.session_download += sample.down;
-                s.traffic = sample;
-                if !s.view_suspended && s.active_tab == qzyrium_gpui::NavTab::Dashboard {
-                    cx.notify();
-                }
-            });
         }
     })
     .detach();
@@ -92,21 +81,24 @@ fn spawn_log_batch_consumer(
     mut log_rx: tokio::sync::mpsc::Receiver<LogMessage>,
     cx: &mut gpui::App,
 ) {
-    // Batched logs stream consumer (drains bursts every 150ms; only notifies on visible Logs tab)
+    // Batched logs stream consumer (drains bursts every 150ms, keeping the newest 512 tail items
+    // so slow UI never builds an unbounded backlog; only notifies on visible Logs tab).
+    const MAX_UI_BATCH: usize = 512;
     cx.spawn(async move |cx| {
         while let Some(first) = log_rx.recv().await {
-            let mut batch = Vec::with_capacity(64);
-            batch.push(first);
+            let mut batch = std::collections::VecDeque::with_capacity(64);
+            batch.push_back(first);
             cx.background_executor()
                 .timer(Duration::from_millis(150))
                 .await;
             while let Ok(more) = log_rx.try_recv() {
-                batch.push(more);
-                if batch.len() >= 256 {
-                    break;
+                if batch.len() >= MAX_UI_BATCH {
+                    batch.pop_front();
                 }
+                batch.push_back(more);
             }
-            state_entity.update(cx, |s, cx| s.push_log_batch(batch, cx));
+            let items: Vec<LogMessage> = batch.into_iter().collect();
+            state_entity.update(cx, |s, cx| s.push_log_batch(items, cx));
         }
     })
     .detach();

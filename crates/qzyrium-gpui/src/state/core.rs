@@ -925,11 +925,12 @@ impl AppState {
             configured_max
         };
         for msg in batch {
-            let target = match msg.source {
-                LogSource::Mihomo => &mut self.logs,
-                LogSource::App => &mut self.app_logs,
+            let (target, seq) = match msg.source {
+                LogSource::Mihomo => (&mut self.logs, &mut self.logs_seq),
+                LogSource::App => (&mut self.app_logs, &mut self.app_logs_seq),
             };
             target.push_back(Arc::new(msg));
+            *seq = seq.wrapping_add(1);
             while target.len() > max_logs {
                 target.pop_front();
             }
@@ -942,8 +943,14 @@ impl AppState {
 
     pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
         match self.log_source {
-            LogSource::Mihomo => self.logs.clear(),
-            LogSource::App => self.app_logs.clear(),
+            LogSource::Mihomo => {
+                self.logs.clear();
+                self.logs_clear_gen = self.logs_clear_gen.wrapping_add(1);
+            }
+            LogSource::App => {
+                self.app_logs.clear();
+                self.app_logs_clear_gen = self.app_logs_clear_gen.wrapping_add(1);
+            }
         }
         self.logs_version = self.logs_version.wrapping_add(1);
         cx.notify();

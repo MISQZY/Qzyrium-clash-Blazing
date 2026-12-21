@@ -143,6 +143,8 @@ impl LogRuntimeConfig {
     }
 }
 
+static UI_LOGS_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 async fn record_and_forward(
     cfg: &Arc<RwLock<LogRuntimeConfig>>,
     file_logger: &FileLogger,
@@ -151,7 +153,14 @@ async fn record_and_forward(
 ) -> bool {
     let snapshot = *cfg.read().unwrap_or_else(|e| e.into_inner());
     snapshot.record(file_logger, &msg);
-    tx.send(msg).await.is_ok()
+    match tx.try_send(msg) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            UI_LOGS_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
 }
 
 pub(crate) fn init_tracing() {

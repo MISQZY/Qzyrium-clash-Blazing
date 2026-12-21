@@ -33,10 +33,37 @@ use qzyrium_core::{LogMessage, LogSource};
 use serde_json::json;
 use std::rc::Rc;
 
+fn contains_ascii_ci(hay: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    hay.as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn entry_matches_log_filter(
+    entry: &LogMessage,
+    level_filter: &str,
+    norm_filter: &str,
+    query: &str,
+) -> bool {
+    if level_filter != "all" && normalize_level(&entry.log_type) != norm_filter {
+        return false;
+    }
+    query.is_empty()
+        || contains_ascii_ci(&entry.payload, query)
+        || contains_ascii_ci(&entry.time, query)
+}
+
 pub struct LogsPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
     last_filter_key: (u64, LogSource, String, String),
+    last_clear_gen: u64,
+    last_seq: u64,
+    last_raw_len: usize,
     last_scrolled_key: (u64, LogSource, String, String, bool),
     rows: ListState,
     previous: Rc<Vec<std::sync::Arc<LogMessage>>>,
@@ -55,6 +82,9 @@ impl LogsPageView {
             state,
             search_input,
             last_filter_key: (u64::MAX, LogSource::Mihomo, String::new(), String::new()),
+            last_clear_gen: 0,
+            last_seq: 0,
+            last_raw_len: 0,
             last_scrolled_key: (u64::MAX, LogSource::Mihomo, String::new(), String::new(), false),
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
             previous: Rc::new(Vec::new()),
@@ -78,53 +108,92 @@ impl Render for LogsPageView {
         let logs_version = s.logs_version;
         let query = self.search_input.read(cx).value().trim().to_ascii_lowercase();
 
-        let raw_logs = match source {
-            LogSource::Mihomo => &s.logs,
-            LogSource::App => &s.app_logs,
+        let (raw_logs, cur_seq, cur_clear_gen) = match source {
+            LogSource::Mihomo => (&s.logs, s.logs_seq, s.logs_clear_gen),
+            LogSource::App => (&s.app_logs, s.app_logs_seq, s.app_logs_clear_gen),
         };
         let total_count = raw_logs.len();
 
-        // Memoize filtered log snapshot so unrelated repaints skip O(N) filtering & remeasuring!
+        // Incremental memoized log filtering: splice evicted front rows and newly appended tail
+        // rows without re-filtering the whole ring buffer or invalidating measured heights.
         let filter_key = (logs_version, source, level_filter.clone(), query.clone());
         if self.last_filter_key != filter_key {
-            let filter_changed = self.last_filter_key.1 != filter_key.1
+            let filter_changed = self.last_filter_key.0 == u64::MAX
+                || self.last_filter_key.1 != filter_key.1
                 || self.last_filter_key.2 != filter_key.2
-                || self.last_filter_key.3 != filter_key.3;
-            self.last_filter_key = filter_key;
+                || self.last_filter_key.3 != filter_key.3
+                || self.last_clear_gen != cur_clear_gen;
             let norm_filter = normalize_level(&level_filter);
-            let filtered: Vec<std::sync::Arc<LogMessage>> = raw_logs
-                .iter()
-                .filter(|entry| {
-                    if level_filter != "all" && normalize_level(&entry.log_type) != norm_filter {
-                        return false;
-                    }
-                    query.is_empty()
-                        || entry.payload.to_ascii_lowercase().contains(&query)
-                        || entry.time.to_ascii_lowercase().contains(&query)
-                })
-                .cloned()
-                .collect();
 
-            let visible_count = filtered.len();
-            let old_len = self.rows.item_count();
-            if filter_changed || old_len == 0 {
+            let pushed = cur_seq.wrapping_sub(self.last_seq) as usize;
+            let can_incremental = !filter_changed
+                && !raw_logs.is_empty()
+                && pushed <= raw_logs.len()
+                && self.last_raw_len.saturating_add(pushed) >= raw_logs.len();
+
+            if can_incremental {
+                let evicted_raw = self.last_raw_len.saturating_add(pushed).saturating_sub(raw_logs.len());
+                let mut prev = (*self.previous).clone();
+                if evicted_raw > 0 && !prev.is_empty() {
+                    // Find how many leading filtered items were evicted from the front of `raw_logs`.
+                    let keep_front = raw_logs.front().map(std::sync::Arc::as_ptr);
+                    let evicted_filtered = if let Some(front_ptr) = keep_front {
+                        if let Some(pos) = prev
+                            .iter()
+                            .position(|item| std::sync::Arc::as_ptr(item) == front_ptr)
+                        {
+                            pos
+                        } else {
+                            // Front raw item was filtered out or all prior visible items were evicted.
+                            let raw_ptrs: std::collections::HashSet<*const LogMessage> = raw_logs
+                                .iter()
+                                .take(raw_logs.len().saturating_sub(pushed))
+                                .map(std::sync::Arc::as_ptr)
+                                .collect();
+                            prev.iter()
+                                .take_while(|item| !raw_ptrs.contains(&std::sync::Arc::as_ptr(item)))
+                                .count()
+                        }
+                    } else {
+                        prev.len()
+                    };
+                    if evicted_filtered > 0 {
+                        prev.drain(0..evicted_filtered);
+                        self.rows.splice(0..evicted_filtered, 0);
+                    }
+                }
+                if pushed > 0 {
+                    let tail_start = raw_logs.len().saturating_sub(pushed);
+                    let mut added = 0usize;
+                    for entry in raw_logs.iter().skip(tail_start) {
+                        if entry_matches_log_filter(entry, &level_filter, norm_filter, &query) {
+                            prev.push(entry.clone());
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        let end = self.rows.item_count();
+                        self.rows.splice(end..end, added);
+                    }
+                }
+                self.previous = Rc::new(prev);
+            } else {
+                let filtered: Vec<std::sync::Arc<LogMessage>> = raw_logs
+                    .iter()
+                    .filter(|entry| {
+                        entry_matches_log_filter(entry, &level_filter, norm_filter, &query)
+                    })
+                    .cloned()
+                    .collect();
+                let visible_count = filtered.len();
                 self.rows
                     .reset_with_uniform_height(visible_count, px(28.0));
-            } else {
-                let common = old_len.min(visible_count);
-                if let Some(first) = self
-                    .previous
-                    .iter()
-                    .zip(&filtered)
-                    .position(|(a, b)| !std::sync::Arc::ptr_eq(a, b))
-                {
-                    self.rows.remeasure_items(first..common);
-                }
-                if old_len != visible_count {
-                    self.rows.splice(common..old_len, visible_count - common);
-                }
+                self.previous = Rc::new(filtered);
             }
-            self.previous = Rc::new(filtered);
+            self.last_filter_key = filter_key;
+            self.last_clear_gen = cur_clear_gen;
+            self.last_seq = cur_seq;
+            self.last_raw_len = total_count;
         }
 
         let entries_rc = self.previous.clone();
