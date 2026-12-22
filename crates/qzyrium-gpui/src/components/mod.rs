@@ -1038,11 +1038,16 @@ pub fn badge_pill(
 
 /// Clean tonal card container matching Android `QzyriumGroupedSurface` (subtle border, no shadow).
 pub fn card_frame(p: &QzyriumPalette) -> Div {
+    let border_alpha = if p.mode == crate::theme::ThemeModeKind::Dark {
+        0.24
+    } else {
+        0.45
+    };
     div()
         .rounded(px(14.0))
         .bg(p.card)
         .border_1()
-        .border_color(p.border.opacity(0.45))
+        .border_color(p.border.opacity(border_alpha))
         .flex()
         .flex_col()
 }
