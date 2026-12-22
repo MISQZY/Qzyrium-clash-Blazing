@@ -150,7 +150,16 @@ impl CoreManager {
         }
     }
 
-    async fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
+    async fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, mut line: String) {
+        const MAX_LOG_LINE_BYTES: usize = 8192;
+        if line.len() > MAX_LOG_LINE_BYTES {
+            let mut end = MAX_LOG_LINE_BYTES;
+            while end > 0 && !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+            line.push_str("...[truncated]");
+        }
         let mut guard = logs.lock().await;
         if guard.len() >= MAX_LOG_LINES {
             guard.pop_front();

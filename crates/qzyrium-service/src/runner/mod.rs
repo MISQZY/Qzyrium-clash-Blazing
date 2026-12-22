@@ -97,7 +97,7 @@ mod imp {
                 0
             }
             SERVICE_CONTROL_INTERROGATE => 0,
-            _ => 0,
+            _ => 120, // ERROR_CALL_NOT_IMPLEMENTED
         }
     }
 

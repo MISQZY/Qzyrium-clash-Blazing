@@ -2,7 +2,7 @@
 
 use qzyrium_core::models::TrafficSample;
 use qzyrium_core::{MihomoApiClient, SettingService};
-use qzyrium_service::client::send_request_on_pipe;
+use qzyrium_service::client::send_request_on_pipe_unverified as send_request_on_pipe;
 use qzyrium_service::protocol::{
     ServiceManifest, ServiceRequest, ServiceResponse, PROTOCOL_VERSION,
 };

@@ -49,14 +49,24 @@ pub fn is_elevated() -> bool {
     }
 }
 
-/// Return the validated Windows system drive prefix (e.g. `"C:"`), defaulting to `"C:"`.
+/// Return the validated Windows system drive prefix (e.g. `"C:"`), queried from the OS
+/// via `GetSystemDirectoryW` rather than trusting the user-modifiable `SystemDrive` env var.
 pub fn system_drive() -> String {
     #[cfg(windows)]
     {
-        std::env::var_os("SystemDrive")
-            .and_then(|v| v.into_string().ok())
-            .filter(|s| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.ends_with(':'))
-            .unwrap_or_else(|| "C:".to_string())
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+        }
+        let mut buf = [0u16; 260];
+        let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len >= 2 && len < buf.len() {
+            let s = String::from_utf16_lossy(&buf[..2]);
+            if s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.ends_with(':') {
+                return s;
+            }
+        }
+        "C:".to_string()
     }
     #[cfg(not(windows))]
     {
@@ -533,8 +543,131 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Check if a path's NTFS security descriptor has an admin owner (SYSTEM, Administrators,
+/// or TrustedInstaller) and grants no write/modify/delete/WRITE_DAC/WRITE_OWNER access to
+/// non-admin principals.
+#[cfg(windows)]
+fn has_admin_only_ntfs_acl(path: &Path) -> bool {
+    use std::ffi::c_void;
+    use windows::core::HSTRING;
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{
+        GetAce, GetAclInformation, AclSizeInformation, ACCESS_ALLOWED_ACE,
+        ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    };
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    fn sid_to_string(sid: PSID) -> Option<String> {
+        if sid.0.is_null() {
+            return None;
+        }
+        let mut pwstr = windows::core::PWSTR::null();
+        if unsafe { ConvertSidToStringSidW(sid, &mut pwstr) }.is_err() || pwstr.is_null() {
+            return None;
+        }
+        let out = unsafe { pwstr.to_string() }.ok();
+        unsafe {
+            LocalFree(pwstr.0 as *mut c_void);
+        }
+        out
+    }
+
+    fn is_trusted_admin_sid(sid: &str) -> bool {
+        sid == "S-1-5-18"
+            || sid == "S-1-5-32-544"
+            || sid == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+    }
+
+    // Write/modify/delete/DAC/owner bits that allow tampering with an executable or directory.
+    const DANGEROUS_WRITE_MASK: u32 = 0x0002 // FILE_WRITE_DATA / FILE_ADD_FILE
+        | 0x0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+        | 0x0040 // FILE_DELETE_CHILD
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x4000_0000 // GENERIC_WRITE
+        | 0x1000_0000; // GENERIC_ALL
+
+    let path_h = HSTRING::from(path.as_os_str());
+    let mut owner_sid = PSID::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let res = unsafe {
+        GetNamedSecurityInfoW(
+            &path_h,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            Some(&mut owner_sid),
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        )
+    };
+    if res.is_err() || sd.0.is_null() {
+        return false;
+    }
+
+    let ok = (|| {
+        let Some(owner_str) = sid_to_string(owner_sid) else {
+            return false;
+        };
+        if !is_trusted_admin_sid(&owner_str) {
+            return false;
+        }
+        if dacl.is_null() {
+            // NULL DACL grants Everyone full control.
+            return false;
+        }
+        let mut size_info = ACL_SIZE_INFORMATION::default();
+        if unsafe {
+            GetAclInformation(
+                dacl,
+                &mut size_info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+        for idx in 0..size_info.AceCount {
+            let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+            if unsafe { GetAce(dacl, idx, &mut ace_ptr) }.is_err() || ace_ptr.is_null() {
+                return false;
+            }
+            let ace = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
+            if ace.Header.AceType == ACCESS_ALLOWED_ACE_TYPE && (ace.Mask & DANGEROUS_WRITE_MASK) != 0 {
+                let ace_sid = PSID(&ace.SidStart as *const u32 as *mut c_void);
+                let Some(sid_str) = sid_to_string(ace_sid) else {
+                    return false;
+                };
+                if !is_trusted_admin_sid(&sid_str) {
+                    return false;
+                }
+            }
+        }
+        true
+    })();
+
+    unsafe {
+        LocalFree(sd.0);
+    }
+    ok
+}
+
 /// Check if `path` resides on a local NTFS volume under an admin-protected root
-/// (`%ProgramFiles%`, `%ProgramFiles(x86)%`, or `%ProgramData%\Qzyrium\service`) with no reparse escapes.
+/// (`%ProgramFiles%`, `%ProgramFiles(x86)%`, or `%ProgramData%\Qzyrium\service`) with no reparse escapes
+/// and verified NTFS owner/DACL protections.
 #[cfg(windows)]
 pub fn is_path_admin_protected(path: &Path) -> bool {
     let Ok(canonical) = std::fs::canonicalize(path) else {
@@ -554,7 +687,18 @@ pub fn is_path_admin_protected(path: &Path) -> bool {
         format!(r"{}\program files (x86)\", system_drive),
         format!(r"{}\programdata\qzyrium\service\", system_drive),
     ];
-    allowed_roots.iter().any(|root| clean.starts_with(root))
+    if !allowed_roots.iter().any(|root| clean.starts_with(root)) {
+        return false;
+    }
+    if !has_admin_only_ntfs_acl(&canonical) {
+        return false;
+    }
+    if let Some(parent) = canonical.parent() {
+        if !has_admin_only_ntfs_acl(parent) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(not(windows))]
@@ -640,12 +784,13 @@ impl KillOnCloseJob {
 }
 
 /// Build SDDL string for the TUN Service Named Pipe:
-/// protected DACL granting Full Access to SYSTEM & Administrators, and Read/Write ONLY to `owner_sid` (or Interactive Users).
-pub fn pipe_sddl_for_owner(owner_sid: Option<&str>) -> String {
-    match owner_sid.filter(|s| is_valid_sid_string(s)) {
-        Some(sid) => format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{})", sid),
-        None => "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)".to_string(),
-    }
+/// protected DACL granting Full Access to SYSTEM & Administrators, and Read/Write ONLY to `owner_sid`.
+/// Fails closed if `owner_sid` is missing or invalid.
+pub fn pipe_sddl_for_owner(owner_sid: Option<&str>) -> Result<String> {
+    let Some(sid) = owner_sid.filter(|s| is_valid_sid_string(s)) else {
+        bail!("Missing or invalid owner_sid in service manifest; refusing fail-open pipe ACL");
+    };
+    Ok(format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{})", sid))
 }
 
 #[cfg(test)]
@@ -663,16 +808,11 @@ mod tests {
         assert!(!is_valid_sid_string("S-1-5-21-1)(A;;GA;;;WD"));
         assert!(!is_valid_sid_string("WD"));
         assert!(!is_valid_sid_string(""));
+        assert!(pipe_sddl_for_owner(None).is_err());
+        assert!(pipe_sddl_for_owner(Some("bad)(inject")).is_err());
+        assert!(pipe_sddl_for_owner(Some("S-1-1-0")).is_err());
         assert_eq!(
-            pipe_sddl_for_owner(Some("bad)(inject")),
-            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
-        );
-        assert_eq!(
-            pipe_sddl_for_owner(Some("S-1-1-0")),
-            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
-        );
-        assert_eq!(
-            pipe_sddl_for_owner(Some("S-1-5-21-3623811015-3361044348-30300820-1013")),
+            pipe_sddl_for_owner(Some("S-1-5-21-3623811015-3361044348-30300820-1013")).unwrap(),
             "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-21-3623811015-3361044348-30300820-1013)"
         );
     }

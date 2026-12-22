@@ -5,10 +5,146 @@ use serde_json::Value;
 use std::time::Duration;
 
 #[cfg(windows)]
-pub async fn send_request_on_pipe(
+fn verify_pipe_server_is_privileged(
+    client: &tokio::net::windows::named_pipe::NamedPipeClient,
+) -> Result<()> {
+    use anyhow::Context;
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{
+        CheckTokenMembership, GetTokenInformation, TokenElevation, TokenUser, PSID,
+        TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetNamedPipeServerProcessId(pipe: HANDLE, server_process_id: *mut u32) -> i32;
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CreateWellKnownSid(
+            well_known_sid_type: u32,
+            domain_sid: PSID,
+            sid: *mut c_void,
+            cb_sid: *mut u32,
+        ) -> i32;
+    }
+
+    const WIN_BUILTIN_ADMINISTRATORS_SID: u32 = 26;
+
+    struct OwnedHandle(HANDLE);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    let raw_pipe = HANDLE(client.as_raw_handle());
+    let mut server_pid: u32 = 0;
+    if unsafe { GetNamedPipeServerProcessId(raw_pipe, &mut server_pid) } == 0 || server_pid == 0 {
+        bail!("Failed to determine named pipe server process ID");
+    }
+
+    let proc_handle = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server_pid)
+    }
+    .context("Failed to open named pipe server process")?;
+    let proc_handle = OwnedHandle(proc_handle);
+
+    let mut token_raw = HANDLE::default();
+    unsafe { OpenProcessToken(proc_handle.0, TOKEN_QUERY, &mut token_raw) }
+        .context("Failed to open named pipe server token")?;
+    let token = OwnedHandle(token_raw);
+
+    // 1. Query token user SID — LocalSystem (S-1-5-18) is always trusted.
+    let mut needed: u32 = 0;
+    let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut needed) };
+    if needed == 0 || needed > 4096 {
+        bail!("Unexpected TOKEN_USER buffer size from pipe server");
+    }
+    let mut user_buf = vec![0u8; needed as usize];
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(user_buf.as_mut_ptr() as *mut _),
+            needed,
+            &mut needed,
+        )
+    }
+    .context("Failed to read pipe server TOKEN_USER")?;
+    let token_user = unsafe { &*(user_buf.as_ptr() as *const TOKEN_USER) };
+    let mut sid_pwstr = windows::core::PWSTR::null();
+    if unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr) }.is_ok()
+        && !sid_pwstr.is_null()
+    {
+        let sid_str = unsafe { sid_pwstr.to_string() }.unwrap_or_default();
+        unsafe {
+            LocalFree(sid_pwstr.0 as *mut c_void);
+        }
+        if sid_str == "S-1-5-18" {
+            return Ok(());
+        }
+    }
+
+    // 2. Otherwise require an elevated token belonging to Built-in Administrators (S-1-5-32-544).
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut elev_len: u32 = 0;
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut elev_len,
+        )
+    }
+    .context("Failed to query pipe server elevation status")?;
+    if elevation.TokenIsElevated == 0 {
+        bail!("Refusing to send credentials to unprivileged named pipe server (pid {server_pid})");
+    }
+
+    let mut admin_sid_buf = [0u8; 68];
+    let mut admin_sid_len = admin_sid_buf.len() as u32;
+    if unsafe {
+        CreateWellKnownSid(
+            WIN_BUILTIN_ADMINISTRATORS_SID,
+            PSID::default(),
+            admin_sid_buf.as_mut_ptr() as *mut c_void,
+            &mut admin_sid_len,
+        )
+    } == 0
+    {
+        bail!("Failed to construct Administrators SID");
+    }
+    let mut is_admin = windows::Win32::Foundation::BOOL(0);
+    unsafe {
+        CheckTokenMembership(
+            token.0,
+            PSID(admin_sid_buf.as_mut_ptr() as *mut c_void),
+            &mut is_admin,
+        )
+    }
+    .context("CheckTokenMembership failed on pipe server token")?;
+    if !is_admin.as_bool() {
+        bail!("Refusing to connect to non-administrator named pipe server (pid {server_pid})");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn send_request_on_pipe_inner(
     pipe_name: &str,
     req: &ServiceRequest,
     timeout: Duration,
+    verify_server: bool,
 ) -> Result<ServiceResponse> {
     use crate::protocol::{read_framed_json, write_framed_json};
     use anyhow::Context;
@@ -42,11 +178,35 @@ pub async fn send_request_on_pipe(
             }
         };
 
+        if verify_server {
+            verify_pipe_server_is_privileged(&client)?;
+        }
+
         write_framed_json(&mut client, req).await?;
         read_framed_json(&mut client).await
     })
     .await
     .context("Timed out waiting for Qzyrium TUN Service")?
+}
+
+#[cfg(windows)]
+pub async fn send_request_on_pipe(
+    pipe_name: &str,
+    req: &ServiceRequest,
+    timeout: Duration,
+) -> Result<ServiceResponse> {
+    send_request_on_pipe_inner(pipe_name, req, timeout, true).await
+}
+
+/// Test-only helper for in-process unprivileged sandbox IPC tests.
+#[cfg(windows)]
+#[doc(hidden)]
+pub async fn send_request_on_pipe_unverified(
+    pipe_name: &str,
+    req: &ServiceRequest,
+    timeout: Duration,
+) -> Result<ServiceResponse> {
+    send_request_on_pipe_inner(pipe_name, req, timeout, false).await
 }
 
 #[cfg(windows)]

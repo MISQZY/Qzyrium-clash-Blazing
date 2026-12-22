@@ -10,9 +10,9 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
-fn optional_expected_sha256(args: &[String]) -> Result<Option<String>> {
+fn required_expected_sha256(args: &[String]) -> Result<String> {
     let Some(pos) = args.iter().position(|a| a == "--expected-sha256") else {
-        return Ok(None);
+        bail!("Missing required --expected-sha256 <sha256>");
     };
     let Some(val) = args.get(pos + 1) else {
         bail!("Missing --expected-sha256 <sha256>");
@@ -21,13 +21,15 @@ fn optional_expected_sha256(args: &[String]) -> Result<Option<String>> {
     if !qzyrium_core::atomic::is_valid_sha256_hex(trimmed) {
         bail!("Invalid --expected-sha256 value: expected 64-character hex SHA-256");
     }
-    Ok(Some(trimmed.to_string()))
+    Ok(trimmed.to_string())
 }
 
 fn run() -> Result<()> {
     security::harden_dll_search_order();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("qzyrium_service=info,qzyrium_core=info"));
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("qzyrium_service=info,qzyrium_core=info")
+        .with_env_filter(filter)
         .try_init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,20 +45,20 @@ fn run() -> Result<()> {
         };
         let geo_dir = arg_value(&args, "--geo-dir").map(PathBuf::from);
         let owner_sid = arg_value(&args, "--owner-sid");
-        let expected_sha256 = optional_expected_sha256(&args)?;
+        let expected_sha256 = required_expected_sha256(&args)?;
         return installer::install_service(
             &PathBuf::from(mihomo),
             geo_dir.as_deref(),
             owner_sid.as_deref(),
-            expected_sha256.as_deref(),
+            Some(expected_sha256.as_str()),
         );
     }
     if args.iter().any(|a| a == "--update-mihomo") {
         let Some(mihomo) = arg_value(&args, "--update-mihomo") else {
             bail!("Missing --update-mihomo <path>");
         };
-        let expected_sha256 = optional_expected_sha256(&args)?;
-        return installer::update_mihomo(&PathBuf::from(mihomo), expected_sha256.as_deref());
+        let expected_sha256 = required_expected_sha256(&args)?;
+        return installer::update_mihomo(&PathBuf::from(mihomo), Some(expected_sha256.as_str()));
     }
     if args.iter().any(|a| a == "--uninstall") {
         return installer::uninstall_service();

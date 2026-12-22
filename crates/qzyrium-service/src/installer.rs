@@ -150,8 +150,9 @@ mod imp {
         if let Some(parent) = root.parent() {
             lock_admin_only_dir(parent)?;
         }
+        // `lock_admin_only_dir` walks recursively; ensure `run` exists first so a single pass locks both.
+        std::fs::create_dir_all(service_run_dir())?;
         lock_admin_only_dir(&root)?;
-        lock_admin_only_dir(&service_run_dir())?;
         Ok(())
     }
 
@@ -437,28 +438,58 @@ mod imp {
         if !is_elevated() {
             bail!("Administrator privileges are required to uninstall Qzyrium TUN Service");
         }
-        if let Ok(scm) = ScHandle::open_manager(SC_MANAGER_ALL_ACCESS) {
-            let _ = stop_existing_service(&scm);
-            const DELETE: u32 = 0x0001_0000;
-            if let Ok(svc) = scm.open_service(SERVICE_NAME, DELETE | SERVICE_STOP) {
-                let _ = unsafe { DeleteService(svc.raw()) };
+        let mut first_err: Option<anyhow::Error> = None;
+        match ScHandle::open_manager(SC_MANAGER_ALL_ACCESS) {
+            Ok(scm) => {
+                if let Err(e) = stop_existing_service(&scm) {
+                    first_err.get_or_insert(e);
+                }
+                const DELETE: u32 = 0x0001_0000;
+                match scm.open_service(SERVICE_NAME, DELETE | SERVICE_STOP) {
+                    Ok(svc) => {
+                        if let Err(e) = unsafe { DeleteService(svc.raw()) } {
+                            first_err.get_or_insert_with(|| {
+                                anyhow::anyhow!("DeleteService failed: {e}")
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        let code = e.to_string();
+                        if !code.contains("1060") {
+                            // 1060 = ERROR_SERVICE_DOES_NOT_EXIST
+                            first_err.get_or_insert(e);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
             }
         }
         cleanup_legacy_elevation_tasks();
 
         // Give SCM a moment to release the service executable handle before removing directory
         let root = service_root_dir();
-        for _ in 0..10 {
+        for attempt in 0..10 {
             if !root.exists() {
                 break;
             }
             match std::fs::remove_dir_all(&root) {
                 Ok(()) => break,
-                Err(e) if is_transient_windows_lock(&e) => {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) if is_transient_windows_lock(&e) && attempt < 9 => {
                     std::thread::sleep(Duration::from_millis(200));
                 }
-                Err(_) => break,
+                Err(e) => {
+                    first_err.get_or_insert_with(|| {
+                        anyhow::anyhow!("Failed to remove {}: {e}", root.display())
+                    });
+                    break;
+                }
             }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
         Ok(())
     }

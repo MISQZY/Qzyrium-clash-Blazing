@@ -336,7 +336,7 @@ pub(super) async fn run_ipc_server_with_ready(
     on_ready: Option<Box<dyn FnOnce() + Send>>,
 ) -> Result<()> {
     let manifest = load_manifest(&root).context("Failed to load service-manifest.json")?;
-    let sddl = pipe_sddl_for_owner(manifest.owner_sid.as_deref());
+    let sddl = pipe_sddl_for_owner(manifest.owner_sid.as_deref())?;
     let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)));
     let status_snapshot = Arc::new(RwLock::new(ServiceStatus {
         protocol_version: PROTOCOL_VERSION,
