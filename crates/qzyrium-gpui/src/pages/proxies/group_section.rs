@@ -135,7 +135,6 @@ pub(super) struct ProxyListRenderCtx {
     pub timeout_lbl: SharedString,
     pub testing_lbl: SharedString,
     pub test_group_lbl: SharedString,
-    pub active_node_lbl: SharedString,
 }
 
 pub(super) fn render_proxy_list_row(
@@ -225,25 +224,29 @@ pub(super) fn render_proxy_list_row(
                         .w_full()
                         .h(px(GROUP_HEADER_HEIGHT))
                         .px(px(16.0))
-                        .rounded(px(12.0))
+                        .rounded(px(14.0))
                         .border_1()
                         .border_color(if *expanded && !*empty {
-                            p_c.primary.opacity(0.32)
+                            p_c.primary.opacity(0.42)
                         } else {
-                            p_c.border.opacity(0.7)
+                            p_c.border.opacity(0.55)
                         })
-                        .bg(p_c.card)
+                        .bg(if *expanded && !*empty {
+                            crate::theme::mix_hsla(p_c.primary, 0.04, p_c.card)
+                        } else {
+                            p_c.card
+                        })
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(px(12.0))
                         .cursor_pointer()
                         .hover(move |st| {
-                            st.bg(crate::theme::mix_hsla(p_c.muted, 0.55, p_c.card))
-                                .border_color(p_c.border)
+                            st.bg(crate::theme::mix_hsla(p_c.primary, 0.08, p_c.card))
+                                .border_color(p_c.primary.opacity(0.45))
                         })
                         .active(move |st| {
-                            st.bg(crate::theme::mix_hsla(p_c.muted, 0.78, p_c.card))
+                            st.bg(crate::theme::mix_hsla(p_c.primary, 0.12, p_c.card))
                         })
                         .on_click(move |_, _, cx| {
                             st_toggle.update(cx, |s, cx| {
@@ -282,7 +285,7 @@ pub(super) fn render_proxy_list_row(
                                     div()
                                         .size(px(40.0))
                                         .rounded(px(10.0))
-                                        .bg(p_c.muted)
+                                        .bg(p_c.muted.opacity(0.65))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -316,7 +319,12 @@ pub(super) fn render_proxy_list_row(
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.0))
+                                                        .px(px(6.0))
+                                                        .py(px(1.5))
+                                                        .rounded(px(6.0))
+                                                        .bg(p_c.muted.opacity(0.78))
+                                                        .text_size(px(10.5))
+                                                        .font_medium()
                                                         .font_family(crate::theme::mono_font(cx))
                                                         .text_color(p_c.muted_foreground)
                                                         .child(group_type.clone()),
@@ -327,23 +335,20 @@ pub(super) fn render_proxy_list_row(
                                                 div()
                                                     .flex()
                                                     .items_center()
-                                                    .gap(px(4.0))
+                                                    .gap(px(6.0))
                                                     .min_w(px(0.0))
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.0))
-                                                            .text_color(p_c.muted_foreground)
-                                                            .flex_shrink_0()
-                                                            .child(format!(
-                                                                "{}:",
-                                                                ctx.active_node_lbl
-                                                            )),
+                                                            .size(px(6.0))
+                                                            .rounded_full()
+                                                            .bg(p_c.primary)
+                                                            .flex_shrink_0(),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_size(px(11.0))
                                                             .font_medium()
-                                                            .text_color(p_c.foreground)
+                                                            .text_color(p_c.primary)
                                                             .overflow_hidden()
                                                             .child(render_emoji_text(
                                                                 now,
@@ -369,24 +374,29 @@ pub(super) fn render_proxy_list_row(
                                             .id(SharedString::from(format!(
                                                 "test-group-{copy_idx}-{gname_test}"
                                             )))
-                                            .px(px(10.0))
+                                            .px(px(11.0))
                                             .h(px(32.0))
-                                            .rounded(px(6.0))
-                                            .border_1()
-                                            .border_color(if grp_busy {
-                                                p_c.primary.opacity(border_pulse)
+                                            .rounded_full()
+                                            .bg(if grp_busy {
+                                                p_c.primary.opacity(0.14)
                                             } else {
-                                                gpui::transparent_black()
+                                                p_c.muted.opacity(0.65)
                                             })
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
                                             .text_size(px(12.0))
-                                            .text_color(p_c.muted_foreground)
-                                            .when(grp_busy, |b| b.opacity(0.8))
+                                            .font_medium()
+                                            .text_color(if grp_busy {
+                                                p_c.primary
+                                            } else {
+                                                p_c.muted_foreground
+                                            })
+                                            .when(grp_busy, |b| b.opacity(0.65 + 0.35 * border_pulse))
                                             .when(!disabled, |b| {
                                                 b.cursor_pointer().hover(move |st| {
-                                                    st.bg(p_h.muted).text_color(p_h.foreground)
+                                                    st.bg(p_h.primary.opacity(0.16))
+                                                        .text_color(p_h.primary)
                                                 })
                                             })
                                             .on_click(move |_, _, cx| {
@@ -399,8 +409,12 @@ pub(super) fn render_proxy_list_row(
                                             })
                                             .child(lucide_icon(
                                                 "zap",
-                                                px(15.0),
-                                                p_c.muted_foreground,
+                                                px(14.0),
+                                                if grp_busy {
+                                                    p_c.primary
+                                                } else {
+                                                    p_c.muted_foreground
+                                                },
                                             ))
                                             .child({
                                                 let active_lbl = if grp_busy {
@@ -419,13 +433,31 @@ pub(super) fn render_proxy_list_row(
                                     )
                                 })
                                 .child(
-                                    gpui::svg()
-                                        .path("icons/chevron-down.svg")
-                                        .size(px(16.0))
-                                        .text_color(p_c.muted_foreground)
-                                        .with_transformation(gpui::Transformation::rotate(
-                                            gpui::radians(*rotation * std::f32::consts::PI),
-                                        )),
+                                    div()
+                                        .size(px(28.0))
+                                        .rounded(px(8.0))
+                                        .bg(if *expanded && !*empty {
+                                            p_c.primary.opacity(0.14)
+                                        } else {
+                                            p_c.muted.opacity(0.65)
+                                        })
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            gpui::svg()
+                                                .path("icons/chevron-down.svg")
+                                                .size(px(16.0))
+                                                .text_color(if *expanded && !*empty {
+                                                    p_c.primary
+                                                } else {
+                                                    p_c.muted_foreground
+                                                })
+                                                .with_transformation(gpui::Transformation::rotate(
+                                                    gpui::radians(*rotation * std::f32::consts::PI),
+                                                )),
+                                        ),
                                 )
                         })
                         .when_some(test_progress, |hdr, (done, total)| {
@@ -434,7 +466,7 @@ pub(super) fn render_proxy_list_row(
                             } else {
                                 0.0
                             };
-                            let bottom_radius = 11.0;
+                            let bottom_radius = 13.0;
                             hdr.child(
                                 div()
                                     .absolute()

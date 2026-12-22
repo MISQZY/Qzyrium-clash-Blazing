@@ -104,25 +104,26 @@ pub(super) fn render_proxy_node_card(
     let show_pin = !is_builtin;
     let view_h = view.clone();
     let key_h = hover_key;
+    let has_node_icon = node_icon_path.is_some();
     div()
         .id(id)
         .w_full()
         .min_w(px(0.0))
         .h(px(56.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
+        .px(px(12.0))
+        .rounded(px(12.0))
         .bg(if is_selected {
-            crate::theme::mix_hsla(p_c.primary, 0.16, p_c.card)
+            crate::theme::mix_hsla(p_c.primary, 0.08, p_c.card)
         } else {
             p_c.card
         })
         .border_1()
         .border_color(if is_selected {
-            p_c.primary
+            p_c.primary.opacity(0.60)
         } else if is_pinned {
-            p_c.primary.opacity(0.45)
+            p_c.primary.opacity(0.40)
         } else {
-            p_c.border.opacity(0.75)
+            p_c.border.opacity(0.45)
         })
         .flex()
         .items_center()
@@ -132,26 +133,21 @@ pub(super) fn render_proxy_node_card(
         .when(is_selected, |card| {
             let p_sel = p_h.clone();
             let p_sel_a = p_h.clone();
-            card.hover(move |st| st.bg(crate::theme::mix_hsla(p_sel.primary, 0.22, p_sel.card)))
-                .active(move |st| st.bg(crate::theme::mix_hsla(p_sel_a.primary, 0.26, p_sel_a.card)))
+            card.hover(move |st| st.bg(crate::theme::mix_hsla(p_sel.primary, 0.14, p_sel.card)))
+                .active(move |st| st.bg(crate::theme::mix_hsla(p_sel_a.primary, 0.19, p_sel_a.card)))
         })
         .when(!is_selected, |card| {
             let p_act = p_h.clone();
             card.hover(move |st| {
-                st.bg(crate::theme::mix_hsla(p_h.muted, 0.72, p_h.card))
+                st.bg(crate::theme::mix_hsla(p_h.primary, 0.06, p_h.card))
                     .border_color(if is_pinned {
-                        p_h.primary.opacity(0.65)
+                        p_h.primary.opacity(0.55)
                     } else {
-                        p_h.border
+                        p_h.border.opacity(0.8)
                     })
             })
             .active(move |st| {
-                st.bg(crate::theme::mix_hsla(p_act.muted, 0.92, p_act.card))
-                    .border_color(if is_pinned {
-                        p_act.primary.opacity(0.8)
-                    } else {
-                        p_act.border
-                    })
+                st.bg(crate::theme::mix_hsla(p_act.primary, 0.10, p_act.card))
             })
         })
         .when(show_services || show_pin, |card| {
@@ -172,14 +168,23 @@ pub(super) fn render_proxy_node_card(
                 .min_w(px(0.0))
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .when_some(node_icon_path, |r, ip| {
                     r.child(
                         img(ip)
-                            .size(px(18.0))
-                            .rounded(px(4.0))
+                            .size(px(20.0))
+                            .rounded(px(5.0))
                             .flex_shrink_0()
                             .object_fit(ObjectFit::Contain),
+                    )
+                })
+                .when(!has_node_icon && is_selected, |r| {
+                    r.child(
+                        div()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(p_c.primary)
+                            .flex_shrink_0(),
                     )
                 })
                 .child(
@@ -194,8 +199,13 @@ pub(super) fn render_proxy_node_card(
                                 .w_full()
                                 .min_w(px(0.0))
                                 .text_xs()
-                                .font_medium()
-                                .text_color(p_c.foreground)
+                                .when(is_selected, |el| el.font_semibold())
+                                .when(!is_selected, |el| el.font_medium())
+                                .text_color(if is_selected {
+                                    p_c.primary
+                                } else {
+                                    p_c.foreground
+                                })
                                 .overflow_hidden()
                                 .child(render_emoji_text(node_name, &st_read.emoji_paths, 14.0)),
                         )
@@ -241,14 +251,14 @@ pub(super) fn render_proxy_node_card(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(5.0))
+                        .rounded_full()
                         .cursor_pointer()
                         .tooltip(app_tooltip(cx.t_args(
                             "proxies",
                             "checkNodeServices",
                             &[("name", node_name)],
                         )))
-                        .hover(move |st| st.bg(p_sv.muted))
+                        .hover(move |st| st.bg(p_sv.muted.opacity(0.75)))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             st_svc.update(cx, |s, cx| {
@@ -279,15 +289,15 @@ pub(super) fn render_proxy_node_card(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(5.0))
-                        .when(is_pinned, |b| b.bg(p_pin.primary.opacity(0.10)))
+                        .rounded_full()
+                        .when(is_pinned, |b| b.bg(p_pin.primary.opacity(0.14)))
                         .cursor_pointer()
                         .tooltip(app_tooltip(pin_tooltip))
                         .hover(move |st| {
                             st.bg(if is_pinned {
-                                p_pin_h.primary.opacity(0.18)
+                                p_pin_h.primary.opacity(0.22)
                             } else {
-                                p_pin_h.muted
+                                p_pin_h.muted.opacity(0.75)
                             })
                         })
                         .on_click(move |_, _, cx| {
@@ -330,11 +340,9 @@ fn render_delay_badge(
     if testing {
         return div()
             .id(SharedString::from(format!("delay-badge-{}", id)))
-            .min_w(px(46.0))
+            .min_w(px(40.0))
             .h(px(22.0))
-            .px(px(6.0))
-            .rounded(px(5.0))
-            .bg(p.primary.opacity(0.10))
+            .px(px(4.0))
             .flex()
             .items_center()
             .justify_center()
@@ -349,17 +357,16 @@ fn render_delay_badge(
         let hover_fg = p.foreground;
         return div()
             .id(SharedString::from(format!("delay-badge-{}", id)))
-            .min_w(px(46.0))
+            .min_w(px(32.0))
             .h(px(22.0))
-            .px(px(6.0))
-            .rounded(px(5.0))
+            .px(px(4.0))
             .flex()
             .items_center()
-            .justify_center()
+            .justify_end()
             .text_size(px(11.0))
             .font_family(mono)
-            .font_semibold()
-            .text_color(p.muted_foreground.opacity(0.5))
+            .font_medium()
+            .text_color(p.muted_foreground.opacity(0.65))
             .cursor_pointer()
             .hover(move |st| st.text_color(hover_fg))
             .on_click(move |_, _, cx| {
@@ -370,45 +377,36 @@ fn render_delay_badge(
             .into_any_element();
     };
 
-    let (text, color, bg) = if d <= 0 {
-        (
-            timeout_label.to_string(),
-            p.muted_foreground,
-            p.muted.opacity(0.55),
-        )
+    let (text, color) = if d <= 0 {
+        (timeout_label.to_string(), p.destructive)
     } else if d < 200 {
         (
             cx.t_args("proxies", "latency", &[("delay", &d.to_string())]),
-            p.success,
-            p.success.opacity(0.12),
+            p.primary,
         )
     } else if d < 500 {
         (
             cx.t_args("proxies", "latency", &[("delay", &d.to_string())]),
             p.warning,
-            p.warning.opacity(0.12),
         )
     } else {
         (
             cx.t_args("proxies", "latency", &[("delay", &d.to_string())]),
             p.destructive,
-            p.destructive.opacity(0.12),
         )
     };
 
     div()
         .id(SharedString::from(format!("delay-badge-{}", id)))
-        .min_w(px(46.0))
+        .min_w(px(40.0))
         .h(px(22.0))
-        .px(px(6.0))
-        .rounded(px(5.0))
-        .bg(bg)
+        .px(px(4.0))
         .flex()
         .items_center()
-        .justify_center()
+        .justify_end()
         .text_size(px(11.0))
         .font_family(mono)
-        .font_semibold()
+        .font_medium()
         .whitespace_nowrap()
         .opacity(opacity)
         .text_color(color)

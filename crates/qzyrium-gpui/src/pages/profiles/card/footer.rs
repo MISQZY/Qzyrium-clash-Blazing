@@ -1,6 +1,6 @@
 use super::super::ProfilesPageView;
 use crate::components::toolbar::icon_btn;
-use crate::components::{app_tooltip, lucide_icon, stable_slot};
+use crate::components::{app_tooltip, stable_slot};
 use crate::format::format_unix_timestamp;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
@@ -45,15 +45,21 @@ impl ProfilesPageView {
         let active_lbl = cx.t("profiles", "active");
         let select_lbl_txt = cx.t("profiles", "select");
         let activating_lbl = cx.t("profiles", "activating");
-        let make_slot = |with_check: bool, label: String| {
+        let make_slot = |with_dot: bool, label: String| {
             div()
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(6.0))
+                .gap(px(7.0))
                 .whitespace_nowrap()
-                .when(with_check, |r| {
-                    r.child(lucide_icon("check", px(14.0), p.primary))
+                .when(with_dot, |r| {
+                    r.child(
+                        div()
+                            .size(px(7.0))
+                            .rounded_full()
+                            .bg(p.primary)
+                            .flex_shrink_0(),
+                    )
                 })
                 .child(label)
                 .into_any_element()
@@ -75,36 +81,27 @@ impl ProfilesPageView {
                     .id(SharedString::from(format!("prof-select-{}", id_sel)))
                     .when(is_cards, |b| b.flex_1().h(px(36.0)))
                     .when(!is_cards, |b| b.h(px(28.0)).px(px(12.0)))
-                    .rounded(px(7.0))
-                    .bg(if is_active {
-                        p.primary.opacity(0.15)
-                    } else {
-                        p.card.opacity(0.6)
-                    })
-                    .border_1()
-                    .border_color(if is_active {
-                        p.primary.opacity(0.35)
-                    } else {
-                        p.border
-                    })
+                    .rounded(px(10.0))
+                    .when(!is_active, |b| b.bg(p.secondary.opacity(0.68)))
+                    .when(is_active, |b| b.bg(p.primary.opacity(0.10)))
                     .flex()
                     .items_center()
                     .justify_center()
                     .gap(px(6.0))
                     .text_xs()
-                    .font_medium()
+                    .when(is_active, |b| b.font_semibold())
+                    .when(!is_active, |b| b.font_medium())
                     .text_color(if is_active { p.primary } else { p.foreground })
                     .cursor_pointer()
                     .when(!is_active, |b| {
+                        let p_h = p.clone();
                         let p_a = p.clone();
                         b.hover(move |st| {
-                            st.border_color(p.primary.opacity(0.65))
-                                .bg(crate::theme::mix_hsla(p.primary, 0.14, p.card))
-                                .text_color(p.primary)
+                            st.bg(p_h.primary.opacity(0.16))
+                                .text_color(p_h.primary)
                         })
                         .active(move |st| {
-                            st.border_color(p_a.primary.opacity(0.75))
-                                .bg(crate::theme::mix_hsla(p_a.primary, 0.22, p_a.card))
+                            st.bg(p_a.primary.opacity(0.22))
                                 .text_color(p_a.primary)
                         })
                     })
@@ -120,9 +117,8 @@ impl ProfilesPageView {
                     &p,
                     SharedString::from(format!("prof-edit-rules-{}", id_rules)),
                     "route",
-                    if is_cards { 36.0 } else { 28.0 },
+                    if is_cards { 34.0 } else { 28.0 },
                 )
-                .rounded(px(7.0))
                 .tooltip(app_tooltip(cx.t("profiles", "editRules")))
                 .on_click(move |_, _, cx| {
                     st_rules.update(cx, |s, cx| {
@@ -137,7 +133,7 @@ impl ProfilesPageView {
                 .mt_auto()
                 .pt(px(12.0))
                 .border_t_1()
-                .border_color(p.border.opacity(0.6))
+                .border_color(p.foreground.opacity(0.06))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
@@ -156,7 +152,7 @@ impl ProfilesPageView {
             div()
                 .pt(px(10.0))
                 .border_t_1()
-                .border_color(p.border.opacity(0.6))
+                .border_color(p.foreground.opacity(0.06))
                 .flex()
                 .items_center()
                 .justify_between()

@@ -60,19 +60,23 @@ impl ProfilesPageView {
             })
             .when(!is_cards, |c| c.w_full())
             .p(px(if compact { 16.0 } else { 20.0 }))
-            .rounded(px(12.0))
-            .bg(p.card)
+            .rounded(px(16.0))
+            .bg(if is_active {
+                crate::theme::mix_hsla(p.primary, 0.06, p.card)
+            } else {
+                p.card
+            })
             .border_1()
             .border_color(if is_activating {
                 p.primary.opacity(0.5)
             } else if is_active {
-                p.primary
+                p.primary.opacity(0.55)
             } else {
-                p.border
+                p.border.opacity(0.50)
             })
             .when(!is_active && !is_activating, |card| {
                 card.hover(move |st| {
-                    st.bg(crate::theme::mix_hsla(p.muted, 0.35, p.card))
+                    st.bg(crate::theme::mix_hsla(p.primary, 0.08, p.card))
                         .border_color(p.primary.opacity(0.5))
                 })
             })
@@ -82,7 +86,7 @@ impl ProfilesPageView {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(12.0))
+                        .rounded(px(16.0))
                         .border_1()
                         .border_color(primary.opacity(0.65))
                         .with_animation(
@@ -177,10 +181,8 @@ impl ProfilesPageView {
                 .min_w(px(0.0))
                 .flex_shrink_0()
                 .p(px(if is_cards { 10.0 } else { 12.0 }))
-                .rounded(px(8.0))
-                .bg(p.warning.opacity(0.05))
-                .border_1()
-                .border_color(p.warning.opacity(0.25))
+                .rounded(px(10.0))
+                .bg(p.warning.opacity(0.14))
                 .flex()
                 .flex_col()
                 .items_start()
@@ -223,11 +225,9 @@ impl ProfilesPageView {
             prof.announce.clone().map(|ann| {
                 let banner = div()
                     .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(8.0))
-                    .bg(p.primary.opacity(0.08))
-                    .border_1()
-                    .border_color(p.primary.opacity(0.28))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(p.primary.opacity(0.10))
                     .flex()
                     .items_start()
                     .gap(px(6.0))

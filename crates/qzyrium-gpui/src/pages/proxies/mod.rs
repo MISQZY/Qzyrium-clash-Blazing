@@ -878,7 +878,6 @@ impl Render for ProxiesPageView {
         let p_list = p.clone();
         let timeout_lbl: SharedString = cx.t("proxies", "timeout").into();
         let test_group_lbl: SharedString = cx.t("proxies", "testGroup").into();
-        let active_node_lbl: SharedString = cx.t("proxies", "activeNode").into();
 
         div()
             .relative()
@@ -919,7 +918,6 @@ impl Render for ProxiesPageView {
                             timeout_lbl,
                             testing_lbl,
                             test_group_lbl,
-                            active_node_lbl,
                         };
                         el.child(
                             div()
