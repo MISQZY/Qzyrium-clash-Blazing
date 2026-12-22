@@ -897,7 +897,12 @@ fun resolveQzyriumPalette(
     fallbackPreference: ThemePreference,
     systemDark: Boolean,
     customThemes: List<CustomThemePack>,
+    useDynamicTheme: Boolean = false,
+    dynamicSystemPalette: QzyriumColors? = null,
 ): QzyriumColors {
+    if (useDynamicTheme && dynamicSystemPalette != null) {
+        return dynamicSystemPalette
+    }
     val id = activeThemeId.ifBlank {
         when (fallbackPreference) {
             ThemePreference.LIGHT -> "light"
@@ -958,11 +963,24 @@ fun QzyriumTheme(
     preference: ThemePreference,
     customThemes: List<CustomThemePack>,
     language: String,
+    useDynamicTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val context = LocalContext.current
+    val config = LocalConfiguration.current
     val systemDark = isSystemInDarkTheme()
-    val palette = remember(activeThemeId, preference, systemDark, customThemes) {
-        resolveQzyriumPalette(activeThemeId, preference, systemDark, customThemes)
+    val dynamicPalette = remember(useDynamicTheme, systemDark, context, config) {
+        if (useDynamicTheme) resolveAndroidDynamicTheme(context, systemDark) else null
+    }
+    val palette = remember(activeThemeId, preference, systemDark, customThemes, useDynamicTheme, dynamicPalette) {
+        resolveQzyriumPalette(
+            activeThemeId = activeThemeId,
+            fallbackPreference = preference,
+            systemDark = systemDark,
+            customThemes = customThemes,
+            useDynamicTheme = useDynamicTheme,
+            dynamicSystemPalette = dynamicPalette,
+        )
     }
     val colorScheme = remember(palette) {
         if (palette.isDark) {
@@ -1000,9 +1018,7 @@ fun QzyriumTheme(
         }
     }
 
-    val context = LocalContext.current
     val view = LocalView.current
-    val config = LocalConfiguration.current
     val deviceClass = remember(context, config.smallestScreenWidthDp, config.screenWidthDp) {
         detectDeviceClass(context, config.smallestScreenWidthDp, config.screenWidthDp)
     }

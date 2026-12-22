@@ -875,6 +875,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         it.copy(theme = pref, activeThemeId = id)
     }
     fun selectThemeId(themeId: String) = performSelectThemeId(themeId)
+    fun setUseDynamicTheme(enabled: Boolean) = updateSettings { it.copy(useDynamicTheme = enabled) }
     fun selectAppIcon(iconId: String) = performSelectAppIcon(iconId)
     fun prepareCustomBackgroundFromUri(uri: android.net.Uri) = performPrepareCustomBackground(uri)
     fun applyCustomBackgroundCrop(crop: NormalizedCropRect) = performApplyCustomBackgroundCrop(crop)

@@ -383,6 +383,7 @@ class MainActivity : ComponentActivity() {
                 preference = state.settings.theme,
                 customThemes = state.customThemes,
                 language = state.settings.language,
+                useDynamicTheme = state.settings.useDynamicTheme,
             ) {
                 AdaptiveQzyriumShell(
                     state = state,

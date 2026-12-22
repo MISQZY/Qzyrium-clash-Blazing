@@ -274,6 +274,9 @@
     <string name="settings_appearance_application_interface_language">Application interface language</string>
     <string name="settings_appearance_theme">Theme</string>
     <string name="settings_appearance_follow_your_system_theme_or_choose">Follow your system theme or choose one explicitly</string>
+    <string name="settings_appearance_dynamic_phone_theme">Phone theme (Material You)</string>
+    <string name="settings_appearance_dynamic_phone_theme_desc">Automatically adapts app colors to your Android system theme and wallpaper. Overrides built-in and custom themes.</string>
+    <string name="settings_appearance_theme_overridden_by_phone_theme">Overridden while Phone theme is enabled</string>
     <string name="settings_appearance_custom_themes">Custom themes</string>
     <string name="settings_appearance_download_example">Download example</string>
     <string name="settings_appearance_upload">Upload</string>

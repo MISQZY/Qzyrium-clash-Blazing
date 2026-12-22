@@ -65,6 +65,7 @@ import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.cardBorderColor
+import com.qzyrium.vpn.ui.theme.isDynamicSystemThemeSupported
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tonalTrackBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
@@ -83,6 +84,7 @@ internal fun SettingsInterfaceCard(
     themeOptionGroups: List<SelectOptionGroup>,
     onSetLanguage: (String) -> Unit,
     onSelectThemeId: (String) -> Unit,
+    onSetUseDynamicTheme: (Boolean) -> Unit,
     onSelectAppIcon: (String) -> Unit,
     onImportThemeFile: () -> Unit,
     onExportThemeTemplate: () -> Unit,
@@ -119,14 +121,33 @@ internal fun SettingsInterfaceCard(
 
         Spacer(Modifier.height(14.dp))
 
+        // Dynamic Android system theme toggle (Material You — overrides built-in & custom themes)
+        val dynamicSupported = remember { isDynamicSystemThemeSupported() }
+        val dynamicActive = dynamicSupported && settings.useDynamicTheme
+        if (dynamicSupported) {
+            QzyriumToggleRow(
+                title = resStr(R.string.settings_appearance_dynamic_phone_theme),
+                description = resStr(R.string.settings_appearance_dynamic_phone_theme_desc),
+                checked = settings.useDynamicTheme,
+                onToggle = { onSetUseDynamicTheme(!settings.useDynamicTheme) },
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+
         // Theme dropdown row (`setting_row` + `settings_select` — grouped Built-in / Dark / Light with Moon/Sun/Monitor icons)
-        DesktopGroupedSelectSettingRow(
-            title = resStr(R.string.settings_appearance_theme),
-            hint = resStr(R.string.settings_appearance_follow_your_system_theme_or_choose),
-            selectedId = settings.activeThemeId,
-            groups = themeOptionGroups,
-            onSelect = onSelectThemeId,
-        )
+        Box(modifier = Modifier.alpha(if (dynamicActive) 0.55f else 1f)) {
+            DesktopGroupedSelectSettingRow(
+                title = resStr(R.string.settings_appearance_theme),
+                hint = if (dynamicActive) {
+                    resStr(R.string.settings_appearance_theme_overridden_by_phone_theme)
+                } else {
+                    resStr(R.string.settings_appearance_follow_your_system_theme_or_choose)
+                },
+                selectedId = settings.activeThemeId,
+                groups = themeOptionGroups,
+                onSelect = onSelectThemeId,
+            )
+        }
 
         Spacer(Modifier.height(12.dp))
 

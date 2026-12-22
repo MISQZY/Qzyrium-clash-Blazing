@@ -437,6 +437,7 @@ internal fun QzyriumDestinationContent(
             state = state,
             onSetLanguage = viewModel::setLanguage,
             onSelectThemeId = viewModel::selectThemeId,
+            onSetUseDynamicTheme = viewModel::setUseDynamicTheme,
             onSelectAppIcon = viewModel::selectAppIcon,
             onImportThemeJson = viewModel::importCustomThemeJson,
             onImportThemeFile = onImportThemeFile,
