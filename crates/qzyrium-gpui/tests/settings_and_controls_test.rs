@@ -684,3 +684,78 @@ fn dashboard_traffic_chart_renders_across_modes(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
+
+#[gpui::test]
+fn modal_outside_click_dismisses_and_inside_click_stays_open(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_rt, sandbox_dir, services) = create_test_services();
+    cx.update(|app| {
+        init_gpui_headless(app, "ru", "dark", &[]);
+    });
+
+    let state = cx.new(|cx| {
+        let mut s = AppState::new(services.clone(), cx);
+        s.settings = qzyrium_core::settings::default_app_config_json();
+        s.whats_new_open = true;
+        s
+    });
+
+    let state_for_win = state.clone();
+    let window = cx.add_window(move |window, cx| {
+        qzyrium_gpui::QzyriumRootView::from_state(state_for_win, window, cx)
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(size(px(900.0), px(700.0)));
+    vcx.run_until_parked();
+
+    // Clicking inside the centered modal card must keep it open (even after DIALOG_DURATION).
+    vcx.simulate_mouse_down(
+        gpui::point(px(450.0), px(350.0)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    vcx.run_until_parked();
+    assert!(
+        vcx.read(|cx| state.read(cx).whats_new_open),
+        "inside click must keep modal open"
+    );
+
+    // Clicking outside the modal card (below the 37px titlebar) must dismiss it.
+    vcx.simulate_mouse_down(
+        gpui::point(px(24.0), px(60.0)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    vcx.run_until_parked();
+    assert!(
+        vcx.read(|cx| !state.read(cx).whats_new_open),
+        "outside click must dismiss modal"
+    );
+
+    // Page modal with sidebar modal_guard must also dismiss on outside click.
+    vcx.update(|_window, cx| {
+        state.update(cx, |s, cx| {
+            s.config_preview_open = true;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    vcx.simulate_mouse_down(
+        gpui::point(px(24.0), px(200.0)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    vcx.run_until_parked();
+    assert!(
+        vcx.read(|cx| !state.read(cx).config_preview_open),
+        "clicking sidebar modal_guard must dismiss page modal"
+    );
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}

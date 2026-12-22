@@ -5,11 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -51,6 +53,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -243,20 +246,39 @@ fun QzyriumModalDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = true,
+            dismissOnBackPress = true,
+        ),
     ) {
-        Surface(
+        Box(
             modifier = Modifier
+                .fillMaxSize()
                 .imePadding()
-                .navigationBarsPadding()
-                .padding(vertical = 12.dp)
-                .fillMaxWidth(if (isTv) 0.56f else 0.92f)
-                .widthIn(max = maxWidth)
-                .heightIn(max = if (isTv) 480.dp else 640.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = c.popover,
-            border = BorderStroke(1.dp, cardBorderColor(c)),
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.Center,
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .pointerInput(onDismiss) {
+                        detectTapGestures { onDismiss() }
+                    },
+            )
+            Surface(
+                modifier = Modifier
+                    .padding(vertical = 12.dp)
+                    .fillMaxWidth(if (isTv) 0.56f else 0.92f)
+                    .widthIn(max = maxWidth)
+                    .heightIn(max = if (isTv) 480.dp else 640.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    },
+                shape = RoundedCornerShape(20.dp),
+                color = c.popover,
+                border = BorderStroke(1.dp, cardBorderColor(c)),
+            ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Header: Title on left + borderless circular `✕` in top-right
                 Row(
@@ -367,6 +389,7 @@ fun QzyriumModalDialog(
                     }
                 }
             }
+        }
         }
     }
 }

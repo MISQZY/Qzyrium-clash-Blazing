@@ -26,7 +26,7 @@ pub(super) fn dialog_opacity(t: f32, closing: bool) -> (f32, f32) {
 pub fn modal_backdrop(
     id: &'static str,
     closing_id: Option<&str>,
-    panel: impl IntoElement + Styled + 'static,
+    panel: impl IntoElement + Styled + InteractiveElement + 'static,
 ) -> Stateful<gpui::Div> {
     modal_backdrop_at(id, closing_id, 0.0, panel)
 }
@@ -35,7 +35,7 @@ pub fn modal_backdrop(
 pub fn root_modal_backdrop(
     id: &'static str,
     closing_id: Option<&str>,
-    panel: impl IntoElement + Styled + 'static,
+    panel: impl IntoElement + Styled + InteractiveElement + 'static,
 ) -> Stateful<gpui::Div> {
     modal_backdrop_at(id, closing_id, 37.0, panel)
 }
@@ -44,9 +44,32 @@ fn modal_backdrop_at(
     id: &'static str,
     closing_id: Option<&str>,
     top_inset: f32,
-    panel: impl IntoElement + Styled + 'static,
+    panel: impl IntoElement + Styled + InteractiveElement + 'static,
 ) -> Stateful<gpui::Div> {
     let closing = closing_id == Some(id);
+    let dim_base = div()
+        .id(gpui::SharedString::from(format!("modal-dim-{id}")))
+        .absolute()
+        .inset_0()
+        .bg(gpui::black().opacity(0.7))
+        .when(!closing, |el| {
+            el.on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(crate::CloseModal), cx);
+            })
+        });
+    let dim_el = if reduced_motion() {
+        dim_base.into_any_element()
+    } else {
+        dim_base
+            .with_animation(
+                if closing { "dim-out" } else { "dim-in" },
+                Animation::new(DIALOG_DURATION),
+                move |el, t| el.opacity(dialog_opacity(t, closing).1),
+            )
+            .into_any_element()
+    };
+    let panel = panel.occlude();
     div()
         .id(id)
         .absolute()
@@ -62,7 +85,7 @@ fn modal_backdrop_at(
         .flex()
         .items_center()
         .justify_center()
-        .child(modal_dim(closing))
+        .child(dim_el)
         .child(if reduced_motion() {
             panel.into_any_element()
         } else {
