@@ -14,9 +14,9 @@ RESOURCES_LOCK_PATH = SCRIPTS_DIR / "resources.lock.json"
 
 MAX_DECOMPRESSED_BYTES = 200 * 1024 * 1024
 
-_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$")
-_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$")
-_TAG_RE = re.compile(r"^[A-Za-z0-9_+-](?:[A-Za-z0-9._+-]{0,94}[A-Za-z0-9_+-])?$")
+_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$")
+_PREFIX_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$")
+_TAG_RE = re.compile(r"^[A-Za-z0-9_+](?:[A-Za-z0-9._+-]{0,94}[A-Za-z0-9_+-])?$")
 _GO_LEGACY_RE = re.compile(r"-go1\d", re.IGNORECASE)
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -31,6 +31,37 @@ def load_geodata_lock(
 ) -> list[dict[str, str]]:
     data = lock if lock is not None else load_resources_lock(lock_path)
     return data["geodata"]["files"]
+
+
+def load_hev_tunnel_spec(
+    lock: dict[str, Any] | None = None,
+    lock_path: Path = RESOURCES_LOCK_PATH,
+) -> tuple[str, str, str]:
+    data = lock if lock is not None else load_resources_lock(lock_path)
+    cfg = data.get("hev_socks5_tunnel") or {}
+    repo = str(cfg.get("repo") or "heiher/hev-socks5-tunnel").strip()
+    tag = str(cfg.get("tag") or "latest").strip()
+    sha256 = str(cfg.get("sha256") or "").strip().lower()
+    validate_core_spec(repo, "hev-socks5-tunnel", tag)
+    if sha256 and not _HEX64_RE.match(sha256):
+        raise ValueError(f"Invalid hev_socks5_tunnel sha256 pin: {sha256!r}")
+    return repo, tag, sha256
+
+
+def load_core_commit_pin(
+    preset: str | None = None,
+    lock: dict[str, Any] | None = None,
+    lock_path: Path = RESOURCES_LOCK_PATH,
+) -> str:
+    data = lock if lock is not None else load_resources_lock(lock_path)
+    cfg = dict(data.get("core") or {})
+    presets = cfg.get("presets") or {}
+    if preset and preset in presets:
+        cfg.update(presets[preset])
+    pin = str(cfg.get("commit") or "").strip().lower()
+    if pin and not re.match(r"^[0-9a-f]{40}$", pin):
+        raise ValueError(f"Invalid core commit pin (expected 40-char SHA): {pin!r}")
+    return pin
 
 
 def validate_core_spec(repo: str, prefix: str, tag: str) -> None:

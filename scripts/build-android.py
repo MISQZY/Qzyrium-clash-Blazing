@@ -41,8 +41,10 @@ from _common import (
     github_release_endpoint,
     is_checksums_asset_name,
     is_official_repo_download_url,
+    load_core_commit_pin,
     load_core_spec,
     load_geodata_lock,
+    load_hev_tunnel_spec,
     parse_checksums_file,
     validate_core_spec,
 )
@@ -51,8 +53,46 @@ ROOT = Path(__file__).resolve().parent.parent
 ANDROID_DIR = ROOT / "android"
 JNI_LIBS = ANDROID_DIR / "app" / "src" / "main" / "jniLibs"
 GEO_ASSETS = ANDROID_DIR / "app" / "src" / "main" / "assets" / "geo"
-DEFAULT_ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
+DEFAULT_ABIS = ["arm64-v8a", "x86_64"]
 USER_AGENT = "QzyriumClash-AndroidBuilder/1.0"
+
+
+def _write_bytes_atomic(dest: Path, data: bytes, mode: int | None = None) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if mode is not None:
+            tmp_path.chmod(mode)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _file_contains_marker(path: Path, marker: bytes, chunk_size: int = 64 * 1024) -> bool:
+    if not marker:
+        return False
+    overlap = len(marker) - 1
+    tail = b""
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(chunk_size)
+            if not chunk:
+                return False
+            buf = tail + chunk
+            if marker in buf:
+                return True
+            tail = buf[-overlap:] if overlap > 0 else b""
+
+
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest().lower()
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -179,15 +219,12 @@ def fetch_mihomo_android(
         expected = asset.get("digest") or checksums.get(name.lower())
         verify_sha256(raw, expected, name)
 
-        dest_dir = JNI_LIBS / abi
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_file = dest_dir / "libmihomo.so"
+        dest_file = JNI_LIBS / abi / "libmihomo.so"
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
             decompressed = gz.read(MAX_DECOMPRESSED_BYTES + 1)
             if len(decompressed) > MAX_DECOMPRESSED_BYTES:
                 raise RuntimeError(f"Decompressed {name} exceeds {MAX_DECOMPRESSED_BYTES} bytes")
-            dest_file.write_bytes(decompressed)
-        dest_file.chmod(0o755)
+            _write_bytes_atomic(dest_file, decompressed, mode=0o755)
 
 
 def _find_android_ndk() -> Path:
@@ -225,7 +262,17 @@ def _resolve_ndk_clang(ndk_dir: Path, abi: str, api_level: int = 24) -> tuple[Pa
     host_dirs = [p for p in prebuilt_root.iterdir() if p.is_dir()]
     if not host_dirs:
         raise RuntimeError(f"No host LLVM toolchain found under: {prebuilt_root}")
-    bin_dir = host_dirs[0] / "bin"
+    if os.name == "nt":
+        preferred_hosts = ("windows-x86_64", "windows")
+    elif sys.platform == "darwin":
+        preferred_hosts = ("darwin-arm64", "darwin-x86_64")
+    else:
+        preferred_hosts = ("linux-x86_64", "linux-aarch64")
+    selected_host = next(
+        (d for pref in preferred_hosts for d in host_dirs if d.name.lower() == pref),
+        host_dirs[0],
+    )
+    bin_dir = selected_host / "bin"
     candidates = [bin_dir / f"{triple}-clang.cmd", bin_dir / f"{triple}-clang"] if os.name == "nt" else [bin_dir / f"{triple}-clang"]
     # Also allow clang.exe / clang with explicit --target=<triple> if wrapper isn't present.
     fallback = bin_dir / ("clang.exe" if os.name == "nt" else "clang")
@@ -254,6 +301,7 @@ def build_mihomo_cmfa(
     core_spec: tuple[str, str, str] | None = None,
     go_bin: str = "go",
     api_level: int = 24,
+    core_preset: str | None = None,
 ) -> None:
     """Build official MetaCubeX/mihomo with `-tags with_gvisor,cmfa` for non-root Direct TUN FD."""
     go_exe = shutil.which(go_bin) or (go_bin if Path(go_bin).is_file() else None)
@@ -265,6 +313,7 @@ def build_mihomo_cmfa(
     repo, _prefix, wanted_tag = core_spec or load_core_spec()
     validate_core_spec(repo, "mihomo", wanted_tag)
     resolved_tag = _resolve_mihomo_tag(repo, wanted_tag)
+    commit_pin = load_core_commit_pin(core_preset)
     ndk_dir = _find_android_ndk()
     build_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -283,6 +332,14 @@ def build_mihomo_cmfa(
     with tempfile.TemporaryDirectory(prefix="qzyrium-mihomo-src-") as tmp_dir:
         src_dir = Path(tmp_dir) / "mihomo"
         run(["git", "clone", "--depth", "1", "--branch", resolved_tag, clone_url, str(src_dir)])
+        if commit_pin:
+            head_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=str(src_dir), text=True
+            ).strip().lower()
+            if head_sha != commit_pin:
+                raise RuntimeError(
+                    f"Core commit pin mismatch for {repo}@{resolved_tag}: expected {commit_pin}, got {head_sha}"
+                )
         shutil.copy2(protect_hook, src_dir / "qzyrium_android_protect.go")
 
         for abi in abis:
@@ -300,11 +357,13 @@ def build_mihomo_cmfa(
             env["GOOS"] = "android"
             env["CGO_ENABLED"] = "1"
             env["CC"] = str(cc)
+            is_64bit = abi in ("arm64-v8a", "x86_64")
+            page_flag = " -Wl,-z,max-page-size=16384" if is_64bit else ""
             if cc.name in ("clang", "clang.exe"):
                 env["CGO_CFLAGS"] = f"--target={triple}"
-                env["CGO_LDFLAGS"] = f"--target={triple} -Wl,-z,max-page-size=16384"
-            else:
-                env["CGO_LDFLAGS"] = "-Wl,-z,max-page-size=16384"
+                env["CGO_LDFLAGS"] = f"--target={triple}{page_flag}"
+            elif page_flag:
+                env["CGO_LDFLAGS"] = page_flag.strip()
             env.update(arch_env)
 
             # Avoid nested single quotes inside -ldflags so Windows/Linux/macOS behave identically.
@@ -328,9 +387,9 @@ def build_mihomo_cmfa(
             print(f">>> [abi={abi}, GOARCH={arch_env['GOARCH']}] {' '.join(cmd)}")
             subprocess.run(cmd, cwd=str(src_dir), env=env, check=True)
             dest_file.chmod(0o755)
-            if abi in ("arm64-v8a", "x86_64"):
+            if is_64bit:
                 _check_elf64_16k_alignment(dest_file)
-            if b"QZYRIUM_PROTECT_SOCK" not in dest_file.read_bytes():
+            if not _file_contains_marker(dest_file, b"QZYRIUM_PROTECT_SOCK"):
                 raise RuntimeError(
                     f"{dest_file.relative_to(ROOT)} is missing QZYRIUM_PROTECT_SOCK protect hook marker"
                 )
@@ -338,11 +397,11 @@ def build_mihomo_cmfa(
 
 
 def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
-    print("Fetching latest heiher/hev-socks5-tunnel Android native libraries...")
+    repo, wanted_tag, locked_sha256 = load_hev_tunnel_spec()
+    print(f"Fetching {repo} ({wanted_tag}) Android native libraries...")
     try:
-        rel = json.loads(
-            http_get_bytes("https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest")
-        )
+        endpoint = github_release_endpoint(repo, wanted_tag)
+        rel = json.loads(http_get_bytes(endpoint))
         assets = rel.get("assets", [])
         aar = next(
             (
@@ -357,12 +416,13 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
             None,
         )
         if not aar:
-            raise RuntimeError("No prebuilt Android AAR found in heiher/hev-socks5-tunnel release")
+            raise RuntimeError(f"No prebuilt Android AAR found in {repo} release")
         aar_url = aar.get("browser_download_url", "")
-        if not is_official_repo_download_url(aar_url, "heiher/hev-socks5-tunnel"):
+        if not is_official_repo_download_url(aar_url, repo):
             raise RuntimeError(f"Refusing untrusted hev-socks5-tunnel download URL: {aar_url}")
         raw = http_get_bytes(aar_url)
-        verify_sha256(raw, aar.get("digest"), aar["name"])
+        expected_sha = locked_sha256 or aar.get("digest")
+        verify_sha256(raw, expected_sha, aar["name"])
         extracted_abis: set[str] = set()
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             for member in zf.namelist():
@@ -370,13 +430,11 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
                     continue
                 for abi in abis:
                     if f"/{abi}/" in f"/{member}":
-                        dest_dir = JNI_LIBS / abi
-                        dest_dir.mkdir(parents=True, exist_ok=True)
                         with zf.open(member) as mf:
                             lib_bytes = mf.read(MAX_DECOMPRESSED_BYTES + 1)
                             if len(lib_bytes) > MAX_DECOMPRESSED_BYTES:
                                 raise RuntimeError(f"Extracted {member} exceeds {MAX_DECOMPRESSED_BYTES} bytes")
-                            (dest_dir / "libhev-socks5-tunnel.so").write_bytes(lib_bytes)
+                            _write_bytes_atomic(JNI_LIBS / abi / "libhev-socks5-tunnel.so", lib_bytes)
                         print(f"Extracted jniLibs/{abi}/libhev-socks5-tunnel.so")
                         extracted_abis.add(abi)
         missing_abis = [abi for abi in abis if abi not in extracted_abis]
@@ -398,14 +456,14 @@ def fetch_geodata_assets() -> None:
         expected = item["sha256"].lower()
         dst = GEO_ASSETS / name
         if dst.is_file():
-            actual = hashlib.sha256(dst.read_bytes()).hexdigest().lower()
+            actual = _sha256_file(dst)
             if actual == expected:
                 print(f"Verified existing geodata {name}: {actual[:12]}…")
                 continue
         print(f"Downloading locked geodata {name}...")
         data = http_get_bytes(url)
         verify_sha256(data, expected, name)
-        dst.write_bytes(data)
+        _write_bytes_atomic(dst, data)
 
 
 def build_rust_jni(abis: list[str], release: bool) -> None:
@@ -450,8 +508,8 @@ def _expected_jni_symbols() -> list[str]:
     ]
 
 
-def verify_jni_libs(abis: list[str], require_all: bool) -> None:
-    if JNI_LIBS.is_dir():
+def verify_jni_libs(abis: list[str], require_all: bool, prune_abis: bool = False) -> None:
+    if prune_abis and JNI_LIBS.is_dir():
         for child in list(JNI_LIBS.iterdir()):
             if child.is_dir() and child.name not in abis:
                 shutil.rmtree(child)
@@ -621,6 +679,11 @@ def main() -> int:
     parser.add_argument("--skip-gradle", action="store_true", help="Skip Gradle APK build")
     parser.add_argument("--abis", nargs="+", default=DEFAULT_ABIS, help="Target Android ABIs")
     parser.add_argument(
+        "--prune-abis",
+        action="store_true",
+        help="Delete jniLibs/<abi> directories not included in --abis",
+    )
+    parser.add_argument(
         "--mihomo-dir",
         type=Path,
         default=None,
@@ -667,7 +730,7 @@ def main() -> int:
     copy_geo_assets()
     core_spec = load_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
     if args.build_mihomo_cmfa:
-        build_mihomo_cmfa(args.abis, core_spec, go_bin=args.go_bin)
+        build_mihomo_cmfa(args.abis, core_spec, go_bin=args.go_bin, core_preset=args.core_preset)
     if args.fetch_deps:
         if not args.build_mihomo_cmfa:
             fetch_mihomo_android(args.abis, core_spec)
@@ -675,7 +738,7 @@ def main() -> int:
         fetch_geodata_assets()
     copy_mihomo_binaries(args.mihomo_dir, args.abis, asset_prefix=core_spec[1])
     copy_hev_tunnel_libs(args.hev_dir, args.abis)
-    verify_jni_libs(args.abis, require_all=args.release)
+    verify_jni_libs(args.abis, require_all=args.release, prune_abis=args.prune_abis)
     if not args.skip_gradle:
         run_gradle(args.release, lint=args.lint, run_tests=args.test, abis=args.abis)
     print("Android build pipeline finished successfully.")

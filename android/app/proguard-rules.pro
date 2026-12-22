@@ -10,7 +10,7 @@
 -keepattributes *Annotation*, InnerClasses, Signature, RuntimeVisibleAnnotations
 -keep enum com.qzyrium.vpn.data.** { *; }
 -keep @kotlinx.serialization.Serializable class com.qzyrium.vpn.** { *; }
--keepclassmembers class com.qzyrium.vpn.** {
+-keepclassmembers @kotlinx.serialization.Serializable class com.qzyrium.vpn.** {
     *** Companion;
 }
 -keepclasseswithmembers class com.qzyrium.vpn.** {

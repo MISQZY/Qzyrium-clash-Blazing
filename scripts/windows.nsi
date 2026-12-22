@@ -198,7 +198,7 @@ Section
         Exec '"$INSTDIR\${APP_EXE}"'
   !else
     ClearErrors
-    ExecWait '"$INSTDIR\${APP_EXE}" --portable --portable-exe "$EXEPATH" $R0' $0
+    ExecWait '"$INSTDIR\${APP_EXE}" --portable --portable-exe "$EXEPATH"' $0
     IfErrors failed
     SetErrorLevel $0
   !endif
@@ -253,12 +253,13 @@ Section "Uninstall"
   nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
   !insertmacro KillScopedMihomo
   Sleep 500
-  ; Remove TUN helper service if installed
+  ; Remove TUN helper service via system sc.exe (never execute user-writable $INSTDIR binaries elevated)
   ClearErrors
   ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
   StrCmp $0 "" skip_uninstall_service
-  IfFileExists "$INSTDIR\qzyrium-service.exe" 0 skip_uninstall_service
-    ExecShellWait "runas" "$INSTDIR\qzyrium-service.exe" "--uninstall"
+    ExecShellWait "runas" "$SYSDIR\sc.exe" "stop QzyriumTunService"
+    Sleep 500
+    ExecShellWait "runas" "$SYSDIR\sc.exe" "delete QzyriumTunService"
     Sleep 500
   skip_uninstall_service:
   ClearErrors

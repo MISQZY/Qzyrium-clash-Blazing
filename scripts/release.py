@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
+import html
 import io
 import json
 import os
@@ -40,12 +41,13 @@ ARCH_TAG = "arm64" if MACHINE in ("arm64", "aarch64") else "x64"
 CORE_ARCH = "arm64" if ARCH_TAG == "arm64" else "amd64"
 EXT = ".exe" if OS == "windows" else ""
 LOCK = load_resources_lock()
-VERSION = tomllib.loads((ROOT / "crates/qzyrium-desktop/Cargo.toml").read_text())["package"]["version"]
+VERSION = tomllib.loads((ROOT / "crates/qzyrium-desktop/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 DESKTOP_VERSION_CRATES = (
     "crates/qzyrium-core/Cargo.toml",
     "crates/qzyrium-service/Cargo.toml",
     "crates/qzyrium-gpui/Cargo.toml",
     "crates/qzyrium-desktop/Cargo.toml",
+    "crates/qzyrium-mobile/Cargo.toml",
 )
 
 
@@ -144,6 +146,8 @@ def latest_core(core_spec=None):
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     stdin_cfg = None
     if token:
+        if any(ch in token for ch in ("\r", "\n", '"', "\\")):
+            raise ValueError("GITHUB_TOKEN contains invalid control or quote characters")
         # Pass Authorization header via stdin config so token never appears in process argv
         cmd.extend(["-K", "-"])
         stdin_cfg = f'header = "Authorization: Bearer {token}"\n'.encode("utf-8")
@@ -186,12 +190,20 @@ def prepare_core(dest, source, core_spec=None, explicit_core_spec=False):
     target = dest / "sidecar" / CORE
     target.parent.mkdir(parents=True, exist_ok=True)
     local = source or (None if explicit_core_spec else ROOT / "resources/sidecar" / CORE)
-    if explicit_core_spec and source is None and target.exists():
-        target.unlink()
-    if not target.exists():
+    need_fetch = (not target.exists()) or (explicit_core_spec and source is None)
+    if need_fetch:
         data = local.read_bytes() if (local is not None and (source or local.is_file())) else latest_core(core_spec)
-        with target.open("xb") as stream:
-            stream.write(data)
+        # Write to a temp file and atomically replace so an existing sidecar survives failures.
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+            tmp_path.chmod(0o755)
+            tmp_path.replace(target)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
     if source and digest(target) != digest(source):
         raise ValueError(f"Existing {target} differs from {source}. Use a separate --dest.")
     target.chmod(0o755)
@@ -211,14 +223,12 @@ def prepare(dest, source=None, core_spec=None, explicit_core_spec=False):
         if not target.exists():
             local = ROOT / "resources" / rel
             if local.is_file() and digest(local) == expected:
-                data = local.read_bytes()
+                shutil.copy2(local, target)
             else:
                 data = fetch(item["url"], expected)
-            if hashlib.sha256(data).hexdigest() != expected:
-                raise ValueError(f"Invalid payload: {rel}")
-            with target.open("xb") as stream:
-                stream.write(data)
-        if digest(target) != expected:
+                with target.open("xb") as stream:
+                    stream.write(data)
+        elif digest(target) != expected:
             raise ValueError(f"Unexpected existing {target}. Move it aside before preparing CI resources.")
         print("Verified", rel)
 
@@ -277,6 +287,9 @@ def linux(work, out, source, core_spec=None, explicit_core_spec=False):
     desktop.write_text(
         "[Desktop Entry]\nType=Application\nName=Qzyrium - Clash (Blaze)\n"
         f"Exec={slug} %u\nIcon={slug}\nCategories=Network;\nTerminal=false\n"
+        "MimeType=x-scheme-handler/clash;x-scheme-handler/clash-meta;"
+        "x-scheme-handler/clashmeta;x-scheme-handler/qzyrium;x-scheme-handler/mihomo;\n",
+        encoding="utf-8",
     )
     icon = root / f"usr/share/pixmaps/{slug}.png"
     icon.parent.mkdir()
@@ -290,13 +303,19 @@ def linux(work, out, source, core_spec=None, explicit_core_spec=False):
     deb = work / "deb"
     shutil.copytree(root, deb, symlinks=True)
     (deb / "DEBIAN").mkdir()
-    maintainer = os.environ.get("DEB_MAINTAINER", "MISQZY <MISQZY@users.noreply.github.com>")
+    maintainer = os.environ.get("DEB_MAINTAINER", "MISQZY <MISQZY@users.noreply.github.com>").strip()
+    if not maintainer or any(ch in maintainer for ch in ("\r", "\n")) or any(ord(ch) < 32 for ch in maintainer):
+        raise ValueError("DEB_MAINTAINER contains invalid control characters")
     (deb / "DEBIAN/control").write_text(
         f"Package: {slug}\nVersion: {VERSION.replace('-', '~')}\nArchitecture: amd64\n"
         f"Maintainer: {maintainer}\nDescription: Qzyrium VPN desktop client\n"
-        "Depends: libgtk-3-0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libxcb1\n"
+        "Depends: libgtk-3-0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libxcb1\n",
+        encoding="utf-8",
     )
     run("dpkg-deb", "--root-owner-group", "--build", deb, out / (NAME + ".deb"))
+    root_str = str(root)
+    if any(ch in root_str for ch in ("%", '"', "\r", "\n", "$", "`")):
+        raise ValueError(f"Staging root path contains unsafe characters for RPM spec: {root_str!r}")
     spec = work / "blazing.spec"
     spec.write_text(f"""Name: {slug}
 Version: {VERSION.replace('-', '~')}
@@ -309,13 +328,13 @@ License: GPL-3.0-only
 Qzyrium - Clash (Blaze)
 %install
 mkdir -p "%{{buildroot}}"
-cp -a "{root}/." "%{{buildroot}}/"
+cp -a "{root_str}/." "%{{buildroot}}/"
 %files
 /opt/qzyrium-blazing
 /usr/bin/{slug}
 /usr/share/applications/{slug}.desktop
 /usr/share/pixmaps/{slug}.png
-""")
+""", encoding="utf-8")
     run("rpmbuild", "-bb", "--define", f"_topdir {work}/rpm", spec)
     rpm, = (work / "rpm/RPMS").glob("*/*.rpm")
     shutil.copyfile(rpm, out / (NAME + ".rpm"))
@@ -337,6 +356,7 @@ cp -a "{root}/." "%{{buildroot}}/"
 
 
 def render_macos_info_plist(version):
+    safe_version = html.escape(version, quote=True)
     schemes = ("clash", "clash-meta", "clashmeta", "qzyrium", "mihomo")
     scheme_xml = "\n".join(f"        <string>{s}</string>" for s in schemes)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -350,9 +370,9 @@ def render_macos_info_plist(version):
   <key>CFBundleIdentifier</key>
   <string>com.misqzy.qzyrium.clash.blaze</string>
   <key>CFBundleVersion</key>
-  <string>{version}</string>
+  <string>{safe_version}</string>
   <key>CFBundleShortVersionString</key>
-  <string>{version}</string>
+  <string>{safe_version}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

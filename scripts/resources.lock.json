@@ -4,18 +4,26 @@
     "repo": "MetaCubeX/mihomo",
     "asset_prefix": "mihomo",
     "tag": "latest",
+    "commit": "",
     "presets": {
       "mihomo": {
         "repo": "MetaCubeX/mihomo",
         "asset_prefix": "mihomo",
-        "tag": "latest"
+        "tag": "latest",
+        "commit": ""
       },
       "prizrak": {
         "repo": "legiz-ru/Prizrak-Core",
         "asset_prefix": "prizrak-core",
-        "tag": "latest"
+        "tag": "latest",
+        "commit": ""
       }
     }
+  },
+  "hev_socks5_tunnel": {
+    "repo": "heiher/hev-socks5-tunnel",
+    "tag": "latest",
+    "sha256": ""
   },
   "geodata": {
     "commit": "7a54c461fff10e272c404c49a1d6dc3b9cc9a9f0",

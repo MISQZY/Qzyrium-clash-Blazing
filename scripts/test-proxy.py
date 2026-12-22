@@ -40,7 +40,7 @@ def exercise(resources):
                 reservation.bind(("127.0.0.1", 0))
                 port = reservation.getsockname()[1]
             config = Path(work) / "config.yaml"
-            config.write_text(f"port: {port}\nallow-lan: false\nrules:\n  - MATCH,DIRECT\n")
+            config.write_text(f"port: {port}\nallow-lan: false\nrules:\n  - MATCH,DIRECT\n", encoding="utf-8")
             process = subprocess.Popen([binary, "-d", work, "-f", config], cwd=work)
             try:
                 until = time.monotonic() + 20

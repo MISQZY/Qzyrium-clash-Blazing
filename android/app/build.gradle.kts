@@ -26,7 +26,7 @@ android {
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
         ?.takeIf { it.isNotEmpty() }
-        ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        ?: listOf("arm64-v8a", "x86_64")
 
     splits {
         abi {

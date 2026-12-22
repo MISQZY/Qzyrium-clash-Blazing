@@ -35,7 +35,9 @@ func init() {
 	}
 
 	// Best-effort initial handshake so QzyriumVpnService can verify the hook is active.
-	_ = qzyriumProtectRequest(sockPath, qzyriumProtectOpHello, -1)
+	if err := qzyriumProtectRequest(sockPath, qzyriumProtectOpHello, -1); err != nil {
+		fmt.Fprintf(os.Stderr, "level=warning msg=\"qzyrium protect handshake failed: %v\"\n", err)
+	}
 }
 
 func qzyriumProtectRequest(sockPath string, op byte, targetFd int) error {
@@ -46,8 +48,12 @@ func qzyriumProtectRequest(sockPath string, op byte, targetFd int) error {
 	defer syscall.Close(sfd)
 
 	tv := syscall.Timeval{Sec: 2}
-	_ = syscall.SetsockoptTimeval(sfd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
-	_ = syscall.SetsockoptTimeval(sfd, syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &tv)
+	if err := syscall.SetsockoptTimeval(sfd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
+		return fmt.Errorf("protect SO_RCVTIMEO: %w", err)
+	}
+	if err := syscall.SetsockoptTimeval(sfd, syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &tv); err != nil {
+		return fmt.Errorf("protect SO_SNDTIMEO: %w", err)
+	}
 
 	if err := syscall.Connect(sfd, &syscall.SockaddrUnix{Name: sockPath}); err != nil {
 		return fmt.Errorf("protect connect(%s): %w", sockPath, err)
