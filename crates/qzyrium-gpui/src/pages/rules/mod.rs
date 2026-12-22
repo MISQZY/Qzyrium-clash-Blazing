@@ -242,7 +242,7 @@ impl Render for RulesPageView {
                                     .h(px(32.0))
                                     .px(px(11.0))
                                     .rounded(px(10.0))
-                                    .bg(p.secondary.opacity(0.45))
+                                    .bg(crate::components::tonal_control_bg(&p))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
@@ -358,9 +358,9 @@ impl Render for RulesPageView {
                         div()
                             .rounded_t(px(13.0))
                             .py(px(12.0))
-                            .bg(p.muted.opacity(0.45))
+                            .bg(crate::components::tonal_well_bg(&p))
                             .border_b_1()
-                            .border_color(p.foreground.opacity(0.06))
+                            .border_color(crate::components::divider_color(&p))
                             .flex()
                             .items_center()
                             .text_size(px(11.0))
@@ -467,7 +467,7 @@ impl Render for RulesPageView {
                                                     .py(px(12.0))
                                                     .line_height(px(16.0))
                                                     .border_b_1()
-                                                    .border_color(p_c.foreground.opacity(0.06))
+                                                    .border_color(crate::components::divider_color(&p_c))
                                                     .when(is_highlighted, |r| {
                                                         r.bg(crate::theme::mix_hsla(
                                                             p_c.primary,
@@ -481,7 +481,7 @@ impl Render for RulesPageView {
                                                     .flex()
                                                     .items_center()
                                                     .hover(move |st| {
-                                                        st.bg(p_h.muted.opacity(0.35))
+                                                        st.bg(crate::components::ghost_hover_bg(&p_h))
                                                     })
                                                     .when(is_highlighted, |r| {
                                                         r.child(

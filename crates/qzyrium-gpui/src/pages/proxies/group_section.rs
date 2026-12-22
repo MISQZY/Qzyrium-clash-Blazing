@@ -229,7 +229,7 @@ pub(super) fn render_proxy_list_row(
                         .border_color(if *expanded && !*empty {
                             p_c.primary.opacity(0.42)
                         } else {
-                            p_c.border.opacity(0.55)
+                            crate::components::card_border_color(&p_c)
                         })
                         .bg(if *expanded && !*empty {
                             crate::theme::mix_hsla(p_c.primary, 0.04, p_c.card)
@@ -285,7 +285,7 @@ pub(super) fn render_proxy_list_row(
                                     div()
                                         .size(px(40.0))
                                         .rounded(px(10.0))
-                                        .bg(p_c.muted.opacity(0.65))
+                                        .bg(crate::components::tonal_well_bg(&p_c))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -322,7 +322,7 @@ pub(super) fn render_proxy_list_row(
                                                         .px(px(6.0))
                                                         .py(px(1.5))
                                                         .rounded(px(6.0))
-                                                        .bg(p_c.muted.opacity(0.78))
+                                                        .bg(crate::components::tonal_control_bg(&p_c))
                                                         .text_size(px(10.5))
                                                         .font_medium()
                                                         .font_family(crate::theme::mono_font(cx))
@@ -380,7 +380,7 @@ pub(super) fn render_proxy_list_row(
                                             .bg(if grp_busy {
                                                 p_c.primary.opacity(0.14)
                                             } else {
-                                                p_c.muted.opacity(0.65)
+                                                crate::components::tonal_control_bg(&p_c)
                                             })
                                             .flex()
                                             .items_center()
@@ -439,7 +439,7 @@ pub(super) fn render_proxy_list_row(
                                         .bg(if *expanded && !*empty {
                                             p_c.primary.opacity(0.14)
                                         } else {
-                                            p_c.muted.opacity(0.65)
+                                            crate::components::tonal_control_bg(&p_c)
                                         })
                                         .flex_shrink_0()
                                         .flex()
@@ -497,7 +497,7 @@ pub(super) fn render_proxy_list_row(
                             .bg(p_c.card.opacity(0.7))
                             .text_color(p_c.muted_foreground)
                             .border_1()
-                            .border_color(p_c.border.opacity(0.55))
+                            .border_color(crate::components::card_border_color(&p_c))
                             .rounded(px(12.0))
                             .child(cx.t(
                                 "proxies",

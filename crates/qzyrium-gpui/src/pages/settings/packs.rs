@@ -208,12 +208,12 @@ impl SettingsPageView {
                 .bg(if active {
                     crate::theme::mix_hsla(p.primary, 0.14, p.card)
                 } else {
-                    p.muted.opacity(0.45)
+                    crate::components::tonal_well_bg(&p)
                 })
                 .rounded(px(10.))
                 .cursor_pointer()
                 .hover(move |el| {
-                    el.bg(crate::theme::mix_hsla(p_row.muted, 0.65, p_row.card))
+                    el.bg(crate::components::tonal_control_hover_bg(&p_row))
                 })
                 .on_click(move |_, _, cx| {
                     state_sel.update(cx, |s, cx| {

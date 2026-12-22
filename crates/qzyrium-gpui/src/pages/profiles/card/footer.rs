@@ -82,7 +82,7 @@ impl ProfilesPageView {
                     .when(is_cards, |b| b.flex_1().h(px(36.0)))
                     .when(!is_cards, |b| b.h(px(28.0)).px(px(12.0)))
                     .rounded(px(10.0))
-                    .when(!is_active, |b| b.bg(p.secondary.opacity(0.68)))
+                    .when(!is_active, |b| b.bg(crate::components::tonal_control_bg(&p)))
                     .when(is_active, |b| b.bg(p.primary.opacity(0.10)))
                     .flex()
                     .items_center()
@@ -94,16 +94,10 @@ impl ProfilesPageView {
                     .text_color(if is_active { p.primary } else { p.foreground })
                     .cursor_pointer()
                     .when(!is_active, |b| {
-                        let p_h = p.clone();
-                        let p_a = p.clone();
-                        b.hover(move |st| {
-                            st.bg(p_h.primary.opacity(0.16))
-                                .text_color(p_h.primary)
-                        })
-                        .active(move |st| {
-                            st.bg(p_a.primary.opacity(0.22))
-                                .text_color(p_a.primary)
-                        })
+                        let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                        let active_bg = crate::components::tonal_control_active_bg(&p);
+                        b.hover(move |st| st.bg(hover_bg))
+                            .active(move |st| st.bg(active_bg))
                     })
                     .on_click(move |_, _, cx| {
                         if !is_active {

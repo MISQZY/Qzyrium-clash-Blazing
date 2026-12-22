@@ -227,12 +227,15 @@ impl SettingsPageView {
                             .px(px(12.0))
                             .py(px(6.0))
                             .rounded(px(10.0))
-                            .bg(p.secondary.opacity(0.68))
+                            .bg(crate::components::tonal_control_bg(&p))
                             .text_xs()
                             .font_medium()
                             .text_color(p.foreground)
                             .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
+                            .hover({
+                                let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                move |st| st.bg(hover_bg)
+                            })
                             .on_click(move |_, _, cx| {
                                 st_co.update(cx, |s, cx| s.enter_core_only(cx));
                             })

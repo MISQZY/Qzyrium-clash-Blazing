@@ -260,12 +260,13 @@ impl SettingsPageView {
                                 .px(px(11.0))
                                 .py(px(6.0))
                                 .rounded(px(10.0))
-                                .bg(p.secondary.opacity(0.68))
+                                .bg(crate::components::tonal_control_bg(&p))
                                 .text_xs()
                                 .text_color(p.foreground)
                                 .when(check_disabled, |d| d.opacity(0.6))
                                 .when(!check_disabled, |d| {
-                                    d.cursor_pointer().hover(move |s| s.bg(p.muted))
+                                    let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                    d.cursor_pointer().hover(move |s| s.bg(hover_bg))
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if check_disabled {
@@ -352,12 +353,13 @@ impl SettingsPageView {
                             .px(px(11.0))
                             .py(px(6.0))
                             .rounded(px(10.0))
-                            .bg(p.secondary.opacity(0.68))
+                            .bg(crate::components::tonal_control_bg(&p))
                             .text_xs()
                             .text_color(p.foreground)
                             .when(core_actions_busy, |d| d.opacity(0.6))
                             .when(!core_actions_busy, |d| {
-                                d.cursor_pointer().hover(move |s| s.bg(p.muted))
+                                let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                d.cursor_pointer().hover(move |s| s.bg(hover_bg))
                             })
                             .on_click(move |_, _, cx| {
                                 if !core_actions_busy {
@@ -397,7 +399,7 @@ impl SettingsPageView {
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(10.0))
-            .bg(p.muted.opacity(0.38))
+            .bg(crate::components::tonal_well_bg(p))
             .flex()
             .items_center()
             .gap(px(8.0))

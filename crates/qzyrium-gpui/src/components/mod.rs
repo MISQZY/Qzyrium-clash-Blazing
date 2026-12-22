@@ -327,7 +327,7 @@ pub fn lucide_icon(name: &str, size: Pixels, color: Hsla) -> impl IntoElement {
 pub fn render_switch_visual(checked: bool, p: &QzyriumPalette) -> impl IntoElement {
     SwitchVisual {
         checked,
-        track: [p.muted, p.primary],
+        track: [tonal_control_bg(p), p.primary],
         thumb: [p.muted_foreground, p.primary_foreground],
     }
 }
@@ -423,11 +423,16 @@ pub fn render_checkbox_visual_sized(
     box_px: f32,
     p: &QzyriumPalette,
 ) -> impl IntoElement {
+    let border_alpha = if p.mode == crate::theme::ThemeModeKind::Dark {
+        0.26
+    } else {
+        0.22
+    };
     CheckboxVisual {
         checked,
         box_px,
-        bg: [p.muted.opacity(0.75), p.primary],
-        border: [p.border.opacity(0.7), p.primary],
+        bg: [tonal_well_bg(p), p.primary],
+        border: [p.foreground.opacity(border_alpha), p.primary],
         check: p.primary_foreground,
     }
 }
@@ -1003,8 +1008,8 @@ pub fn badge_pill_el(
     monospace: bool,
 ) -> Div {
     let (bg, fg) = match tone {
-        BadgeTone::Muted => (p.muted.opacity(0.75), p.foreground),
-        BadgeTone::MutedSubtle => (p.muted.opacity(0.75), p.muted_foreground),
+        BadgeTone::Muted => (tonal_control_bg(p), p.foreground),
+        BadgeTone::MutedSubtle => (tonal_control_bg(p), p.muted_foreground),
         BadgeTone::Primary => (p.primary.opacity(0.14), p.primary),
         BadgeTone::Success => (p.success.opacity(0.14), p.success),
         BadgeTone::Warning => (p.warning.opacity(0.14), p.warning),
@@ -1036,18 +1041,85 @@ pub fn badge_pill(
     badge_pill_el(p, label.into(), tone, monospace)
 }
 
+/// Subtle hairline border for cards/dialogs that never crushes already-translucent dark borders.
+pub fn card_border_color(p: &QzyriumPalette) -> Hsla {
+    if p.border.a < 0.5 {
+        p.border
+    } else if p.mode == crate::theme::ThemeModeKind::Dark {
+        p.border.opacity(0.55)
+    } else {
+        p.border.opacity(0.72)
+    }
+}
+
+/// Quiet hairline divider between rows and sections with consistent visibility across dark and light themes.
+pub fn divider_color(p: &QzyriumPalette) -> Hsla {
+    if p.mode == crate::theme::ThemeModeKind::Dark {
+        p.foreground.opacity(0.09)
+    } else {
+        p.foreground.opacity(0.08)
+    }
+}
+
+/// Interactive tonal surface fill (select triggers, action pills, secondary buttons, switches)
+/// guaranteed to separate clearly from `p.card` on dark, OLED, and light themes.
+pub fn tonal_control_bg(p: &QzyriumPalette) -> Hsla {
+    let is_dark = p.mode == crate::theme::ThemeModeKind::Dark;
+    let base = crate::theme::mix_hsla(p.secondary, 0.70, p.card);
+    crate::theme::mix_hsla(p.foreground, if is_dark { 0.075 } else { 0.055 }, base)
+}
+
+/// Hover fill for interactive tonal controls.
+pub fn tonal_control_hover_bg(p: &QzyriumPalette) -> Hsla {
+    let is_dark = p.mode == crate::theme::ThemeModeKind::Dark;
+    let base = crate::theme::mix_hsla(p.secondary, 0.70, p.card);
+    crate::theme::mix_hsla(p.foreground, if is_dark { 0.135 } else { 0.115 }, base)
+}
+
+/// Active/pressed fill for interactive tonal controls.
+pub fn tonal_control_active_bg(p: &QzyriumPalette) -> Hsla {
+    let is_dark = p.mode == crate::theme::ThemeModeKind::Dark;
+    let base = crate::theme::mix_hsla(p.secondary, 0.70, p.card);
+    crate::theme::mix_hsla(p.foreground, if is_dark { 0.185 } else { 0.16 }, base)
+}
+
+/// Soft nested surface well inside cards/dialogs (details sections, service check rows, info banners).
+pub fn tonal_well_bg(p: &QzyriumPalette) -> Hsla {
+    let is_dark = p.mode == crate::theme::ThemeModeKind::Dark;
+    crate::theme::mix_hsla(p.foreground, if is_dark { 0.055 } else { 0.050 }, p.card)
+}
+
+/// Recessed track background for segmented controls that stays distinct on both `p.background` and `p.card`.
+pub fn tonal_track_bg(p: &QzyriumPalette) -> Hsla {
+    let is_dark = p.mode == crate::theme::ThemeModeKind::Dark;
+    crate::theme::mix_hsla(p.foreground, if is_dark { 0.025 } else { 0.095 }, p.card)
+}
+
+/// Elevated active pill background inside segmented controls.
+pub fn tonal_thumb_bg(p: &QzyriumPalette) -> Hsla {
+    if p.mode == crate::theme::ThemeModeKind::Dark {
+        crate::theme::mix_hsla(p.foreground, 0.11, p.card)
+    } else {
+        p.card
+    }
+}
+
+/// Consistent hover tint for borderless circular icon buttons, popover items, and table rows.
+pub fn ghost_hover_bg(p: &QzyriumPalette) -> Hsla {
+    if p.mode == crate::theme::ThemeModeKind::Dark {
+        p.foreground.opacity(0.10)
+    } else {
+        p.foreground.opacity(0.07)
+    }
+}
+
 /// Clean tonal card container matching Android `QzyriumGroupedSurface` (subtle border, no shadow).
 pub fn card_frame(p: &QzyriumPalette) -> Div {
-    let border_alpha = if p.mode == crate::theme::ThemeModeKind::Dark {
-        0.24
-    } else {
-        0.45
-    };
     div()
         .rounded(px(14.0))
         .bg(p.card)
         .border_1()
-        .border_color(p.border.opacity(border_alpha))
+        .border_color(card_border_color(p))
         .flex()
         .flex_col()
 }

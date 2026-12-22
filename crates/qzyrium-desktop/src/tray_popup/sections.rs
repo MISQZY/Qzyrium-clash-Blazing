@@ -103,7 +103,7 @@ impl TrayPopupView {
             .flex_shrink_0()
             .pb(px(8.0))
             .border_b_1()
-            .border_color(p.foreground.opacity(0.06))
+            .border_color(qzyrium_gpui::components::divider_color(p))
             .child(div().flex_1().min_w(px(0.0)).child(title_slot))
             .child(status_el)
             .child(
@@ -457,7 +457,7 @@ fn tray_switch(
                 .w_full()
                 .p(px(3.0))
                 .rounded(px(9.0))
-                .bg(p.muted.opacity(0.72))
+                .bg(qzyrium_gpui::components::tonal_track_bg(p))
                 .flex()
                 .gap(px(2.0))
                 .children(
@@ -466,12 +466,13 @@ fn tray_switch(
                         .enumerate()
                         .map(|(idx, (id, icon, tip, active))| {
                             let cb_c = cb.clone();
-                            let p_h = p.clone();
                             let icon_color = if active {
                                 p.primary
                             } else {
                                 p.muted_foreground
                             };
+                            let active_bg = qzyrium_gpui::components::tonal_thumb_bg(p);
+                            let hover_bg = qzyrium_gpui::components::ghost_hover_bg(p);
                             div()
                                 .id(SharedString::from(id))
                                 .flex_1()
@@ -483,16 +484,14 @@ fn tray_switch(
                                 .justify_center()
                                 .tooltip(app_tooltip(tip))
                                 .bg(if active {
-                                    p.card
+                                    active_bg
                                 } else {
                                     gpui::transparent_black()
                                 })
                                 .when(!disabled, |el| {
                                     el.cursor_pointer()
                                         .when(!active, |el| {
-                                            el.hover(move |st| {
-                                                st.bg(p_h.card.opacity(0.45))
-                                            })
+                                            el.hover(move |st| st.bg(hover_bg))
                                         })
                                         .on_click(move |_, _, cx| {
                                             if !active {

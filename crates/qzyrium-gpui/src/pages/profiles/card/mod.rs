@@ -72,7 +72,7 @@ impl ProfilesPageView {
             } else if is_active {
                 p.primary.opacity(0.55)
             } else {
-                p.border.opacity(0.50)
+                crate::components::card_border_color(&p)
             })
             .when(!is_active && !is_activating, |card| {
                 card.hover(move |st| {

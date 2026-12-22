@@ -284,7 +284,7 @@ impl SettingsPageView {
                                                     .p(px(3.0))
                                                     .gap(px(3.0))
                                                     .rounded(px(10.0))
-                                                    .bg(p.muted.opacity(0.72))
+                                                    .bg(crate::components::tonal_track_bg(&p))
                                                     .child(mode_card(
                                                         &p,
                                                         "cm-sysproxy",
@@ -333,7 +333,7 @@ impl SettingsPageView {
                                             .px(px(16.0))
                                             .py(px(13.0))
                                             .border_b_1()
-                                            .border_color(p.foreground.opacity(0.06))
+                                            .border_color(crate::components::divider_color(&p))
                                             .flex()
                                             .flex_col()
                                             .gap(px(3.0))
@@ -365,10 +365,10 @@ impl SettingsPageView {
                                             .w_full()
                                             .px(px(16.0))
                                             .py(px(11.0))
-                                            .when(idx > 0, |row| row.border_t_1().border_color(p.foreground.opacity(0.06)))
+                                            .when(idx > 0, |row| row.border_t_1().border_color(crate::components::divider_color(&p)))
                                             .when(idx + 1 == network_row_count, |row| row.rounded_b(px(13.0)))
                                             .hover(move |st| {
-                                                st.bg(p_row_h.muted.opacity(0.35))
+                                                st.bg(crate::components::ghost_hover_bg(&p_row_h))
                                             })
                                             .flex()
                                             .items_center()

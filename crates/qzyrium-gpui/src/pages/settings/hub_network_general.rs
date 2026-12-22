@@ -299,7 +299,7 @@ impl SettingsPageView {
                             .px(px(10.0))
                             .py(px(6.0))
                             .rounded(px(10.0))
-                            .bg(p.muted.opacity(0.38))
+                            .bg(crate::components::tonal_well_bg(&p))
                             .flex()
                             .items_center()
                             .justify_between()

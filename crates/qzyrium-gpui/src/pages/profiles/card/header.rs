@@ -138,7 +138,7 @@ impl ProfilesPageView {
                             .profiles_ui
                             .recently_updated_ids
                             .contains_key(&prof.id);
-                        let hover_bg = p.muted.opacity(0.75);
+                        let hover_bg = crate::components::ghost_hover_bg(&p);
                         let active_bg = p.primary.opacity(0.14);
                         bar.child(
                             div()
@@ -239,7 +239,7 @@ impl ProfilesPageView {
             .rounded(px(14.0))
             .bg(p.popover)
             .border_1()
-            .border_color(p.border.opacity(0.45))
+            .border_color(crate::components::card_border_color(p))
             .shadow_lg()
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())

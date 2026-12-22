@@ -300,7 +300,7 @@ impl Render for TrafficChartTooltipView {
             .rounded(px(14.0))
             .bg(p.popover)
             .border_1()
-            .border_color(p.border.opacity(0.40))
+            .border_color(crate::components::card_border_color(&p))
             .shadow_lg()
             .font_family(crate::theme::DISPLAY_FONT_FAMILY)
             .text_color(p.popover_foreground)

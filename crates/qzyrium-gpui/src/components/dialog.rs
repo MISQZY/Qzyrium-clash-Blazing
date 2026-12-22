@@ -1,6 +1,9 @@
 //! Reusable modal dialog shell & chrome factories.
 
-use crate::components::lucide_icon;
+use crate::components::{
+    card_border_color, ghost_hover_bg, lucide_icon, tonal_control_active_bg, tonal_control_bg,
+    tonal_control_hover_bg,
+};
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -21,7 +24,7 @@ pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, 
         .rounded(px(r))
         .bg(p.popover)
         .border_1()
-        .border_color(p.border.opacity(0.45))
+        .border_color(card_border_color(p))
         .shadow_lg()
         .flex()
         .flex_col()
@@ -49,7 +52,7 @@ pub fn dialog_close_btn(
     id: impl Into<ElementId>,
     on_click: impl Fn(&mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted.opacity(0.75);
+    let hover_bg = ghost_hover_bg(p);
     let active_bg = p.primary.opacity(0.14);
     div()
         .id(id)
@@ -169,11 +172,11 @@ pub fn dialog_action_btn_el(
 ) -> Stateful<Div> {
     let (bg, fg, pad_x, hover_bg, active_bg) = match tone {
         DialogBtnTone::Secondary => (
-            p.secondary.opacity(0.70),
+            tonal_control_bg(p),
             p.foreground,
             14.0,
-            p.secondary,
-            crate::theme::mix_hsla(p.foreground, 0.08, p.secondary),
+            tonal_control_hover_bg(p),
+            tonal_control_active_bg(p),
         ),
         DialogBtnTone::Primary => (
             p.primary,

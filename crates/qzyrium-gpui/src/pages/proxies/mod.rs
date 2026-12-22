@@ -543,7 +543,7 @@ impl ProxiesPageView {
                             .bg(if testing_all {
                                 p.primary.opacity(0.14 + 0.08 * border_pulse)
                             } else {
-                                p.secondary.opacity(0.68)
+                                crate::components::tonal_control_bg(&p)
                             })
                             .flex()
                             .items_center()
@@ -560,9 +560,10 @@ impl ProxiesPageView {
                             .when(!running || !has_groups, |b| b.opacity(0.55))
                             .when(testing_all, |b| b.opacity(0.8))
                             .when(running && has_groups && !testing_all, |b| {
-                                let p_a = p.clone();
-                                b.hover(move |st| st.bg(p.muted)).active(move |st| {
-                                    st.bg(crate::theme::mix_hsla(p_a.muted, 0.85, p_a.background))
+                                let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                let active_bg = crate::components::tonal_control_active_bg(&p);
+                                b.hover(move |st| st.bg(hover_bg)).active(move |st| {
+                                    st.bg(active_bg)
                                 })
                             })
                             .on_click(move |_, _, cx| {

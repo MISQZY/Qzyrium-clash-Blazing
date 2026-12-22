@@ -16,7 +16,7 @@ fn render_globe_routes_footer(
     layout: &DashboardLayout,
     cx: &App,
 ) -> Div {
-    let route_border_default = p.border.opacity(0.40);
+    let route_border_default = crate::components::card_border_color(p);
     let s = state_entity.read(cx);
     let globe_routes = s.globe_locations.routes.clone();
     let pending = s.globe_locations.pending_nodes.clone();

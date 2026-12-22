@@ -134,7 +134,7 @@ impl ConnectionsPageView {
                             .h(px(28.0))
                             .px(px(10.0))
                             .rounded_full()
-                            .bg(p.muted.opacity(0.60))
+                            .bg(crate::components::tonal_control_bg(&p))
                             .flex()
                             .items_center()
                             .flex_shrink_0()
@@ -527,11 +527,14 @@ impl ConnectionsPageView {
                             .px(px(10.0))
                             .py(px(5.0))
                             .rounded(px(10.0))
-                            .bg(p.secondary.opacity(0.68))
+                            .bg(crate::components::tonal_control_bg(&p))
                             .text_xs()
                             .text_color(p.foreground)
                             .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
+                            .hover({
+                                let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                move |st| st.bg(hover_bg)
+                            })
                             .on_click(move |_, _, cx| {
                                 st_quick_proc.update(cx, |s, cx| {
                                     s.connections_ui.quick_rule_target = Some(QuickRuleTarget {

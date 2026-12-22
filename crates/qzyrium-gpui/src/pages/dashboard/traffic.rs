@@ -90,7 +90,7 @@ pub(super) fn render_announce_box(
         .rounded(px(12.0))
         .bg(p.card)
         .border_1()
-        .border_color(p.border.opacity(0.45))
+        .border_color(crate::components::card_border_color(p))
         .text_size(px(11.5))
         .text_color(p.foreground)
         .child(msg)

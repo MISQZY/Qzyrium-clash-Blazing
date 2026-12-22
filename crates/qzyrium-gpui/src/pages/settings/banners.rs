@@ -159,7 +159,7 @@ impl SettingsPageView {
         let toggle_id = SharedString::from(format!("toggle-{}", key.replace('_', "-")));
         div()
             .rounded(px(12.0))
-            .bg(p.muted.opacity(0.32))
+            .bg(crate::components::tonal_well_bg(&p))
             .flex()
             .flex_col()
             .child(
@@ -395,7 +395,7 @@ pub(super) fn subpage_footer_bar(
         .px(pad)
         .py(px(10.0))
         .border_t_1()
-        .border_color(p.foreground.opacity(0.06))
+        .border_color(crate::components::divider_color(p))
         .bg(p.card)
         .flex()
         .flex_wrap()

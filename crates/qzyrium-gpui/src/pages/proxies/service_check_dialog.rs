@@ -143,7 +143,7 @@ pub(super) fn render_service_check_dialog(
                         .px(px(12.0))
                         .py(px(9.0))
                         .rounded(px(12.0))
-                        .bg(p.muted.opacity(0.38))
+                        .bg(crate::components::tonal_well_bg(&p))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -276,7 +276,7 @@ pub(super) fn render_service_check_dialog(
                                 .px(px(12.0))
                                 .py(px(9.0))
                                 .rounded(px(12.0))
-                                .bg(p.muted.opacity(0.38))
+                                .bg(crate::components::tonal_well_bg(&p))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -363,7 +363,7 @@ pub(super) fn render_service_check_dialog(
                     .px(px(12.0))
                     .py(px(7.0))
                     .rounded(px(10.0))
-                    .bg(p.secondary.opacity(0.68))
+                    .bg(crate::components::tonal_control_bg(&p))
                     .text_xs()
                     .text_color(p.foreground)
                     .flex()
@@ -371,8 +371,9 @@ pub(super) fn render_service_check_dialog(
                     .gap(px(6.0))
                     .when(running, |b| b.opacity(0.5))
                     .when(!running, |b| {
+                        let hover_bg = crate::components::tonal_control_hover_bg(&p);
                         b.cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
+                            .hover(move |st| st.bg(hover_bg))
                             .on_click(move |_, _, cx| {
                                 st_recheck.update(cx, |s, cx| {
                                     s.run_service_check_opts(

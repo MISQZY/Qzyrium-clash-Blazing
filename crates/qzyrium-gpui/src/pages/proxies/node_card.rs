@@ -123,7 +123,7 @@ pub(super) fn render_proxy_node_card(
         } else if is_pinned {
             p_c.primary.opacity(0.40)
         } else {
-            p_c.border.opacity(0.45)
+            crate::components::card_border_color(&p_c)
         })
         .flex()
         .items_center()
@@ -258,7 +258,7 @@ pub(super) fn render_proxy_node_card(
                             "checkNodeServices",
                             &[("name", node_name)],
                         )))
-                        .hover(move |st| st.bg(p_sv.muted.opacity(0.75)))
+                        .hover(move |st| st.bg(crate::components::ghost_hover_bg(&p_sv)))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             st_svc.update(cx, |s, cx| {

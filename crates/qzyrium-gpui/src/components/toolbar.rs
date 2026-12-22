@@ -1,7 +1,10 @@
 //! Shared toolbar button, search bar, checkbox pill, and segmented tab chrome factories.
 
-use crate::components::{lucide_icon, render_checkbox_visual};
-use crate::theme::{QzyriumPalette, mix_hsla};
+use crate::components::{
+    ghost_hover_bg, lucide_icon, render_checkbox_visual, tonal_control_active_bg, tonal_control_bg,
+    tonal_control_hover_bg, tonal_track_bg,
+};
+use crate::theme::QzyriumPalette;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -17,8 +20,9 @@ pub fn toolbar_btn_el(
     icon: Option<&str>,
     content: impl IntoElement,
 ) -> Stateful<Div> {
-    let hover_bg = p.secondary;
-    let active_bg = mix_hsla(p.foreground, 0.08, p.secondary);
+    let bg = tonal_control_bg(p);
+    let hover_bg = tonal_control_hover_bg(p);
+    let active_bg = tonal_control_active_bg(p);
     let hover_fg = p.foreground;
     let icon_color = p.muted_foreground;
     div()
@@ -26,7 +30,7 @@ pub fn toolbar_btn_el(
         .h(px(32.0))
         .px(px(12.0))
         .rounded(px(10.0))
-        .bg(p.secondary.opacity(0.68))
+        .bg(bg)
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -58,15 +62,16 @@ pub fn outline_btn(
     id: impl Into<ElementId>,
     height_px: f32,
 ) -> Stateful<Div> {
-    let hover_bg = p.secondary;
-    let active_bg = mix_hsla(p.foreground, 0.08, p.secondary);
+    let bg = tonal_control_bg(p);
+    let hover_bg = tonal_control_hover_bg(p);
+    let active_bg = tonal_control_active_bg(p);
     let hover_fg = p.foreground;
     div()
         .id(id)
         .h(px(height_px))
         .px(px(12.0))
         .rounded(px(10.0))
-        .bg(p.secondary.opacity(0.65))
+        .bg(bg)
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -87,7 +92,7 @@ pub fn icon_btn(
     icon: &str,
     size_px: f32,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted.opacity(0.75);
+    let hover_bg = ghost_hover_bg(p);
     let active_bg = p.primary.opacity(0.14);
     div()
         .id(id)
@@ -133,12 +138,12 @@ pub fn toolbar_checkbox_pill(
     let hover_bg = if checked {
         p.primary.opacity(0.20)
     } else {
-        p.secondary.opacity(0.85)
+        tonal_control_hover_bg(p)
     };
     let active_bg = if checked {
         p.primary.opacity(0.26)
     } else {
-        p.secondary
+        tonal_control_active_bg(p)
     };
     let hover_fg = p.foreground;
     div()
@@ -149,7 +154,7 @@ pub fn toolbar_checkbox_pill(
         .bg(if checked {
             p.primary.opacity(0.14)
         } else {
-            p.secondary.opacity(0.55)
+            tonal_control_bg(p)
         })
         .flex()
         .items_center()
@@ -243,7 +248,7 @@ pub fn segmented_tabs(
         .p(px(3.0))
         .gap(px(3.0))
         .rounded(px(10.0))
-        .bg(p.muted.opacity(0.72))
+        .bg(tonal_track_bg(p))
         .children(items)
 }
 

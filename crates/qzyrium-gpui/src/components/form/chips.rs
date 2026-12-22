@@ -1,4 +1,7 @@
-use crate::components::{lucide_icon, render_checkbox_visual_sized};
+use crate::components::{
+    ghost_hover_bg, lucide_icon, render_checkbox_visual_sized, tonal_control_active_bg,
+    tonal_control_bg, tonal_control_hover_bg, tonal_thumb_bg,
+};
 use crate::theme::QzyriumPalette;
 use gpui::{
     App, ClickEvent, Div, ElementId, InteractiveElement, ParentElement, Stateful,
@@ -17,8 +20,8 @@ fn checkbox_chip_inner(
 ) -> Stateful<Div> {
     let hover_checked_bg = p.primary.opacity(0.20);
     let active_checked_bg = p.primary.opacity(0.26);
-    let hover_unchecked_bg = p.secondary.opacity(0.85);
-    let active_unchecked_bg = p.secondary;
+    let hover_unchecked_bg = tonal_control_hover_bg(p);
+    let active_unchecked_bg = tonal_control_active_bg(p);
     let hover_fg = p.foreground;
     div()
         .id(id)
@@ -28,7 +31,7 @@ fn checkbox_chip_inner(
         .bg(if checked {
             p.primary.opacity(0.14)
         } else {
-            p.secondary.opacity(0.55)
+            tonal_control_bg(p)
         })
         .flex()
         .items_center()
@@ -106,14 +109,15 @@ pub fn mode_card(
     } else {
         p.muted_foreground
     };
-    let hover_bg = p.card.opacity(0.45);
+    let thumb_bg = tonal_thumb_bg(p);
+    let hover_bg = ghost_hover_bg(p);
     let hover_fg = p.foreground;
     div()
         .id(id)
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(8.0))
-        .when(active, |el| el.bg(p.card))
+        .when(active, |el| el.bg(thumb_bg))
         .when(!active, |el| {
             el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         })
@@ -156,12 +160,12 @@ pub fn popover_menu_item(
     let hover_bg = if destructive {
         p.destructive.opacity(0.14)
     } else {
-        p.muted.opacity(0.70)
+        ghost_hover_bg(p)
     };
     let active_bg = if destructive {
         p.destructive.opacity(0.22)
     } else {
-        p.muted
+        tonal_control_bg(p)
     };
     div()
         .id(id)
@@ -190,8 +194,8 @@ pub fn accent_chip(
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = p.secondary.opacity(0.85);
-    let active_bg = p.secondary;
+    let hover_bg = tonal_control_hover_bg(p);
+    let active_bg = tonal_control_active_bg(p);
     let hover_fg = p.foreground;
     div()
         .id(id)
@@ -201,7 +205,7 @@ pub fn accent_chip(
         .bg(if active {
             p.primary.opacity(0.16)
         } else {
-            p.secondary.opacity(0.55)
+            tonal_control_bg(p)
         })
         .flex()
         .items_center()
@@ -253,7 +257,7 @@ pub fn pill_choice_row(
                 .bg(if active {
                     p.primary
                 } else {
-                    p.secondary.opacity(0.65)
+                    tonal_control_bg(p)
                 })
                 .text_xs()
                 .font_medium()

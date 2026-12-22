@@ -543,7 +543,7 @@ impl Render for LogsPageView {
                                             .line_height(px(19.5))
                                             .px(px(16.0))
                                             .border_b_1()
-                                            .border_color(p_c.foreground.opacity(0.05))
+                                            .border_color(p_c.foreground.opacity(0.06))
                                             .font_family(crate::theme::mono_font(cx))
                                             .text_size(px(12.0))
                                             .flex()
@@ -551,7 +551,12 @@ impl Render for LogsPageView {
                                             .gap(px(12.0))
                                             .cursor_pointer()
                                             .hover(move |st| {
-                                                st.bg(p_h.muted.opacity(0.30))
+                                                let hover_alpha = if p_h.mode == crate::theme::ThemeModeKind::Dark {
+                                                    0.06
+                                                } else {
+                                                    0.045
+                                                };
+                                                st.bg(p_h.foreground.opacity(hover_alpha))
                                             })
                                             .on_click(move |_, _, cx| {
                                                 copy_with_feedback(

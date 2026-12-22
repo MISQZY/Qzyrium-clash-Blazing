@@ -362,8 +362,9 @@ impl Render for QzyriumRootView {
                             ))
                             .when(refresh_id.is_none(), |el| el.opacity(0.4))
                             .when_some(refresh_id, |el, id| {
+                                let hover_bg = components::ghost_hover_bg(&p);
                                 el.cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted.opacity(0.75)))
+                                    .hover(move |st| st.bg(hover_bg))
                                     .on_click(move |_, _, cx| {
                                         st_header_refresh
                                             .update(cx, |s, cx| s.update_profile(id.clone(), cx))

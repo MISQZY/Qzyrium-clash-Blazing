@@ -134,7 +134,7 @@ impl SettingsPageView {
                                                 .h(px(30.0))
                                                 .px(px(10.0))
                                                 .rounded(px(10.0))
-                                                .bg(if is_rec { p.primary.opacity(0.16) } else { p.muted.opacity(0.60) })
+                                                .bg(if is_rec { p.primary.opacity(0.16) } else { crate::components::tonal_well_bg(&p) })
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()

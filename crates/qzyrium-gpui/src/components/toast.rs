@@ -193,7 +193,7 @@ pub fn render_toasts(
                 .bg(p.popover)
                 .border_1()
                 .border_color(if matches!(toast.kind, ToastKind::Info) {
-                    p.border.opacity(0.45)
+                    super::card_border_color(&p)
                 } else {
                     accent.opacity(0.30)
                 })
@@ -267,7 +267,10 @@ pub fn render_toasts(
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.muted.opacity(0.75)))
+                        .hover({
+                            let hover_bg = super::ghost_hover_bg(&p);
+                            move |s| s.bg(hover_bg)
+                        })
                         .on_click(move |_, _, cx| {
                             entity_close.update(cx, |s, cx| s.dismiss_toast(tid, cx));
                         })
@@ -298,7 +301,7 @@ pub fn render_toasts(
                             .w_full()
                             .p(px(8.0))
                             .rounded(px(8.0))
-                            .bg(p.muted.opacity(0.45))
+                            .bg(super::tonal_well_bg(&p))
                             .text_size(px(11.0))
                             .line_height(px(17.875))
                             .font_family(crate::theme::mono_font(cx))

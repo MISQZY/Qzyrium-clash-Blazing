@@ -1,5 +1,5 @@
 use super::rows::setting_row;
-use crate::components::{lucide_icon, render_checkbox_visual, render_switch_visual};
+use crate::components::{ghost_hover_bg, lucide_icon, render_checkbox_visual, render_switch_visual};
 use crate::theme::QzyriumPalette;
 use gpui::{
     App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Stateful,
@@ -93,7 +93,7 @@ pub fn disclosure_toggle(
     open: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted.opacity(0.55);
+    let hover_bg = ghost_hover_bg(p);
     div()
         .id(id)
         .flex()

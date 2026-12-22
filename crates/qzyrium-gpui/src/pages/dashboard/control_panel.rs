@@ -2,7 +2,9 @@ use super::DashboardLayout;
 use super::traffic::{render_subscription_usage, render_traffic_grid};
 use crate::components::globe::GlobeView;
 use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button_with_hover};
-use crate::components::{lucide_icon, tour_target_probe};
+use crate::components::{
+    divider_color, lucide_icon, tonal_control_bg, tonal_control_hover_bg, tour_target_probe,
+};
 use crate::format::format_duration;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, NavTab};
@@ -280,7 +282,7 @@ pub(super) fn render_control_panel(
                     )))
                     .py(px(layout.responsive(9.0, 7.0, 5.0)))
                     .border_t_1()
-                    .border_color(p.foreground.opacity(0.06))
+                    .border_color(divider_color(&p))
                     .child(
                         div()
                             .id("dashboard-support-btn")
@@ -288,7 +290,7 @@ pub(super) fn render_control_panel(
                             .h(px(layout.responsive(36.0, 32.0, 28.0)))
                             .px(px(12.0))
                             .rounded(px(12.0))
-                            .bg(p.secondary.opacity(0.65))
+                            .bg(tonal_control_bg(&p))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -296,7 +298,10 @@ pub(super) fn render_control_panel(
                             .font_medium()
                             .text_color(p.foreground)
                             .cursor_pointer()
-                            .hover(move |st| st.bg(p.secondary))
+                            .hover({
+                                let hover_bg = tonal_control_hover_bg(&p);
+                                move |st| st.bg(hover_bg)
+                            })
                             .on_click(move |_, _, cx| {
                                 if let Err(e) = support_entity
                                     .read(cx)

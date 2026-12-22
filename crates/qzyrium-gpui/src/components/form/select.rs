@@ -1,8 +1,10 @@
-use crate::components::render_emoji_text;
+use crate::components::{
+    render_emoji_text, tonal_control_active_bg, tonal_control_bg, tonal_control_hover_bg,
+};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -106,31 +108,56 @@ fn attach_select_menu<T: Clone + 'static>(
     })
 }
 
+#[derive(Clone, Copy)]
+struct TonalSelectColors {
+    rest: Hsla,
+    hover: Hsla,
+    active: Hsla,
+    fg: Hsla,
+}
+
 #[derive(IntoElement)]
-struct TonalSelectHost<F: FnOnce(&QzyriumPalette, &mut App) -> AnyElement + 'static> {
+struct TonalSelectHost<F: FnOnce(TonalSelectColors, &mut App) -> AnyElement + 'static> {
     build: F,
 }
 
-impl<F: FnOnce(&QzyriumPalette, &mut App) -> AnyElement + 'static> RenderOnce
+impl<F: FnOnce(TonalSelectColors, &mut App) -> AnyElement + 'static> RenderOnce
     for TonalSelectHost<F>
 {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = cx.palette().clone();
-        (self.build)(&p, cx)
+        let colors = {
+            let p = cx.palette();
+            TonalSelectColors {
+                rest: tonal_control_bg(p),
+                hover: tonal_control_hover_bg(p),
+                active: tonal_control_active_bg(p),
+                fg: p.foreground,
+            }
+        };
+        (self.build)(colors, cx)
     }
 }
 
-fn tonal_select_button(id: impl Into<ElementId>, p: &QzyriumPalette, cx: &App) -> Button {
+fn tonal_select_button(
+    id: impl Into<ElementId>,
+    colors: TonalSelectColors,
+    disabled: bool,
+    cx: &App,
+) -> Button {
     let variant = ButtonCustomVariant::new(cx)
-        .color(p.secondary.opacity(0.85))
-        .foreground(p.foreground)
-        .hover(p.muted)
-        .active(crate::theme::mix_hsla(p.muted, 0.85, p.background));
+        .color(colors.rest)
+        .foreground(colors.fg)
+        .hover(colors.hover)
+        .active(colors.active);
     Button::new(id)
         .xsmall()
         .custom(variant)
+        // `ButtonVariant::Custom` paints resting color at 20% opacity; apply full tonal fill explicitly.
+        .bg(colors.rest)
+        .text_color(colors.fg)
         .rounded(px(10.0))
         .border_0()
+        .when(disabled, |b| b.opacity(0.55))
 }
 
 /// Dropdown select factory with optional leading icons per item, neutral trigger text,
@@ -157,8 +184,8 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
         })
         .collect();
     TonalSelectHost {
-        build: move |palette, cx| {
-            let btn = tonal_select_button(id, palette, cx)
+        build: move |colors, cx| {
+            let btn = tonal_select_button(id, colors, false, cx)
                 .w(px(220.))
                 .h(px(32.))
                 .px(px(10.))
@@ -311,8 +338,8 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
         .collect();
     let id = id.into();
     TonalSelectHost {
-        build: move |palette, cx| {
-            let btn = tonal_select_button(id, palette, cx)
+        build: move |colors, cx| {
+            let btn = tonal_select_button(id, colors, cfg.disabled, cx)
                 .h(cfg.height)
                 .px(px(10.))
                 .dropdown_caret(true)
@@ -382,8 +409,8 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
     let on_select = Rc::new(on_select);
     let trigger = render_emoji_text(&trigger_label, &emoji_paths, 13.0);
     TonalSelectHost {
-        build: move |palette, cx| {
-            let btn = tonal_select_button(id, palette, cx)
+        build: move |colors, cx| {
+            let btn = tonal_select_button(id, colors, cfg.disabled, cx)
                 .h(cfg.height)
                 .px(px(10.))
                 .dropdown_caret(true);

@@ -535,7 +535,7 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                 .gap(px(2.0))
                 .p(px(3.0))
                 .rounded(px(9.0))
-                .bg(p.muted.opacity(0.72))
+                .bg(super::tonal_track_bg(p))
                 .when(frame.compact_vertical, |r| r.flex_col())
                 .relative()
                 .child(tour_target_probe("routing", frame.tour_open))
@@ -561,7 +561,7 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                             .w(px(32.0))
                             .h(px(28.0))
                             .rounded(px(7.0))
-                            .bg(p.card),
+                            .bg(super::tonal_thumb_bg(p)),
                     )
                 })
                 .child(render_mode_btn(
