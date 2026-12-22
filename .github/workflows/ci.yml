@@ -47,6 +47,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-checks
+      - name: Verify shared assets and Android strings.xml parity
+        run: python scripts/check-assets.py
       - name: Report formatting differences
         continue-on-error: true
         run: cargo fmt --all -- --check
