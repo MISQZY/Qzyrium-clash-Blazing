@@ -82,6 +82,16 @@ internal object ProxyDelayTestPlanner {
             if (member.uppercase() in BUILTIN_TARGETS) continue
             val nested = allGroupsByName[member]
             if (nested != null) {
+                val nestedUrl = nested.testUrl?.trim()?.takeIf { it.isNotEmpty() } ?: effectiveUrl
+                val nestedExpected = nested.expectedStatus?.trim()?.takeIf { it.isNotEmpty() } ?: effectiveExpected
+                out.add(
+                    DelayProbeKey(
+                        nodeName = member,
+                        testUrl = nestedUrl,
+                        timeoutMs = timeoutMs,
+                        expectedStatus = nestedExpected,
+                    ),
+                )
                 collectGroupProbes(
                     group = nested,
                     allGroupsByName = allGroupsByName,

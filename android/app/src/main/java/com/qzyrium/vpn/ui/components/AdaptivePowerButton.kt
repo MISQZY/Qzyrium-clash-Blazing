@@ -17,6 +17,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -42,6 +45,11 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -281,39 +289,32 @@ private class CachedPowerButtonBitmap {
         }
 
         paint.style = Paint.Style.STROKE
-        paint.strokeCap = Paint.Cap.ROUND
         val arcRadius = (btnRadius - (d * 0.014f).coerceAtLeast(1.0f)).coerceAtLeast(2.0f)
-        val startRad = (148.0 * PI / 180.0).toFloat()
-        val endRad = (312.0 * PI / 180.0).toFloat()
+        val bloomR = (arcRadius - (d * 0.015f).coerceAtLeast(0.8f)).coerceAtLeast(1.0f)
+        val coreArcBounds = RectF(cx - arcRadius, cy - arcRadius, cx + arcRadius, cy + arcRadius)
+        val bloomArcBounds = RectF(cx - bloomR, cy - bloomR, cx + bloomR, cy + bloomR)
+        val startDeg = 148f
+        val endDeg = 312f
         val steps = if (d >= 120f) 44 else 28
-        val stepAngle = (endRad - startRad) / steps.toFloat()
+        val stepDeg = (endDeg - startDeg) / steps.toFloat()
 
         for (i in 0 until steps) {
             val t = (i + 0.5f) / steps.toFloat()
             val bell = sin(PI * t).toFloat().coerceAtLeast(0f).pow(1.65f)
             if (bell < 0.02f) continue
 
-            val a0 = startRad + i * stepAngle
-            val a1 = a0 + stepAngle * 1.14f
-            val x0 = cx + arcRadius * cos(a0)
-            val y0 = cy + arcRadius * sin(a0)
-            val x1 = cx + arcRadius * cos(a1)
-            val y1 = cy + arcRadius * sin(a1)
+            val segStartDeg = startDeg + i * stepDeg
+            val isEndpoint = i == 0 || i == steps - 1
+            val segSweepDeg = if (isEndpoint) stepDeg else stepDeg * 1.12f
+            paint.strokeCap = if (isEndpoint) Paint.Cap.ROUND else Paint.Cap.BUTT
 
             if (bloomAlpha > 0.01f) {
-                val bloomR = (arcRadius - (d * 0.015f).coerceAtLeast(0.8f)).coerceAtLeast(1.0f)
                 paint.color = arcColor.copy(alpha = bell * bloomAlpha * 0.18f).toArgb()
                 paint.strokeWidth = (d * 0.072f).coerceAtLeast(3.2f)
-                canvas.drawLine(
-                    cx + bloomR * cos(a0),
-                    cy + bloomR * sin(a0),
-                    cx + bloomR * cos(a1),
-                    cy + bloomR * sin(a1),
-                    paint,
-                )
+                canvas.drawArc(bloomArcBounds, segStartDeg, segSweepDeg, false, paint)
                 paint.color = arcColor.copy(alpha = bell * bloomAlpha * 0.48f).toArgb()
                 paint.strokeWidth = (d * 0.036f).coerceAtLeast(2.0f)
-                canvas.drawLine(x0, y0, x1, y1, paint)
+                canvas.drawArc(coreArcBounds, segStartDeg, segSweepDeg, false, paint)
             }
 
             val coreW = (d * 0.021f).coerceAtLeast(1.3f) * (0.45f + 0.55f * bell)
@@ -324,7 +325,7 @@ private class CachedPowerButtonBitmap {
             }
             paint.color = coreCol.copy(alpha = bell * coreAlpha).toArgb()
             paint.strokeWidth = coreW
-            canvas.drawLine(x0, y0, x1, y1, paint)
+            canvas.drawArc(coreArcBounds, segStartDeg, segSweepDeg, false, paint)
         }
         canvas.restore()
 
@@ -403,6 +404,8 @@ fun DesktopPowerButton(
     val focusedState = remember { mutableStateOf(false) }
     val pointerHoveredState = remember { mutableStateOf(false) }
     val pointerPressedState = remember { mutableStateOf(false) }
+    val keyPressedState = remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
 
     val running = state == VpnConnectionState.CONNECTED
     val switching = state == VpnConnectionState.CONNECTING
@@ -425,9 +428,9 @@ fun DesktopPowerButton(
     val pressTState = remember { mutableFloatStateOf(0f) }
     val rimAngleState = remember { mutableFloatStateOf(POWER_REST_ARC_ANGLE) }
 
-    val interactionActive = !switching && (focusedState.value || pointerHoveredState.value || pointerPressedState.value)
+    val interactionActive = !switching && (focusedState.value || pointerHoveredState.value || pointerPressedState.value || keyPressedState.value)
     motion.active = interactionActive
-    motion.pressed = !switching && pointerPressedState.value
+    motion.pressed = !switching && (pointerPressedState.value || keyPressedState.value)
     if (!interactionActive) {
         motion.targetAngle = POWER_REST_ARC_ANGLE
     }
@@ -448,7 +451,13 @@ fun DesktopPowerButton(
             var lastNanos = 0L
             while (true) {
                 val animAllowed = powerAnimatorsEnabled(context.applicationContext)
-                val needsFrame = abs((if (motion.active) 1f else 0f) - motion.hoverT) > 0.003f ||
+                val tvFocusOrbiting = animAllowed &&
+                    !switching &&
+                    focusedState.value &&
+                    !pointerHoveredState.value &&
+                    !pointerPressedState.value
+                val needsFrame = tvFocusOrbiting ||
+                    abs((if (motion.active) 1f else 0f) - motion.hoverT) > 0.003f ||
                     abs((if (motion.pressed) 1f else 0f) - motion.pressT) > 0.003f ||
                     abs(wrapAngleDiff(motion.targetAngle - motion.rimAngle)) > 0.004f
                 if (!needsFrame) {
@@ -459,6 +468,9 @@ fun DesktopPowerButton(
                 withFrameNanos { frameNanos ->
                     val dt = if (lastNanos == 0L) 0.016f else ((frameNanos - lastNanos) / 1_000_000_000f)
                     lastNanos = frameNanos
+                    if (tvFocusOrbiting) {
+                        motion.targetAngle = wrapAngleDiff(motion.targetAngle + dt.coerceIn(0.001f, 0.05f) * 0.65f)
+                    }
                     stepPowerButtonMotion(motion, dt, animAllowed)
                     hoverTState.floatValue = motion.hoverT
                     pressTState.floatValue = motion.pressT
@@ -501,6 +513,7 @@ fun DesktopPowerButton(
     val dynPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val dynClipPath = remember { AndroidPath() }
     val dynArcRect = remember { RectF() }
+    val dynBloomArcRect = remember { RectF() }
     val glowHolder = remember { CachedGlowBitmapHolder() }
     DisposableEffect(Unit) {
         onDispose { glowHolder.clear() }
@@ -509,8 +522,8 @@ fun DesktopPowerButton(
 
     Box(
         modifier = modifier
-            .size(buttonSize + 20.dp)
-            .graphicsLayer {}
+            .size(buttonSize + if (isLargeButton) 36.dp else 20.dp)
+            .graphicsLayer { clip = false }
             .drawWithCache {
                 val cached = bitmapCache.getOrRender(
                     w = this.size.width.toInt(),
@@ -535,17 +548,16 @@ fun DesktopPowerButton(
                 val cx = this.size.width * 0.5f
                 val cy = this.size.height * 0.5f
                 val center = Offset(cx, cy)
-                val scale = (d / 136f).coerceIn(0.24f, 1.2f)
+                val scale = (buttonSize.value / 136f).coerceIn(0.24f, 1.2f)
                 val iconRBase = d * 0.21f
                 val iconSwBase = (d * 0.056f).coerceAtLeast(2.4f)
                 val spinTopLeft = Offset(cx - iconRBase, cy - iconRBase)
                 val spinSize = Size(iconRBase * 2f, iconRBase * 2f)
                 val outerStroke = Stroke(width = iconSwBase * 1.8f, cap = StrokeCap.Round)
                 val innerStroke = Stroke(width = iconSwBase, cap = StrokeCap.Round)
-                val focusRingStroke = Stroke(width = 2.dp.toPx())
-                val focusRingRadius = btnRadius + 4.dp.toPx()
+                val focusRingStroke = Stroke(width = 1.5.dp.toPx())
+                val focusRingRadius = btnRadius + 2.dp.toPx()
                 val focusRingColor = if (running) c.foreground.copy(alpha = 0.85f) else accent.copy(alpha = 0.90f)
-                val focusFaceTint = accent.copy(alpha = if (c.isDark) 0.10f else 0.08f)
 
                 onDrawBehind {
                     val ht = hoverTState.floatValue
@@ -600,7 +612,7 @@ fun DesktopPowerButton(
                                 val orbitOffset = (7f * scale * this.density).coerceIn(4f * this.density, 8.5f * this.density) *
                                     (0.55f + 0.45f * ht) - 1.5f * scale * pt * this.density
                                 val orbitR = btnRadius + orbitOffset
-                                val baseDotR = (1.35f * scale * this.density).coerceIn(0.95f * this.density, 2.2f * this.density)
+                                val baseDotR = (1.35f * scale * this.density).coerceIn(0.95f * this.density, 1.55f * this.density)
                                 dynPaint.reset()
                                 dynPaint.isAntiAlias = true
                                 dynPaint.style = Paint.Style.FILL
@@ -687,12 +699,14 @@ fun DesktopPowerButton(
                             }
 
                             dynPaint.style = Paint.Style.STROKE
-                            dynPaint.strokeCap = Paint.Cap.ROUND
                             val arcRadius = (drawRadius - (d * 0.014f).coerceAtLeast(1.0f)).coerceAtLeast(2.0f)
-                            val halfSpanRad = (halfSpanDeg * PI / 180.0).toFloat()
-                            val startRad = rimAngle - halfSpanRad
+                            val bloomR = (arcRadius - (d * 0.015f).coerceAtLeast(0.8f)).coerceAtLeast(1.0f)
+                            dynArcRect.set(cx - arcRadius, cy - arcRadius, cx + arcRadius, cy + arcRadius)
+                            dynBloomArcRect.set(cx - bloomR, cy - bloomR, cx + bloomR, cy + bloomR)
+                            val rimAngleDeg = (rimAngle * 180.0 / PI).toFloat()
+                            val startDeg = rimAngleDeg - halfSpanDeg
                             val steps = if (d >= 120f) 40 else 26
-                            val stepAngle = (halfSpanRad * 2f) / steps.toFloat()
+                            val stepDeg = (halfSpanDeg * 2f) / steps.toFloat()
                             val whiteMix = ((if (c.isDark) 0.52f else 0.30f) + whiteMixBoost).coerceAtMost(0.82f)
 
                             for (i in 0 until steps) {
@@ -700,27 +714,18 @@ fun DesktopPowerButton(
                                 val bell = sin(PI * t).toFloat().coerceAtLeast(0f).pow(1.65f)
                                 if (bell < 0.02f) continue
 
-                                val a0 = startRad + i * stepAngle
-                                val a1 = a0 + stepAngle * 1.16f
-                                val x0 = cx + arcRadius * cos(a0)
-                                val y0 = cy + arcRadius * sin(a0)
-                                val x1 = cx + arcRadius * cos(a1)
-                                val y1 = cy + arcRadius * sin(a1)
+                                val segStartDeg = startDeg + i * stepDeg
+                                val isEndpoint = i == 0 || i == steps - 1
+                                val segSweepDeg = if (isEndpoint) stepDeg else stepDeg * 1.12f
+                                dynPaint.strokeCap = if (isEndpoint) Paint.Cap.ROUND else Paint.Cap.BUTT
 
                                 if (bloomAlpha > 0.02f && bell * bloomAlpha >= 0.04f) {
-                                    val bloomR = (arcRadius - (d * 0.015f).coerceAtLeast(0.8f)).coerceAtLeast(1.0f)
                                     dynPaint.color = arcColor.copy(alpha = (bell * bloomAlpha * 0.18f).coerceAtMost(1f)).toArgb()
                                     dynPaint.strokeWidth = (d * 0.072f).coerceAtLeast(3.2f)
-                                    nc.drawLine(
-                                        cx + bloomR * cos(a0),
-                                        cy + bloomR * sin(a0),
-                                        cx + bloomR * cos(a1),
-                                        cy + bloomR * sin(a1),
-                                        dynPaint,
-                                    )
+                                    nc.drawArc(dynBloomArcRect, segStartDeg, segSweepDeg, false, dynPaint)
                                     dynPaint.color = arcColor.copy(alpha = (bell * bloomAlpha * 0.48f).coerceAtMost(1f)).toArgb()
                                     dynPaint.strokeWidth = (d * 0.036f).coerceAtLeast(2.0f)
-                                    nc.drawLine(x0, y0, x1, y1, dynPaint)
+                                    nc.drawArc(dynArcRect, segStartDeg, segSweepDeg, false, dynPaint)
                                 }
 
                                 val coreW = (d * 0.021f).coerceAtLeast(1.3f) * (0.45f + 0.55f * bell)
@@ -731,7 +736,7 @@ fun DesktopPowerButton(
                                 }
                                 dynPaint.color = coreCol.copy(alpha = (bell * coreAlpha).coerceAtMost(1f)).toArgb()
                                 dynPaint.strokeWidth = coreW
-                                nc.drawLine(x0, y0, x1, y1, dynPaint)
+                                nc.drawArc(dynArcRect, segStartDeg, segSweepDeg, false, dynPaint)
                             }
                             nc.restore()
 
@@ -770,14 +775,7 @@ fun DesktopPowerButton(
                         }
                     }
 
-                    if (focusedState.value) {
-                        if (!switching) {
-                            drawCircle(
-                                color = focusFaceTint,
-                                radius = btnRadius,
-                                center = center,
-                            )
-                        }
+                    if (focusedState.value && !isLargeButton) {
                         drawCircle(
                             color = focusRingColor,
                             radius = focusRingRadius,
@@ -885,10 +883,41 @@ fun DesktopPowerButton(
                     contentDescription = toggleDesc
                     role = Role.Button
                 }
-                .dpadClickable(
+                .onPreviewKeyEvent { event ->
+                    val isConfirmKey = event.key == Key.DirectionCenter ||
+                        event.key == Key.Enter ||
+                        event.key == Key.NumPadEnter
+                    if (isConfirmKey) {
+                        when (event.type) {
+                            KeyEventType.KeyDown -> {
+                                if (!keyPressedState.value) {
+                                    keyPressedState.value = true
+                                    wakeChannel.trySend(Unit)
+                                }
+                            }
+                            KeyEventType.KeyUp -> {
+                                if (keyPressedState.value) {
+                                    keyPressedState.value = false
+                                    wakeChannel.trySend(Unit)
+                                }
+                            }
+                        }
+                    }
+                    false
+                }
+                .onFocusChanged { focusState ->
+                    val focused = focusState.isFocused || focusState.hasFocus
+                    focusedState.value = focused
+                    if (!focused) {
+                        keyPressedState.value = false
+                    }
+                    wakeChannel.trySend(Unit)
+                }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
                     // Stay enabled during CONNECTING so tapping cancels a stalled connection and TV focus never ejects.
                     enabled = true,
-                    onFocusChange = { focusedState.value = it },
                     onClick = onClick,
                 ),
         )

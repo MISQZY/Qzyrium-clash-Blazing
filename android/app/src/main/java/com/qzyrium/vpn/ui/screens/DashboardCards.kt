@@ -435,7 +435,8 @@ internal fun GlobeRoutesFooter(
     } else {
         Column(
             modifier = modifier
-                .widthIn(max = 360.dp)
+                .widthIn(max = 340.dp)
+                .fillMaxWidth()
                 .heightIn(max = 114.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -460,7 +461,7 @@ internal fun GlobeRoutesFooter(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
         }
@@ -480,12 +481,12 @@ private fun GlobeRoutePill(
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     val bg = if (active) mixColor(c.primary, 0.12f, c.card) else c.card.copy(alpha = 0.92f)
-    val borderColor = if (active || focused) c.primary.copy(alpha = 0.50f) else cardBorderColor(c)
+    val borderColor = if (active || focused) c.primary.copy(alpha = 0.45f) else cardBorderColor(c)
     val msUnit = resStr(R.string.adaptive_indicators_ms)
 
     Row(
         modifier = modifier
-            .then(if (compact) Modifier.widthIn(max = 220.dp) else Modifier)
+            .then(if (compact) Modifier.widthIn(max = 220.dp) else Modifier.heightIn(min = 32.dp))
             .dpadFocusableSurface(
                 focused = focused,
                 shape = shape,
@@ -503,7 +504,7 @@ private fun GlobeRoutePill(
     ) {
         Box(
             modifier = Modifier
-                .size(6.dp)
+                .size(5.dp)
                 .clip(CircleShape)
                 .background(dotColor),
         )

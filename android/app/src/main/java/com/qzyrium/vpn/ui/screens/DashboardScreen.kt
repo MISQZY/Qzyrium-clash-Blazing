@@ -245,7 +245,7 @@ private fun DashboardScreenContent(
                     powerPreviewActive = powerPreviewActive,
                     reservedEndDp = reservedEnd,
                     reservedTopDp = 56.dp,
-                    reservedBottomDp = if (slice.connected && hasRoutes) 84.dp else 16.dp,
+                    reservedBottomDp = 16.dp,
                     modifier = Modifier.fillMaxSize(),
                 )
 

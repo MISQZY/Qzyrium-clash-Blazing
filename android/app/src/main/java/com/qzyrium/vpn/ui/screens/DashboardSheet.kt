@@ -157,7 +157,8 @@ internal fun PhoneDashboardSheetLayout(
             }
         }
 
-        // Full-bleed 3D Globe so deep pinch-to-zoom expands seamlessly behind the bottom sheet
+        // Full-bleed 3D Globe so deep pinch-to-zoom expands seamlessly behind the bottom sheet.
+        // Keep reservedBottomDp constant so the planet never shifts when routes appear/disappear.
         QzyriumGlobe(
             connected = slice.connected,
             globeLocations = slice.globeLocations,
@@ -166,7 +167,7 @@ internal fun PhoneDashboardSheetLayout(
             twinkleEnabled = slice.globeTwinkle,
             highlightedRouteId = highlightedRouteId,
             powerPreviewActive = powerPreviewActive,
-            reservedBottomDp = minPanelHeight + if (slice.connected && slice.globeLocations.routes.isNotEmpty()) 40.dp else 0.dp,
+            reservedBottomDp = minPanelHeight,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -178,7 +179,7 @@ internal fun PhoneDashboardSheetLayout(
         }
         val bodyScrollState = rememberScrollState()
 
-        // Horizontal globe route pills (or quiet status note) sitting cleanly above the collapsed sheet
+        // Vertical globe route cards (matching Desktop globe_footer.rs) floating above the collapsed sheet
         val hasRoutes = slice.globeLocations.routes.isNotEmpty() || slice.globeLocations.pendingNodes.isNotEmpty()
         val noteText = globeStatusNoteText(slice.globeLocations.statusNote)
         if (isCollapsedLayerVisible && (slice.connected && hasRoutes || !noteText.isNullOrBlank())) {
@@ -186,7 +187,7 @@ internal fun PhoneDashboardSheetLayout(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(bottom = minPanelHeight + 8.dp)
+                    .padding(start = 12.dp, end = 12.dp, bottom = minPanelHeight + 8.dp)
                     .graphicsLayer {
                         val p = sheetProgress.floatValue
                         alpha = (1f - p * 2.2f).coerceIn(0f, 1f)
@@ -199,7 +200,7 @@ internal fun PhoneDashboardSheetLayout(
                         pendingNodes = slice.globeLocations.pendingNodes,
                         highlightedRouteId = highlightedRouteId,
                         onToggleRoute = onToggleHighlightRoute,
-                        horizontal = true,
+                        horizontal = false,
                     )
                 } else if (!noteText.isNullOrBlank()) {
                     Text(

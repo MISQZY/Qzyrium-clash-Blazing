@@ -152,4 +152,23 @@ class ProxyDelayTestRunnerTest {
         assertTrue("Expected in-flight probe cancellation", cancelled.get())
         assertTrue("Expected remaining probes not started, got ${started.get()}", started.get() <= 4)
     }
+
+    @Test
+    fun nestedProxyGroupsProbeBothSubGroupsAndLeafNodes() {
+        val vpn = ProxyGroup(name = "VPN", type = "Selector", all = listOf("Auto", "Germany", "DIRECT"))
+        val auto = ProxyGroup(name = "Auto", type = "URLTest", all = listOf("EU-1", "EU-2"))
+        val germany = ProxyGroup(name = "Germany", type = "Fallback", all = listOf("EU-2", "REJECT"))
+        val byName = listOf(vpn, auto, germany).associateBy { it.name }
+
+        val (probes, reqs) = ProxyDelayTestPlanner.planForGroups(
+            targetGroups = listOf(vpn),
+            allGroupsByName = byName,
+            defaultTestUrl = "https://www.gstatic.com/generate_204",
+            timeoutMs = 5000,
+        )
+
+        val names = probes.map { it.nodeName }.toSet()
+        assertEquals(setOf("Auto", "Germany", "EU-1", "EU-2"), names)
+        assertEquals(setOf("Auto", "Germany", "EU-1", "EU-2"), reqs["VPN"]?.map { it.nodeName }?.toSet())
+    }
 }

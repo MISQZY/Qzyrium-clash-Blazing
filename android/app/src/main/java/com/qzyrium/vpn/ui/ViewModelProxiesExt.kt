@@ -6,6 +6,7 @@ import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.VpnConnectionState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -98,6 +99,19 @@ private fun QzyriumViewModel.applyProxyDelayResults(
                     val existing = this[nodeName] ?: ProxyNodeInfo(name = nodeName)
                     this[nodeName] = existing.copy(delay = delay)
                 }
+                // Propagate fresh positive leaf delays upward to nested groups whose active member
+                // was tested when Mihomo didn't return a positive delay directly for the group.
+                for (group in cur.proxyGroups) {
+                    val curNow = group.now
+                    if (curNow.isBlank()) continue
+                    val direct = results[group.name]
+                    if (direct != null && direct > 0) continue
+                    val leafDelay = results[curNow] ?: this[curNow]?.delay ?: continue
+                    if (leafDelay > 0 && curNow in results) {
+                        val existingGroupNode = this[group.name] ?: ProxyNodeInfo(name = group.name, type = group.type)
+                        this[group.name] = existingGroupNode.copy(delay = leafDelay)
+                    }
+                }
             }
         }
         cur.copy(
@@ -105,6 +119,9 @@ private fun QzyriumViewModel.applyProxyDelayResults(
             testingGroups = if (finishedGroups.isNotEmpty()) cur.testingGroups - finishedGroups else cur.testingGroups,
             manualDelayProbeCount = manualDelayProbeCount.get(),
         )
+    }
+    if (finishedGroups.isNotEmpty()) {
+        recomputeGlobeLocations()
     }
 }
 
@@ -173,7 +190,7 @@ internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
     )
 
     lateinit var job: Job
-    job = viewModelScope.launch {
+    job = viewModelScope.launch(start = CoroutineStart.LAZY) {
         _uiState.update { it.copy(testingGroups = it.testingGroups + groupName) }
         try {
             proxyDelayRunner.runProbes(
@@ -203,6 +220,7 @@ internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
         }
     }
     groupDelayJobs.put(groupName, job)?.cancel()
+    job.start()
 }
 
 internal fun QzyriumViewModel.performTestAllGroupsDelays() {
@@ -232,7 +250,7 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
     )
 
     lateinit var job: Job
-    job = viewModelScope.launch {
+    job = viewModelScope.launch(start = CoroutineStart.LAZY) {
         _uiState.update {
             it.copy(
                 testingAllGroups = true,
@@ -275,6 +293,7 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
         }
     }
     allGroupsDelayJob = job
+    job.start()
 }
 
 internal fun QzyriumViewModel.refreshLiveProxiesWithRetry() {

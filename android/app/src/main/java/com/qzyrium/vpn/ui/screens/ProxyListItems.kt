@@ -335,7 +335,7 @@ private fun GroupPingButton(
     val onClick = remember(groupName, onTestGroup) {
         { onTestGroup(groupName) }
     }
-    val baseMod = Modifier.size(if (isTv) 40.dp else 34.dp)
+    val baseMod = Modifier.size(40.dp)
     val interactiveMod = if (isTv) {
         baseMod
             .dpadFocusableSurface(
