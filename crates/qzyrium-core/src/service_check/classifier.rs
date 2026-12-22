@@ -137,7 +137,8 @@ pub fn classify_service_check_response(
     final_url: &str,
     region_hint: Option<String>,
 ) -> ClassifiedServiceCheck {
-    let body_lower = body.to_ascii_lowercase();
+    let body_lower_cell = std::cell::OnceCell::<String>::new();
+    let get_body_lower = || body_lower_cell.get_or_init(|| body.to_ascii_lowercase()).as_str();
     let kind = target.kind.as_deref().unwrap_or("http");
     let mut needs_netflix_originals_probe = false;
 
@@ -209,7 +210,7 @@ pub fn classify_service_check_response(
                     preset,
                     code,
                     body,
-                    &body_lower,
+                    get_body_lower(),
                     final_url,
                     &target.expected,
                     region_hint,
@@ -223,7 +224,7 @@ pub fn classify_service_check_response(
                     Some(format!("HTTP {}", code)),
                     region_hint,
                 )
-            } else if code == 429 || is_challenge_body(&body_lower) {
+            } else if code == 429 || is_challenge_body(get_body_lower()) {
                 ("challenged".into(), Some("CAPTCHA".into()), region_hint)
             } else if code == 403 || code == 451 {
                 ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)

@@ -196,7 +196,12 @@ fn decode_header_text(raw: &str) -> String {
             return decoded.trim().to_string();
         }
     }
-    decode_url(trimmed).trim().to_string()
+    decode_url(trimmed)
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn header_str(headers: &HeaderMap, names: &[&str]) -> Option<String> {
@@ -292,7 +297,8 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
         .map(|hours| hours.clamp(1, 720).saturating_mul(60)); // Mihomo/Clash header is in hours -> minutes
 
     let profile_logo = header_str(headers, &["profile-logo", "x-profile-logo"]).filter(|u| {
-        u.starts_with("https://") || u.starts_with("http://") || u.starts_with("data:image/")
+        let lower = u.to_ascii_lowercase();
+        lower.starts_with("https://") || lower.starts_with("data:image/")
     });
 
     let profile_background = header_str(
@@ -317,9 +323,8 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
         .map(|s| decode_header_text(&s))
         .filter(|s| !s.is_empty());
 
-    let support_url = header_str(headers, &["support-url", "profile-web-page-url"]).filter(|u| {
-        u.starts_with("https://") || u.starts_with("http://") || u.starts_with("tg://")
-    });
+    let support_url = header_str(headers, &["support-url", "profile-web-page-url"])
+        .filter(|u| crate::net::validate_external_open_url(u).is_ok());
 
     let display_mode = header_str(
         headers,

@@ -75,8 +75,8 @@ pub fn emoji_cache_path(emoji: &str, emoji_dir: &Path) -> PathBuf {
 /// Download and cache a Twemoji SVG glyph matching Electron `lib/emoji.ts`.
 pub async fn download_emoji_svg(emoji: &str, emoji_dir: &Path) -> Result<PathBuf> {
     let hex = emoji_hex_id(emoji);
-    if hex.is_empty() {
-        bail!("Empty emoji codepoints");
+    if hex.is_empty() || hex.len() > 64 {
+        bail!("Invalid or overlong emoji codepoint sequence");
     }
     let dest = emoji_dir.join(format!("{}.svg", hex));
     if dest.exists()

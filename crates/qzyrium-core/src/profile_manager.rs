@@ -200,13 +200,15 @@ impl ProfileManager {
             let (content, fetched_meta) = self.fetch_remote_subscription(url, &opts).await?;
             meta = fetched_meta;
             content
-        } else {
+        } else if dto.profile_type == "local" {
             let raw = dto.content.unwrap_or_default();
             if raw.trim().is_empty() {
                 "proxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nrules:\n  - MATCH,DIRECT\n".to_string()
             } else {
                 convert_subscription(&raw)?
             }
+        } else {
+            bail!("Unsupported profile type: {}", dto.profile_type);
         };
 
         let explicit_name = dto
@@ -566,6 +568,30 @@ impl ProfileManager {
     }
 
     pub async fn update_profile_item(&self, mut updated: ProfileItem) -> Result<ProfileItem> {
+        if !matches!(updated.profile_type.as_str(), "remote" | "local") {
+            bail!("Unsupported profile type: {}", updated.profile_type);
+        }
+        if updated.profile_type == "remote" {
+            if let Some(ref url) = updated.url {
+                let parsed = reqwest::Url::parse(url.trim()).context("Invalid profile URL")?;
+                if !matches!(parsed.scheme(), "http" | "https")
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                {
+                    bail!("Profile URL must be http:// or https:// without embedded credentials");
+                }
+            }
+        }
+        if let Some(ref s) = updated.support_url {
+            if !s.trim().is_empty() {
+                crate::net::validate_external_open_url(s)?;
+            }
+        }
+        if let Some(ref h) = updated.home_url {
+            if !h.trim().is_empty() {
+                crate::net::validate_external_open_url(h)?;
+            }
+        }
         let id = updated.id.clone();
         self.mutate_profile(&id, move |profile| {
             if updated.name != profile.name && updated.name_source == profile.name_source {

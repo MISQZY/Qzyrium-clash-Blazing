@@ -3,16 +3,23 @@
 use crate::net::format_host_port;
 use anyhow::{bail, Result};
 
+fn sanitize_pac_host(host: &str) -> &str {
+    let trimmed = host.trim();
+    if !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+    {
+        trimmed
+    } else {
+        "127.0.0.1"
+    }
+}
+
 /// Generate a default `FindProxyForURL` script that routes `host:port` through HTTP/SOCKS5
 /// while bypassing plain hostnames and any configured wildcard patterns.
 pub fn generate_default_pac_script(host: &str, port: u16, bypass: &[String]) -> String {
-    let safe_host = host
-        .trim()
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
-        .then(|| host.trim())
-        .filter(|h| !h.is_empty())
-        .unwrap_or("127.0.0.1");
+    let safe_host = sanitize_pac_host(host);
     let conditions: Vec<String> = bypass
         .iter()
         .filter(|b| !b.is_empty() && b.as_str() != "<local>")
@@ -35,12 +42,30 @@ pub fn generate_default_pac_script(host: &str, port: u16, bypass: &[String]) -> 
 
 /// Render and validate a custom PAC script, substituting `{{host}}`, `{{port}}`, and `%mixed-port%`.
 pub fn render_custom_pac_script(template: &str, host: &str, port: u16) -> Result<String> {
+    static RE_FIND_PROXY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let trimmed_host = host.trim();
+    if trimmed_host.is_empty()
+        || !trimmed_host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+    {
+        bail!("PAC host contains invalid characters");
+    }
+    let formatted_host = if trimmed_host.contains(':') && !trimmed_host.starts_with('[') {
+        format!("[{trimmed_host}]")
+    } else {
+        trimmed_host.to_string()
+    };
     let port_str = port.to_string();
     let rendered = template
-        .replace("{{host}}", host.trim())
+        .replace("{{host}}", &formatted_host)
         .replace("{{port}}", &port_str)
         .replace("%mixed-port%", &port_str);
-    if !rendered.contains("FindProxyForURL") {
+    let re = RE_FIND_PROXY.get_or_init(|| {
+        regex::Regex::new(r"(?m)^\s*function\s+FindProxyForURL\s*\(")
+            .expect("valid FindProxyForURL regex")
+    });
+    if !re.is_match(&rendered) {
         bail!("Custom PAC script must define FindProxyForURL(url, host)");
     }
     Ok(rendered)

@@ -40,8 +40,24 @@ struct EncryptedBackupEnvelope {
 
 /// Returns `true` if `raw_json` is a Qzyrium password-encrypted backup envelope.
 pub fn is_encrypted_backup_json(raw_json: &str) -> bool {
-    if raw_json.len() > MAX_BACKUP_BYTES || !raw_json.contains(ENCRYPTED_BACKUP_FORMAT) {
+    if raw_json.len() > MAX_BACKUP_BYTES {
         return false;
+    }
+    // Fast probe on the leading/trailing envelope slice avoids a full 100 MiB JSON DOM scan
+    // on large plaintext backups while still verifying the format via serde for envelopes.
+    let mut head_len = raw_json.len().min(512);
+    while head_len > 0 && !raw_json.is_char_boundary(head_len) {
+        head_len -= 1;
+    }
+    let head = &raw_json[..head_len];
+    if !head.contains(ENCRYPTED_BACKUP_FORMAT) {
+        let mut tail_start = raw_json.len().saturating_sub(256);
+        while tail_start < raw_json.len() && !raw_json.is_char_boundary(tail_start) {
+            tail_start += 1;
+        }
+        if !raw_json[tail_start..].contains(ENCRYPTED_BACKUP_FORMAT) {
+            return false;
+        }
     }
     serde_json::from_str::<FormatProbe>(raw_json)
         .ok()

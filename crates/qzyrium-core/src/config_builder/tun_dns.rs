@@ -58,9 +58,11 @@ fn is_unsafe_dns_listen(raw: &str, strip_port_53: bool) -> bool {
             return true;
         }
         if let Ok(ip) = h.parse::<std::net::IpAddr>() {
-            if ip.is_unspecified() {
+            if !ip.is_loopback() {
                 return true;
             }
+        } else if h != "localhost" {
+            return true;
         }
     }
     false

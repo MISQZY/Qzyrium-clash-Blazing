@@ -64,13 +64,14 @@ pub fn normalize_log_level(level: &str) -> &'static str {
 /// Mirrors `QzyriumVPN/src/shared/logs.ts:parseMihomoLog`.
 pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
     static LOGFMT_RE: OnceLock<Regex> = OnceLock::new();
-    let text = clean_log_message(raw).trim().to_string();
+    let text = clean_log_message(raw);
+    let text = text.trim();
     if text.is_empty() {
         return (None, String::new());
     }
 
     if text.starts_with('{') {
-        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text)
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text)
         {
             let level = map
                 .get("level")
@@ -81,8 +82,14 @@ pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
                 .get("msg")
                 .or_else(|| map.get("payload"))
                 .and_then(|v| v.as_str())
-                .map(clean_log_message)
-                .unwrap_or(text);
+                .map(|s| {
+                    if s.bytes().any(|b| b < 0x20 || b == 0x7F) {
+                        clean_log_message(s)
+                    } else {
+                        s.to_string()
+                    }
+                })
+                .unwrap_or_else(|| text.to_string());
             return (level, msg);
         }
     }
@@ -91,7 +98,7 @@ pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
         Regex::new(r#"^(?:time="([^"]+)"\s+)?level=(\w+)\s+msg=("(?:[^"\\]|\\.)*"|.*)$"#)
             .expect("valid Mihomo logfmt regex")
     });
-    if let Some(caps) = logfmt.captures(&text) {
+    if let Some(caps) = logfmt.captures(text) {
         let level = caps.get(2).map(|m| normalize_log_level(m.as_str()));
         let raw_msg = caps.get(3).map_or("", |m| m.as_str());
         let unquoted = if raw_msg.starts_with('"') {
@@ -100,10 +107,15 @@ pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
         } else {
             raw_msg.to_string()
         };
-        return (level, clean_log_message(&unquoted));
+        let cleaned_unquoted = if unquoted.bytes().any(|b| b < 0x20 || b == 0x7F) {
+            clean_log_message(&unquoted)
+        } else {
+            unquoted
+        };
+        return (level, cleaned_unquoted);
     }
 
-    (None, text)
+    (None, text.to_string())
 }
 
 /// Heuristically detect a Mihomo/core log level from an unparsed stdout/stderr line.

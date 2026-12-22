@@ -29,10 +29,41 @@ fn is_valid_https_external_url(raw: &str) -> bool {
 
 fn is_valid_profile_logo_url(raw: &str) -> bool {
     let trimmed = raw.trim();
-    is_valid_https_external_url(trimmed)
-        || trimmed
-            .get(..11)
-            .is_some_and(|p| p.eq_ignore_ascii_case("data:image/"))
+    if is_valid_https_external_url(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("data:image/") {
+        return false;
+    }
+    // Reject inline SVG data URIs unless decoded and validated, and cap inline size (~4 MiB decoded).
+    if lower.starts_with("data:image/svg") || trimmed.len() > 6 * 1024 * 1024 {
+        return false;
+    }
+    true
+}
+
+fn sanitize_backup_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn is_valid_subscription_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "https" | "http")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || trimmed.chars().any(char::is_control)
+    {
+        return false;
+    }
+    validate_external_url(&parsed, true).is_ok()
 }
 
 fn obj_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -292,9 +323,11 @@ fn parse_desktop_settings(
 
     let mixed_port = kernel
         .and_then(|k| obj_i64(k, "mixedPort"))
+        .filter(|&p| (1..=65535).contains(&p))
         .unwrap_or(i64::from(DEFAULT_MIXED_PORT));
     let controller_port = kernel
         .and_then(|k| obj_i64(k, "controllerPort"))
+        .filter(|&p| (1..=65535).contains(&p))
         .unwrap_or(i64::from(DEFAULT_CONTROLLER_PORT));
     let allow_lan = kernel.and_then(|k| obj_bool(k, "allowLan")).unwrap_or(false);
     let ipv6 = kernel
@@ -303,16 +336,18 @@ fn parse_desktop_settings(
         .unwrap_or(false);
     let log_level = kernel
         .and_then(|k| obj_str(k, "logLevel"))
-        .unwrap_or("warning")
-        .to_string();
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "silent" | "error" | "warning" | "info" | "debug"))
+        .unwrap_or_else(|| "warning".to_string());
     let enable_tun = tun.and_then(|t| obj_bool(t, "enable")).unwrap_or(true);
     let auto_update_profiles = general
         .and_then(|g| obj_bool(g, "autoUpdateProfiles"))
         .unwrap_or(true);
     let user_agent = general
         .and_then(|g| obj_str(g, "userAgent"))
-        .unwrap_or(DEFAULT_SUBSCRIPTION_USER_AGENT)
-        .to_string();
+        .map(sanitize_backup_text)
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .unwrap_or_else(|| DEFAULT_SUBSCRIPTION_USER_AGENT.to_string());
     let delay_test_url = general
         .and_then(|g| obj_str(g, "delayTestUrl"))
         .unwrap_or(DEFAULT_DELAY_TEST_URL)
@@ -476,7 +511,7 @@ fn parse_desktop_profiles(
             .map(String::from);
         let url = obj_str(profile_obj, "url")
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| is_valid_subscription_url(s))
             .map(String::from);
         let device_status = obj_str(profile_obj, "deviceStatus")
             .map(str::trim)

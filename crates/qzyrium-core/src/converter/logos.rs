@@ -43,6 +43,9 @@ pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
     let lower = text.to_ascii_lowercase();
     if !lower.contains("<svg")
         || lower.contains("<script")
+        || lower.contains("<style")
+        || lower.contains("@import")
+        || lower.contains("url(")
         || lower.contains("javascript:")
         || lower.contains("<foreignobject")
         || lower.contains("<use")
@@ -53,6 +56,10 @@ pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
         || lower.contains("<iframe")
         || lower.contains("<object")
         || lower.contains("<embed")
+        || lower.contains("<link")
+        || lower.contains("<meta")
+        || lower.contains("<handler")
+        || lower.contains("&#")
         || lower.contains("href=")
         || lower.contains("xlink:href")
         || lower.contains("data:")
@@ -60,7 +67,7 @@ pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
         bail!("Rejected unsafe SVG payload");
     }
     let re_event = RE_EVENT_HANDLER
-        .get_or_init(|| regex::Regex::new(r"(?i)\bon[a-z]+\s*=").unwrap());
+        .get_or_init(|| regex::Regex::new(r"(?i)\b(?:on[a-z]+|src)\s*=").unwrap());
     let re_href = RE_HREF
         .get_or_init(|| regex::Regex::new(r"(?i)\b(?:xlink:)?href\s*=").unwrap());
     if re_event.is_match(&lower) || re_href.is_match(&lower) {

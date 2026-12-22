@@ -463,34 +463,40 @@ impl ActiveConfigBuilder {
         // Mirror rule-providers, proxy-providers, and geox-url GitHub URLs if enabled
         if kernel["mirrorRuleProviders"].as_bool().unwrap_or(false) {
             let raw_mirror = kernel["coreDownloadMirror"].as_str().unwrap_or("").trim();
-            let mirror = if raw_mirror.is_empty() {
-                "https://ghfast.top"
+            let mirror_opt = if raw_mirror.is_empty() {
+                Some("https://ghfast.top")
             } else if crate::settings::validate_mirror_url(raw_mirror).is_ok() {
-                raw_mirror
+                Some(raw_mirror)
             } else {
-                "https://ghfast.top"
+                tracing::warn!(
+                    mirror = %raw_mirror,
+                    "Ignoring invalid coreDownloadMirror; skipping rule/provider mirroring"
+                );
+                None
             };
-            let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
-            for section in ["rule-providers", "proxy-providers"] {
-                if let Some(providers) = doc.get_mut(section).and_then(|v| v.as_object_mut()) {
-                    for (_name, provider) in providers.iter_mut() {
-                        if let Some(rewritten) = provider
-                            .get("url")
-                            .and_then(|u| u.as_str())
-                            .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
-                        {
-                            provider["url"] = json!(rewritten);
+            if let Some(mirror) = mirror_opt {
+                let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
+                for section in ["rule-providers", "proxy-providers"] {
+                    if let Some(providers) = doc.get_mut(section).and_then(|v| v.as_object_mut()) {
+                        for (_name, provider) in providers.iter_mut() {
+                            if let Some(rewritten) = provider
+                                .get("url")
+                                .and_then(|u| u.as_str())
+                                .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
+                            {
+                                provider["url"] = json!(rewritten);
+                            }
                         }
                     }
                 }
-            }
-            if let Some(geox) = doc.get_mut("geox-url").and_then(|v| v.as_object_mut()) {
-                for (_key, val) in geox.iter_mut() {
-                    if let Some(rewritten) = val
-                        .as_str()
-                        .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
-                    {
-                        *val = json!(rewritten);
+                if let Some(geox) = doc.get_mut("geox-url").and_then(|v| v.as_object_mut()) {
+                    for (_key, val) in geox.iter_mut() {
+                        if let Some(rewritten) = val
+                            .as_str()
+                            .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
+                        {
+                            *val = json!(rewritten);
+                        }
                     }
                 }
             }

@@ -123,7 +123,10 @@ fn expand_dialer_chain(
     if path.len() == 1 {
         // A dialer may be absent from the live chain. Follow its upstreams once.
         while path.len() < 10 {
-            let Some((_, Some(upstream))) = server_map.get(path.last().unwrap()) else {
+            let Some(last) = path.last() else {
+                break;
+            };
+            let Some((_, Some(upstream))) = server_map.get(last) else {
                 break;
             };
             let leaf = resolve_leaf_node(upstream, groups, 0);
@@ -225,7 +228,7 @@ fn build_globe_routes(
         if names.len() > 1 {
             chained.extend(names.iter().copied());
         }
-        let id = serde_json::to_string(&names).unwrap();
+        let id = serde_json::to_string(&names).unwrap_or_else(|_| names.join("|"));
         if routes.iter().any(|r: &GlobeRoute| r.id == id) {
             continue;
         }

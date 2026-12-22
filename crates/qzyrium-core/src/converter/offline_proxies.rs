@@ -9,10 +9,7 @@ fn compile_proxy_filter(pattern: Option<&str>) -> Option<regex::Regex> {
     if raw.is_empty() || raw.len() > 500 {
         return None;
     }
-    let case_insensitive = raw.contains("(?i)");
-    let cleaned = raw.replace("(?i)", "");
-    RegexBuilder::new(&cleaned)
-        .case_insensitive(case_insensitive)
+    RegexBuilder::new(raw)
         .size_limit(256 * 1024)
         .build()
         .ok()

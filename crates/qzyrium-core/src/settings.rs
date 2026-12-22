@@ -311,7 +311,7 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
             if secret.trim().is_empty() || secret.len() > 256 {
                 bail!("controllerSecret must be between 1 and 256 characters");
             }
-            if secret.contains('\r') || secret.contains('\n') || secret.contains('\0') {
+            if secret.chars().any(char::is_control) {
                 bail!("controllerSecret contains invalid control characters");
             }
         }
@@ -350,8 +350,15 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
         require_u64_range(general, "connectionInterval", 250, 60000, " ms")?;
         require_u64_range(general, "maxLogs", 50, 50000, "")?;
         validate_optional_str(general, "delayTestUrl", |trimmed| {
-            if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-                bail!("delayTestUrl must start with http:// or https://");
+            let parsed = reqwest::Url::parse(trimmed)
+                .map_err(|_| anyhow::anyhow!("delayTestUrl must be a valid URL"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.host_str().is_none()
+                || trimmed.chars().any(char::is_control)
+            {
+                bail!("delayTestUrl must be a valid http:// or https:// URL without credentials");
             }
             Ok(())
         })?;
@@ -379,12 +386,26 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
                 bail!("sysProxy.host contains invalid characters");
             }
         }
+        if let Some(pac_val) = sys_proxy.get("pacScript") {
+            let Some(pac) = pac_val.as_str() else {
+                bail!("sysProxy.pacScript must be a string");
+            };
+            if pac.len() > 512 * 1024 {
+                bail!("sysProxy.pacScript exceeds 512 KiB limit");
+            }
+        }
         if let Some(bypass_val) = sys_proxy.get("bypass") {
             let Some(arr) = bypass_val.as_array() else {
                 bail!("sysProxy.bypass must be an array");
             };
-            if !arr.iter().all(|item| item.is_string()) {
-                bail!("sysProxy.bypass entries must be strings");
+            if arr.len() > 256 {
+                bail!("sysProxy.bypass exceeds 256 entries");
+            }
+            if !arr.iter().all(|item| {
+                item.as_str()
+                    .is_some_and(|s| s.len() <= 256 && !s.chars().any(char::is_control))
+            }) {
+                bail!("sysProxy.bypass entries must be valid strings");
             }
         }
     }

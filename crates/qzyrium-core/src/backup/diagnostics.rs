@@ -51,13 +51,21 @@ pub fn redact_diagnostic_text(input: &str) -> String {
             || lower.contains("\"token\":")
             || lower.contains("authorization:")
             || lower.contains("x-hwid")
+            || lower.contains("x-device-id")
+            || lower.contains("hwid=")
             || lower.contains("bearer ")
             || lower.contains("cookie:")
             || lower.contains("set-cookie:")
             || lower.contains("private-key")
+            || lower.contains("private_key")
             || lower.contains("auth-str")
+            || lower.contains("auth_str")
             || lower.contains("psk")
             || lower.contains("api_key")
+            || lower.contains("api-key")
+            || lower.contains("pwd=")
+            || lower.contains("pass=")
+            || lower.contains("session=")
         {
             out.push_str("[REDACTED LINE]\n");
         } else {
@@ -97,13 +105,18 @@ fn write_redacted_log_entry<W: Write + std::io::Seek>(
     options: SimpleFileOptions,
     logs: &[LogMessage],
 ) -> Result<()> {
-    let txt: String = logs
-        .iter()
-        .map(|l| format!("[{}] [{}] {}", l.time, l.log_type.to_uppercase(), l.payload))
-        .collect::<Vec<_>>()
-        .join("\n");
+    const MAX_EXPORT_LOG_BYTES: usize = 16 * 1024 * 1024;
+    let mut txt = String::new();
+    for l in logs.iter().rev() {
+        let line = format!("[{}] [{}] {}\n", l.time, l.log_type.to_uppercase(), l.payload);
+        if txt.len().saturating_add(line.len()) > MAX_EXPORT_LOG_BYTES {
+            break;
+        }
+        txt.push_str(&line);
+    }
+    let ordered: String = txt.lines().rev().collect::<Vec<_>>().join("\n");
     zip.start_file(filename, options)?;
-    zip.write_all(redact_diagnostic_text(&txt).as_bytes())?;
+    zip.write_all(redact_diagnostic_text(&ordered).as_bytes())?;
     Ok(())
 }
 

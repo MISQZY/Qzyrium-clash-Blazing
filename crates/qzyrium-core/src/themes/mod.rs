@@ -56,17 +56,32 @@ impl<T: JsonPack> JsonPackStore<T> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json")
-                && entry
-                    .metadata()
-                    .map(|m| m.len() as usize <= T::MAX_BYTES)
-                    .unwrap_or(false)
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(link_meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(file) = fs::File::open(&path) else {
+                continue;
+            };
+            use std::io::Read;
+            let mut raw_bytes = Vec::new();
+            if file
+                .take(T::MAX_BYTES as u64 + 1)
+                .read_to_end(&mut raw_bytes)
+                .is_err()
+                || raw_bytes.len() > T::MAX_BYTES
             {
-                if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(pack) = serde_json::from_str::<T>(&raw) {
-                        if Self::validate(&pack).is_ok() {
-                            packs.push(pack);
-                        }
+                continue;
+            }
+            if let Ok(raw) = String::from_utf8(raw_bytes) {
+                if let Ok(pack) = serde_json::from_str::<T>(&raw) {
+                    if Self::validate(&pack).is_ok() {
+                        packs.push(pack);
                     }
                 }
             }

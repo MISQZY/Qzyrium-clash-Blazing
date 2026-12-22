@@ -23,7 +23,19 @@ pub(super) async fn send_following_redirects_safe(
     initial_url: &str,
     max_redirects: usize,
 ) -> Result<reqwest::Response> {
+    send_following_redirects_impl(client, initial_url, max_redirects, true).await
+}
+
+async fn send_following_redirects_impl(
+    client: &Client,
+    initial_url: &str,
+    max_redirects: usize,
+    validate_initial: bool,
+) -> Result<reqwest::Response> {
     let mut current = reqwest::Url::parse(initial_url).context("Invalid service check URL")?;
+    if validate_initial {
+        crate::net::validate_external_url(&current, false)?;
+    }
     for hop in 0..=max_redirects {
         let resp = client.get(current.clone()).send().await?;
         if resp.status().is_redirection() {
@@ -53,7 +65,15 @@ pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
 }
 
 async fn fetch_proxy_ip_info_from_url(client: &Client, url: &str) -> Option<ProxyIpInfo> {
-    let resp = send_following_redirects_safe(client, url, MAX_CHECK_REDIRECTS)
+    fetch_proxy_ip_info_from_url_impl(client, url, true).await
+}
+
+async fn fetch_proxy_ip_info_from_url_impl(
+    client: &Client,
+    url: &str,
+    validate_initial: bool,
+) -> Option<ProxyIpInfo> {
+    let resp = send_following_redirects_impl(client, url, MAX_CHECK_REDIRECTS, validate_initial)
         .await
         .ok()?;
     let bytes = read_response_capped(resp, MAX_IP_INFO_JSON_BYTES).await.ok()?;
@@ -121,12 +141,16 @@ async fn restore_routing(
 ) {
     if let Some(prev_now) = prev_global_now {
         if !prev_now.is_empty() {
-            let _ = api.select_proxy("GLOBAL", &prev_now).await;
+            if let Err(err) = api.select_proxy("GLOBAL", &prev_now).await {
+                tracing::warn!(%err, node = %prev_now, "Failed to restore GLOBAL proxy after service check");
+            }
         }
     }
     if let Some(pm) = prev_mode {
         if pm != "global" {
-            let _ = api.patch_configs(serde_json::json!({ "mode": pm })).await;
+            if let Err(err) = api.patch_configs(serde_json::json!({ "mode": pm })).await {
+                tracing::warn!(%err, mode = %pm, "Failed to restore routing mode after service check");
+            }
         }
     }
 }
@@ -451,7 +475,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let info = fetch_proxy_ip_info_from_url(&client, &format!("http://{addr}/")).await;
+        let info = fetch_proxy_ip_info_from_url_impl(&client, &format!("http://{addr}/"), false).await;
         assert!(info.is_none(), "oversized ipwho.is JSON must be rejected");
         server.await.unwrap();
     }
@@ -489,13 +513,18 @@ mod tests {
         })
         .unwrap();
 
-        let err = send_following_redirects_safe(&client, &format!("http://{addr}/start"), MAX_CHECK_REDIRECTS)
+        let err0 = send_following_redirects_safe(&client, &format!("http://{addr}/start"), MAX_CHECK_REDIRECTS)
+            .await
+            .unwrap_err();
+        assert!(crate::net::is_security_policy_error(&err0), "expected hop-0 SSRF error, got: {err0:#}");
+
+        let err = send_following_redirects_impl(&client, &format!("http://{addr}/start"), MAX_CHECK_REDIRECTS, false)
             .await
             .unwrap_err();
         assert!(crate::net::is_security_policy_error(&err), "expected SSRF error, got: {err:#}");
 
         // Relative hop validated against non-https base URL is also rejected
-        let err2 = send_following_redirects_safe(&client, &format!("http://{addr}/loop"), MAX_CHECK_REDIRECTS)
+        let err2 = send_following_redirects_impl(&client, &format!("http://{addr}/loop"), MAX_CHECK_REDIRECTS, false)
             .await
             .unwrap_err();
         assert!(crate::net::is_security_policy_error(&err2), "expected policy error, got: {err2:#}");

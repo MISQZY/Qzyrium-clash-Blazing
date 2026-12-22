@@ -202,15 +202,29 @@ async fn check_app_update_with_client(
                 }
             });
             if let Some(sum_url) = sum_asset.and_then(|a| a["browser_download_url"].as_str()) {
-                if let Ok(resp) = client
-                    .get(sum_url)
-                    .timeout(Duration::from_secs(10))
-                    .send()
-                    .await
-                {
-                    if let Ok(resp) = resp.error_for_status() {
-                        if let Ok(bytes) = read_response_capped(resp, 64 * 1024).await {
-                            installer_sha256 = lookup_sha256_in_sums_bytes(&bytes, asset_name);
+                let _ = client;
+                if let Ok(parsed_sum_url) = reqwest::Url::parse(sum_url) {
+                    if validate_app_installer_url(&parsed_sum_url).is_ok() {
+                        if let Ok(resp) = fetch_external_safe(
+                            &parsed_sum_url,
+                            SafeFetchOpts {
+                                allow_http: false,
+                                max_redirects: 5,
+                                timeout: Duration::from_secs(10),
+                                proxy_url: None,
+                                user_agent: Some(APP_USER_AGENT),
+                            },
+                            validate_app_installer_url,
+                            |_| HeaderMap::new(),
+                        )
+                        .await
+                        {
+                            if let Ok(resp) = resp.error_for_status() {
+                                if let Ok(bytes) = read_response_capped(resp, 64 * 1024).await {
+                                    installer_sha256 =
+                                        lookup_sha256_in_sums_bytes(&bytes, asset_name);
+                                }
+                            }
                         }
                     }
                 }
@@ -337,7 +351,14 @@ pub async fn download_app_installer_with_progress(
     let filename = parsed
         .path_segments()
         .and_then(|mut s| s.next_back())
-        .filter(|n| !n.is_empty() && !n.contains("..") && target.allows_installer_filename(n))
+        .filter(|n| {
+            !n.is_empty()
+                && !n.contains("..")
+                && !n.contains(['\\', '/', ':'])
+                && !n.chars().any(char::is_control)
+                && !crate::atomic::is_windows_reserved_name(n)
+                && target.allows_installer_filename(n)
+        })
         .context("Unrecognized app installer filename")?
         .to_string();
 
@@ -350,7 +371,6 @@ pub async fn download_app_installer_with_progress(
         let dir = dest_dir_owned.clone();
         let exp = expected_owned.clone();
         async move {
-            use std::io::Write;
             let mut resp = fetch_external_safe(
                 &url,
                 SafeFetchOpts {
@@ -372,8 +392,12 @@ pub async fn download_app_installer_with_progress(
                     bail!("Installer exceeds 250 MiB size limit");
                 }
             }
-            std::fs::create_dir_all(&dir)?;
-            let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+            tokio::fs::create_dir_all(&dir).await?;
+            let dir_for_tmp = dir.clone();
+            let tmp = tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(&dir_for_tmp))
+                .await
+                .context("Installer staging task panicked")??;
+            let mut file = tokio::fs::File::from_std(tmp.as_file().try_clone()?);
             let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
             let mut written: u64 = 0;
             let mut last_pct: u8 = u8::MAX;
@@ -383,7 +407,7 @@ pub async fn download_app_installer_with_progress(
                     bail!("Installer exceeds 250 MiB size limit");
                 }
                 hasher.update(&chunk);
-                tmp.write_all(&chunk)?;
+                tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
                 if let (Some(ref cb), Some(t)) = (&progress, total) {
                     if t > 0 {
                         let pct = ((written as u128 * 100) / t as u128).min(100) as u8;
@@ -398,7 +422,8 @@ pub async fn download_app_installer_with_progress(
             if !actual.eq_ignore_ascii_case(&exp) {
                 bail!("Installer SHA-256 mismatch (expected {exp}, got {actual})");
             }
-            tmp.as_file().sync_all()?;
+            file.sync_all().await?;
+            drop(file);
             Ok::<_, anyhow::Error>(tmp)
         }
     })
@@ -408,11 +433,17 @@ pub async fn download_app_installer_with_progress(
     tokio::task::spawn_blocking(move || -> Result<()> {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            tmp_path
-                .as_file()
-                .set_permissions(std::fs::Permissions::from_mode(0o755))
-                .with_context(|| format!("Failed to chmod {}", dest_clone.display()))?;
+            let is_appimage = dest_clone
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("appimage"));
+            if is_appimage {
+                use std::os::unix::fs::PermissionsExt;
+                tmp_path
+                    .as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o755))
+                    .with_context(|| format!("Failed to chmod {}", dest_clone.display()))?;
+            }
         }
         crate::atomic::persist_with_retry(tmp_path, &dest_clone)
     })

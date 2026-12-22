@@ -145,13 +145,19 @@ pub fn sanitize_background_image_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
 
 pub(super) fn read_local_background_bytes(source: &Path) -> Result<Vec<u8>> {
     let meta = std::fs::metadata(source).context("Background image file not accessible")?;
-    if !meta.is_file() {
+    if !meta.is_file() || meta.file_type().is_symlink() {
         bail!("Selected background path is not a regular file");
     }
-    if meta.len() as usize > MAX_BACKGROUND_BYTES {
+    use std::io::Read;
+    let file = std::fs::File::open(source).context("Failed to open background image file")?;
+    let mut buf = Vec::new();
+    file.take(MAX_BACKGROUND_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .context("Failed to read background image file")?;
+    if buf.len() > MAX_BACKGROUND_BYTES {
         bail!("Background image exceeds 10 MiB size limit");
     }
-    std::fs::read(source).context("Failed to read background image file")
+    Ok(buf)
 }
 
 /// Validate a user-selected local image and write a temporary sanitized PNG preview for cropping.
