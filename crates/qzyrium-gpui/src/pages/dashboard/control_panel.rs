@@ -25,14 +25,13 @@ fn quick_capture_btn(
     let warn = p.warning;
     div()
         .id(id)
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
+        .px(px(9.0))
+        .py(px(5.0))
+        .rounded(px(8.0))
         .when(bordered, |el| {
-            el.border_1()
-                .border_color(warn.opacity(0.35))
+            el.bg(warn.opacity(0.16))
                 .font_medium()
-                .hover(move |st| st.bg(warn.opacity(0.18)))
+                .hover(move |st| st.bg(warn.opacity(0.24)))
         })
         .when(!bordered, |el| {
             el.hover(move |st| st.bg(warn.opacity(0.12)))
@@ -125,9 +124,11 @@ pub(super) fn render_control_panel(
         .flex_shrink_1()
         .min_h(px(0.0))
         .rounded(px(16.0))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.card)
+        .bg(if layout.lite_mode {
+            p.card
+        } else {
+            p.card.opacity(0.95)
+        })
         .flex()
         .flex_col()
         // Power section
@@ -161,7 +162,7 @@ pub(super) fn render_control_panel(
                     div()
                         .min_h(px(20.0))
                         .text_sm()
-                        .font_semibold()
+                        .font_medium()
                         .text_color(status_color)
                         .child(status_label),
                 )
@@ -210,9 +211,7 @@ pub(super) fn render_control_panel(
                     .mb(px(banner_mb))
                     .p(px(banner_pad))
                     .rounded(px(10.0))
-                    .bg(mix_hsla(p.warning, 0.16, p.card))
-                    .border_1()
-                    .border_color(p.warning.opacity(0.28))
+                    .bg(mix_hsla(p.warning, 0.14, p.card))
                     .flex()
                     .flex_col()
                     .gap(px(if layout.tiny || layout.compact {
@@ -281,7 +280,7 @@ pub(super) fn render_control_panel(
                     )))
                     .py(px(layout.responsive(9.0, 7.0, 5.0)))
                     .border_t_1()
-                    .border_color(p.border)
+                    .border_color(p.foreground.opacity(0.06))
                     .child(
                         div()
                             .id("dashboard-support-btn")
@@ -289,9 +288,7 @@ pub(super) fn render_control_panel(
                             .h(px(layout.responsive(36.0, 32.0, 28.0)))
                             .px(px(12.0))
                             .rounded(px(12.0))
-                            .bg(p.secondary.opacity(0.80))
-                            .border_1()
-                            .border_color(p.border.opacity(0.80))
+                            .bg(p.secondary.opacity(0.65))
                             .flex()
                             .items_center()
                             .justify_between()

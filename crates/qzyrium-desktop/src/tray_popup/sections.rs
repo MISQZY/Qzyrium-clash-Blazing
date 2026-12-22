@@ -103,7 +103,7 @@ impl TrayPopupView {
             .flex_shrink_0()
             .pb(px(8.0))
             .border_b_1()
-            .border_color(p.border.opacity(0.6))
+            .border_color(p.foreground.opacity(0.06))
             .child(div().flex_1().min_w(px(0.0)).child(title_slot))
             .child(status_el)
             .child(
@@ -317,7 +317,7 @@ impl TrayPopupView {
             .mt_auto()
             .pt(px(7.0))
             .border_t_1()
-            .border_color(p.border.opacity(0.6))
+            .border_color(p.foreground.opacity(0.06))
             .flex()
             .items_center()
             .justify_between()
@@ -376,13 +376,13 @@ impl TrayPopupView {
                         div()
                             .id("tp-open-app")
                             .size(px(26.0))
-                            .rounded(px(6.0))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .tooltip(app_tooltip(cx.t("common", "trayOpenApp")))
-                            .hover(move |st| st.bg(p_open_h.muted))
+                            .hover(move |st| st.bg(p_open_h.muted.opacity(0.75)))
                             .on_click(move |_, window, cx| {
                                 close_cb(window, cx);
                                 open_cb(cx);
@@ -393,19 +393,19 @@ impl TrayPopupView {
                         div()
                             .id("tp-restart-core")
                             .size(px(26.0))
-                            .rounded(px(6.0))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .tooltip(app_tooltip(cx.t("app", "trayRestart")))
                             .when(!busy, |el| {
                                 el.cursor_pointer()
-                                    .hover(move |st| st.bg(p_rst_h.muted))
+                                    .hover(move |st| st.bg(p_rst_h.muted.opacity(0.75)))
                                     .on_click(move |_, _, cx| {
                                         st_restart.update(cx, |s, cx| s.restart_kernel(cx));
                                     })
                             })
-                            .when(busy, |el| el.opacity(0.45))
+                            .when(busy, |el| el.opacity(0.4))
                             .child(lucide_icon("rotate-cw", px(14.0), p.foreground)),
                     )
                     .child({
@@ -413,7 +413,7 @@ impl TrayPopupView {
                         div()
                             .id("tp-quit-app")
                             .size(px(26.0))
-                            .rounded(px(6.0))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -455,11 +455,11 @@ fn tray_switch(
         .child(
             div()
                 .w_full()
-                .p(px(2.0))
-                .rounded(px(8.0))
-                .bg(p.muted)
+                .p(px(3.0))
+                .rounded(px(9.0))
+                .bg(p.muted.opacity(0.72))
                 .flex()
-                .gap(px(3.0))
+                .gap(px(2.0))
                 .children(
                     options
                         .into_iter()
@@ -477,26 +477,21 @@ fn tray_switch(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .h(px(26.0))
-                                .rounded(px(6.0))
+                                .rounded(px(7.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .tooltip(app_tooltip(tip))
                                 .bg(if active {
-                                    p.background
+                                    p.card
                                 } else {
                                     gpui::transparent_black()
-                                })
-                                .when(active, |el| {
-                                    el.border_1()
-                                        .border_color(p.border.opacity(0.55))
-                                        .shadow_sm()
                                 })
                                 .when(!disabled, |el| {
                                     el.cursor_pointer()
                                         .when(!active, |el| {
                                             el.hover(move |st| {
-                                                st.bg(p_h.background.opacity(0.45))
+                                                st.bg(p_h.card.opacity(0.45))
                                             })
                                         })
                                         .on_click(move |_, _, cx| {

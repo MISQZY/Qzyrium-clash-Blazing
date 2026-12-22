@@ -202,7 +202,7 @@ impl Render for TrayPopupView {
             .bg(p.background)
             .text_color(p.foreground)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border.opacity(0.55))
             .rounded(px(TRAY_POPUP_RADIUS))
             .px(px(9.0))
             .py(px(8.0))

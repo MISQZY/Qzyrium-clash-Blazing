@@ -16,7 +16,7 @@ fn render_globe_routes_footer(
     layout: &DashboardLayout,
     cx: &App,
 ) -> Div {
-    let route_border_default = mix_hsla(p.foreground, 0.20, p.border);
+    let route_border_default = p.border.opacity(0.40);
     let s = state_entity.read(cx);
     let globe_routes = s.globe_locations.routes.clone();
     let pending = s.globe_locations.pending_nodes.clone();
@@ -73,8 +73,8 @@ fn render_globe_routes_footer(
                     let title = format!("{path}\n{}", route.name);
                     let p_h = p.clone();
                     let p_a = p.clone();
-                    let active_bg = mix_hsla(p.primary, 0.06, p.card);
-                    let active_border = mix_hsla(p.primary, 0.55, p.border);
+                    let active_bg = mix_hsla(p.primary, 0.12, p.card);
+                    let active_border = p.primary.opacity(0.45);
 
                     div()
                         .id(gpui::SharedString::from(format!("globe-route-{}", route.id)))
@@ -84,11 +84,11 @@ fn render_globe_routes_footer(
                         .min_h(px(32.0))
                         .px(px(10.0))
                         .py(px(6.0))
-                        .rounded(px(8.0))
+                        .rounded(px(10.0))
                         .bg(if is_pinned || is_hovered {
                             active_bg
                         } else {
-                            p.card
+                            p.card.opacity(0.92)
                         })
                         .border_1()
                         .border_color(if is_pinned || is_hovered {
@@ -102,12 +102,12 @@ fn render_globe_routes_footer(
                         .gap(px(8.0))
                         .cursor_pointer()
                         .hover(move |st| {
-                            st.border_color(mix_hsla(p_h.primary, 0.55, p_h.border))
-                                .bg(mix_hsla(p_h.primary, 0.06, p_h.card))
+                            st.border_color(p_h.primary.opacity(0.45))
+                                .bg(mix_hsla(p_h.primary, 0.10, p_h.card))
                         })
                         .active(move |st| {
-                            st.border_color(mix_hsla(p_a.primary, 0.65, p_a.border))
-                                .bg(mix_hsla(p_a.primary, 0.12, p_a.card))
+                            st.border_color(p_a.primary.opacity(0.55))
+                                .bg(mix_hsla(p_a.primary, 0.16, p_a.card))
                         })
                         .on_hover(move |hovered, _, cx| {
                             st_hover.update(cx, |s, cx| {
@@ -158,6 +158,7 @@ fn render_globe_routes_footer(
                                 div()
                                     .flex_shrink_0()
                                     .text_size(px(11.0))
+                                    .font_family(crate::theme::mono_font(cx))
                                     .pl(px(8.0))
                                     .text_color(p.muted_foreground)
                                     .child(delay_str),
