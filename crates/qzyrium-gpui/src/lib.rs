@@ -251,15 +251,16 @@ impl Render for QzyriumRootView {
         let st_header_refresh = self.state.clone();
 
         // 44px Workspace Header Bar matching Electron `.workspace-header` 1-to-1
+        let content_w = components::content_viewport_size(self.state.read(cx), window).width;
         let workspace_header = div()
             .relative()
             .h(px(44.0))
             .flex_shrink_0()
-            .px(components::page_spacing(window).0)
+            .px(components::page_spacing_for(content_w).0)
             .gap(px(12.))
             .bg(p.background)
             .border_b_1()
-            .border_color(p.border)
+            .border_color(p.foreground.opacity(0.06))
             .flex()
             .items_center()
             .justify_between()
@@ -336,11 +337,17 @@ impl Render for QzyriumRootView {
                     } else {
                         lucide_icon("tabler/files", px(14.), p.muted_foreground).into_any_element()
                     })
-                    .child(components::render_emoji_text(
-                        &profile_label,
-                        &self.state.read(cx).emoji_paths,
-                        13.,
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .child(components::render_emoji_text(
+                                &profile_label,
+                                &self.state.read(cx).emoji_paths,
+                                13.,
+                            )),
+                    )
                     .child({
                         let is_just_updated_active = refresh_id.as_deref().is_some_and(|id| {
                             self.state
@@ -353,17 +360,18 @@ impl Render for QzyriumRootView {
                             .id("ws-header-refresh-sub")
                             .size(px(28.))
                             .flex_shrink_0()
-                            .rounded(px(6.))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .tooltip(components::app_tooltip(
                                 cx.t("profiles", "updateSubscription"),
                             ))
-                            .when(refresh_id.is_none(), |el| el.opacity(0.5))
+                            .when(refresh_id.is_none(), |el| el.opacity(0.4))
                             .when_some(refresh_id, |el, id| {
+                                let hover_bg = components::ghost_hover_bg(&p);
                                 el.cursor_pointer()
-                                    .hover(move |st| st.bg(p.accent))
+                                    .hover(move |st| st.bg(hover_bg))
                                     .on_click(move |_, _, cx| {
                                         st_header_refresh
                                             .update(cx, |s, cx| s.update_profile(id.clone(), cx))
@@ -391,6 +399,7 @@ impl Render for QzyriumRootView {
             div()
                 .relative()
                 .flex_shrink_0()
+                .min_h(px(0.0))
                 .child(sidebar_el)
                 .when(page_modal_open, |sb| {
                     sb.child(components::dialog::modal_guard(

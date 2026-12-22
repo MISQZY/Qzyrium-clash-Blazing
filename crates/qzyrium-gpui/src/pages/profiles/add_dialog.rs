@@ -86,8 +86,13 @@ impl ProfilesPageView {
                     div()
                         .id("add-prof-scroll")
                         .flex_1()
+                        .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .pr(px(crate::components::SCROLLBAR_GUTTER))
+                        .pr(px(if local {
+                            crate::components::SCROLLBAR_GUTTER
+                        } else {
+                            8.0
+                        }))
                         .flex()
                         .flex_col()
                         .gap(px(14.0))
@@ -233,6 +238,8 @@ impl ProfilesPageView {
                         .when_some(err, |col, msg| {
                             col.child(
                                 div()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
                                     .px(px(10.0))
                                     .py(px(7.0))
                                     .rounded(px(7.0))

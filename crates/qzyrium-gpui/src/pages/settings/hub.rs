@@ -2,8 +2,8 @@ use super::{SettingsPageView, admin_elevation_banner, persist_capture_settings};
 use crate::components::form::mode_card;
 use crate::components::toolbar::outline_btn;
 use crate::components::{
-    card_frame, info_tooltip_icon, lucide_icon, page_heading, page_spacing, render_switch_visual,
-    surface_card, tour_target_probe,
+    card_frame, content_viewport_size, info_tooltip_icon, lucide_icon, page_heading,
+    page_spacing_for, render_switch_visual, surface_card, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::NavTab;
@@ -155,6 +155,7 @@ impl SettingsPageView {
             self.last_tour_scroll_step = None;
         }
 
+        let pad = page_spacing_for(content_viewport_size(self.state.read(cx), window).width).0;
         div()
             .relative()
             .size_full()
@@ -164,11 +165,13 @@ impl SettingsPageView {
                     .track_scroll(&self.hub_scroll)
                     .size_full()
                     .overflow_y_scroll()
-                    .p(page_spacing(window).0)
-                    .pr(page_spacing(window).0 + px(6.0))
+                    .p(pad)
+                    .pr(pad + px(6.0))
                     .child(
                         div()
                             .w_full()
+                            .max_w(px(1120.0))
+                            .mx_auto()
                             .flex()
                             .flex_col()
                             .gap(px(10.0))
@@ -204,10 +207,8 @@ impl SettingsPageView {
                                                         .id("settings-reset-confirm")
                                                         .h(px(30.0))
                                                         .px(px(10.0))
-                                                        .rounded(px(8.0))
-                                                        .bg(crate::theme::mix_hsla(p.destructive, 0.18, p.card))
-                                                        .border_1()
-                                                        .border_color(p.destructive.opacity(0.45))
+                                                        .rounded(px(10.0))
+                                                        .bg(crate::theme::mix_hsla(p.destructive, 0.14, p.card))
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(6.0))
@@ -218,7 +219,7 @@ impl SettingsPageView {
                                                         .hover(move |st| {
                                                             st.bg(crate::theme::mix_hsla(
                                                                 p.destructive,
-                                                                0.30,
+                                                                0.22,
                                                                 p.card,
                                                             ))
                                                         })
@@ -283,11 +284,10 @@ impl SettingsPageView {
                                                 div()
                                                     .flex()
                                                     .flex_shrink_0()
-                                                    .p(px(2.0))
-                                                    .rounded(px(8.0))
-                                                    .bg(p.muted.opacity(0.75))
-                                                    .border_1()
-                                                    .border_color(p.border.opacity(0.8))
+                                                    .p(px(3.0))
+                                                    .gap(px(3.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(crate::components::tonal_track_bg(&p))
                                                     .child(mode_card(
                                                         &p,
                                                         "cm-sysproxy",
@@ -336,7 +336,7 @@ impl SettingsPageView {
                                             .px(px(16.0))
                                             .py(px(13.0))
                                             .border_b_1()
-                                            .border_color(p.border)
+                                            .border_color(crate::components::divider_color(&p))
                                             .flex()
                                             .flex_col()
                                             .gap(px(3.0))
@@ -368,10 +368,10 @@ impl SettingsPageView {
                                             .w_full()
                                             .px(px(16.0))
                                             .py(px(11.0))
-                                            .when(idx > 0, |row| row.border_t_1().border_color(p.border))
-                                            .when(idx + 1 == network_row_count, |row| row.rounded_b(px(11.0)))
+                                            .when(idx > 0, |row| row.border_t_1().border_color(crate::components::divider_color(&p)))
+                                            .when(idx + 1 == network_row_count, |row| row.rounded_b(px(13.0)))
                                             .hover(move |st| {
-                                                st.bg(crate::theme::mix_hsla(p_row_h.muted, 0.35, p_row_h.card))
+                                                st.bg(crate::components::ghost_hover_bg(&p_row_h))
                                             })
                                             .flex()
                                             .items_center()
@@ -409,10 +409,10 @@ impl SettingsPageView {
                                                             )
                                                             .child(
                                                                 div()
+                                                                    .min_w(px(0.0))
                                                                     .text_size(px(11.0))
                                                                     .text_color(p.muted_foreground)
-                                                                    .overflow_hidden()
-                                                                    .whitespace_nowrap()
+                                                                    .truncate()
                                                                     .child(status_desc),
                                                             ),
                                                     ),

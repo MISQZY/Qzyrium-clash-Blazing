@@ -147,8 +147,7 @@ fn render_closing_rule_row(
                                 .text_xs()
                                 .font_family(crate::theme::default_mono_font_family())
                                 .text_color(p_c.foreground)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .truncate()
                                 .child(if r.payload.is_empty() {
                                     "—".to_string()
                                 } else {

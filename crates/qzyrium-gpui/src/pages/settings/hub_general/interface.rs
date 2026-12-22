@@ -294,14 +294,12 @@ impl SettingsPageView {
                                                 .id("set-bg-clear")
                                                 .flex_shrink_0()
                                                 .size(px(30.0))
-                                                .rounded(px(7.0))
+                                                .rounded_full()
                                                 .bg(crate::theme::mix_hsla(
                                                     p.destructive,
-                                                    0.18,
+                                                    0.14,
                                                     p.card,
                                                 ))
-                                                .border_1()
-                                                .border_color(p.destructive.opacity(0.4))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -310,7 +308,7 @@ impl SettingsPageView {
                                                 .hover(move |st| {
                                                     st.bg(crate::theme::mix_hsla(
                                                         p.destructive,
-                                                        0.30,
+                                                        0.22,
                                                         p.card,
                                                     ))
                                                 })
@@ -328,10 +326,8 @@ impl SettingsPageView {
                                             .flex_shrink_0()
                                             .h(px(30.0))
                                             .px(px(10.0))
-                                            .rounded(px(7.0))
-                                            .bg(p.card.opacity(0.88))
-                                            .border_1()
-                                            .border_color(p.border)
+                                            .rounded(px(10.0))
+                                            .bg(crate::components::tonal_well_bg(&p))
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
@@ -362,7 +358,7 @@ impl SettingsPageView {
                                             )
                                             .child(
                                                 div()
-                                                    .min_w(px(28.0))
+                                                    .min_w(px(58.0))
                                                     .flex_shrink_0()
                                                     .whitespace_nowrap()
                                                     .text_right()

@@ -59,13 +59,12 @@ fn row_hover_actions(
     close_id: SharedString,
     close_group: &'static str,
     close_tip: String,
-    radius: f32,
     on_quick_rule: impl Fn(&mut App) + 'static,
     on_close: impl Fn(&mut App) + 'static,
 ) -> Div {
-    let qr_hover_bg = p.primary.opacity(0.20);
+    let qr_hover_bg = p.primary.opacity(0.16);
     let qr_hover_fg = p.primary;
-    let close_hover_bg = p.destructive.opacity(0.20);
+    let close_hover_bg = p.destructive.opacity(0.16);
     let close_hover_fg = p.destructive;
     div()
         .flex()
@@ -76,7 +75,7 @@ fn row_hover_actions(
                 .id(qr_id)
                 .group(qr_group)
                 .p(px(5.0))
-                .rounded(px(radius))
+                .rounded_full()
                 .cursor_pointer()
                 .tooltip(app_tooltip(qr_tip))
                 .hover(move |st| st.bg(qr_hover_bg))
@@ -98,7 +97,7 @@ fn row_hover_actions(
                 .id(close_id)
                 .group(close_group)
                 .p(px(5.0))
-                .rounded(px(radius))
+                .rounded_full()
                 .cursor_pointer()
                 .tooltip(app_tooltip(close_tip))
                 .hover(move |st| st.bg(close_hover_bg))
@@ -243,7 +242,6 @@ pub(super) fn render_process_group_row(
         SharedString::from(format!("proc-close-{}", p_cl)),
         "proc-close-btn",
         cx.t("connections", "closeProcessConnections"),
-        7.0,
         move |cx| {
             st_qr.update(cx, |s, cx| {
                 s.connections_ui.quick_rule_target = Some(QuickRuleTarget {
@@ -273,18 +271,18 @@ pub(super) fn render_process_group_row(
                 .w_full()
                 .h_full()
                 .px(px(14.0))
-                .rounded(px(11.0))
+                .rounded(px(14.0))
                 .bg(p_c.card)
                 .border_1()
-                .border_color(p_c.border)
+                .border_color(crate::components::card_border_color(&p_c))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
                 .cursor_pointer()
                 .hover(move |st| {
-                    st.bg(crate::theme::mix_hsla(p_h.muted, 0.42, p_h.card))
-                        .border_color(p_h.primary.opacity(0.5))
+                    st.bg(crate::theme::mix_hsla(p_h.primary, 0.06, p_h.card))
+                        .border_color(p_h.primary.opacity(0.45))
                 })
                 .on_hover(move |hovered, _, cx| {
                     view_h.update(cx, |this, cx| {
@@ -429,7 +427,6 @@ pub(super) fn render_flat_connection_row(
         SharedString::from(format!("conn-close-{}", cid_close)),
         "conn-close-btn",
         cx.t("connections", "closeConnection"),
-        7.0,
         move |cx| {
             st_qr.update(cx, |s, cx| {
                 s.connections_ui.quick_rule_target = Some(qt.clone());
@@ -454,18 +451,18 @@ pub(super) fn render_flat_connection_row(
                 .w_full()
                 .h_full()
                 .px(px(14.0))
-                .rounded(px(11.0))
+                .rounded(px(14.0))
                 .bg(p_c.card)
                 .border_1()
-                .border_color(p_c.border)
+                .border_color(crate::components::card_border_color(&p_c))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
                 .cursor_pointer()
                 .hover(move |st| {
-                    st.bg(crate::theme::mix_hsla(p_h.muted, 0.42, p_h.card))
-                        .border_color(p_h.primary.opacity(0.5))
+                    st.bg(crate::theme::mix_hsla(p_h.primary, 0.06, p_h.card))
+                        .border_color(p_h.primary.opacity(0.45))
                 })
                 .on_hover(move |hovered, _, cx| {
                     view_h.update(cx, |this, cx| {
@@ -508,7 +505,8 @@ pub(super) fn render_flat_connection_row(
                                 .when(!in_process_drilldown, |row| {
                                     row.child(
                                         div()
-                                            .max_w(px(220.0))
+                                            .min_w(px(64.0))
+                                            .max_w(px(360.0))
                                             .truncate()
                                             .text_xs()
                                             .font_semibold()
@@ -549,6 +547,10 @@ pub(super) fn render_flat_connection_row(
                                             BadgeTone::Muted,
                                             false,
                                         )
+                                        .flex_shrink_1()
+                                        .min_w(px(0.0))
+                                        .max_w(px(160.0))
+                                        .overflow_hidden()
                                         .px(px(6.0))
                                         .py(px(1.0))
                                         .text_color(p_c.muted_foreground),
@@ -562,13 +564,14 @@ pub(super) fn render_flat_connection_row(
                                             proxy_target_colors(&p_c, final_target).into(),
                                             false,
                                         )
+                                        .flex_shrink_1()
                                         .px(px(7.0))
                                         .py(px(2.0))
                                         .rounded(px(6.0))
                                         .text_size(px(10.5))
                                         .font_medium()
-                                        .min_w(px(0.0))
-                                        .max_w(px(260.0))
+                                        .min_w(px(40.0))
+                                        .max_w(px(420.0))
                                         .overflow_hidden(),
                                     )
                                 }),

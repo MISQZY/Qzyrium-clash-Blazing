@@ -41,6 +41,7 @@ impl ProfilesPageView {
         is_cards: bool,
         compact: bool,
         animate: bool,
+        open_menu_up: bool,
         runtime_delta: u64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -55,26 +56,37 @@ impl ProfilesPageView {
             .when(is_cards, |c| {
                 c.w(px(if compact { 320.0 } else { 352.0 }))
                     .h_full()
+                    .max_h(px(480.0))
                     .flex_shrink_0()
                     .justify_between()
             })
-            .when(!is_cards, |c| c.w_full())
+            .when(!is_cards, |c| c.w_full().flex_shrink_0())
             .p(px(if compact { 16.0 } else { 20.0 }))
-            .rounded(px(12.0))
-            .bg(p.card)
+            .rounded(px(16.0))
+            .bg(if is_active {
+                crate::theme::mix_hsla(p.primary, 0.055, p.card)
+            } else {
+                p.card
+            })
             .border_1()
             .border_color(if is_activating {
                 p.primary.opacity(0.5)
             } else if is_active {
-                p.primary
+                p.primary.opacity(0.52)
             } else {
-                p.border
+                crate::components::card_border_color(&p)
             })
             .when(!is_active && !is_activating, |card| {
-                card.hover(move |st| {
-                    st.bg(crate::theme::mix_hsla(p.muted, 0.35, p.card))
-                        .border_color(p.primary.opacity(0.5))
-                })
+                let hover_bg = crate::theme::mix_hsla(
+                    p.foreground,
+                    if p.mode == crate::theme::ThemeModeKind::Dark {
+                        0.025
+                    } else {
+                        0.02
+                    },
+                    p.card,
+                );
+                card.hover(move |st| st.bg(hover_bg))
             })
             .when(is_activating && animate, |card| {
                 let primary = p.primary;
@@ -82,7 +94,7 @@ impl ProfilesPageView {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(12.0))
+                        .rounded(px(16.0))
                         .border_1()
                         .border_color(primary.opacity(0.65))
                         .with_animation(
@@ -95,7 +107,7 @@ impl ProfilesPageView {
             .flex()
             .flex_col()
             .gap(px(if is_cards { 14.0 } else { 16.0 }))
-            .child(self.render_card_header(&p, prof, is_updating, animate, cx))
+            .child(self.render_card_header(&p, prof, is_updating, animate, open_menu_up, cx))
             .child(if is_cards {
                 self.render_card_body_cards(&p, prof, summary, cx)
                     .into_any_element()
@@ -177,10 +189,8 @@ impl ProfilesPageView {
                 .min_w(px(0.0))
                 .flex_shrink_0()
                 .p(px(if is_cards { 10.0 } else { 12.0 }))
-                .rounded(px(8.0))
-                .bg(p.warning.opacity(0.05))
-                .border_1()
-                .border_color(p.warning.opacity(0.25))
+                .rounded(px(10.0))
+                .bg(p.warning.opacity(0.14))
                 .flex()
                 .flex_col()
                 .items_start()
@@ -222,12 +232,11 @@ impl ProfilesPageView {
         let announce_banner = if announce_open {
             prof.announce.clone().map(|ann| {
                 let banner = div()
+                    .flex_shrink_0()
                     .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(8.0))
-                    .bg(p.primary.opacity(0.08))
-                    .border_1()
-                    .border_color(p.primary.opacity(0.28))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(p.primary.opacity(0.10))
                     .flex()
                     .items_start()
                     .gap(px(6.0))

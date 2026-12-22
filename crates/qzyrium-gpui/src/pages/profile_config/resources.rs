@@ -220,21 +220,21 @@ impl ProfileConfigPageView {
                         cx.t("profileconfig", "resGeoxMmdb"),
                         String::new(),
                         &self.res_geox_mmdb_input,
-                        320.0,
+                        260.0,
                     ))
                     .child(setting_input_row(
                         p,
                         cx.t("profileconfig", "resGeoxGeoip"),
                         String::new(),
                         &self.res_geox_geoip_input,
-                        320.0,
+                        260.0,
                     ))
                     .child(setting_input_row(
                         p,
                         cx.t("profileconfig", "resGeoxGeosite"),
                         String::new(),
                         &self.res_geox_geosite_input,
-                        320.0,
+                        260.0,
                     )),
             )
         })
@@ -312,7 +312,8 @@ impl ProfileConfigPageView {
                     };
                     let st_geoip_dat = self.state.clone();
                     div()
-                        .flex_shrink_0()
+                        .w_full()
+                        .min_w(px(0.0))
                         .flex()
                         .flex_wrap()
                         .items_center()

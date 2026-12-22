@@ -158,10 +158,8 @@ impl SettingsPageView {
         let open = self.expanded_groups.contains(key);
         let toggle_id = SharedString::from(format!("toggle-{}", key.replace('_', "-")));
         div()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(p.border.opacity(0.7))
-            .bg(p.muted.opacity(0.2))
+            .rounded(px(12.0))
+            .bg(crate::components::tonal_well_bg(&p))
             .flex()
             .flex_col()
             .child(
@@ -214,6 +212,16 @@ pub(super) fn subpage_shell(
     footer: Option<Div>,
 ) -> Div {
     let (pad, _gap) = page_spacing(window);
+    let inner = content(
+        div()
+            .w_full()
+            .max_w(px(1120.0))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .id((scroll_id, 1usize)),
+    );
     let body = div()
         .id(scroll_id)
         .w_full()
@@ -223,12 +231,12 @@ pub(super) fn subpage_shell(
         .pr(pad + px(6.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .child(inner);
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(content(body).overflow_y_scrollbar())
+        .child(body.overflow_y_scrollbar())
         .when_some(footer, |page, bar| page.child(bar))
 }
 
@@ -271,10 +279,8 @@ pub(super) fn admin_elevation_banner(
         .w_full()
         .px(px(12.0))
         .py(px(10.0))
-        .rounded(px(9.0))
+        .rounded(px(10.0))
         .bg(crate::theme::mix_hsla(p.warning, 0.15, p.card))
-        .border_1()
-        .border_color(p.warning.opacity(0.38))
         .flex()
         .flex_wrap()
         .items_center()
@@ -369,6 +375,8 @@ pub(super) fn subpage_footer_bar(
     let prim_hover = p.primary.opacity(0.9);
     let reset_btn = div()
         .id(reset_id)
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(12.0))
         .py(px(7.0))
         .rounded(px(8.0))
@@ -384,7 +392,7 @@ pub(super) fn subpage_footer_bar(
         .flex_shrink_0()
         .px(px(16.0))
         .py(px(7.0))
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(p.primary)
         .text_xs()
         .font_medium()
@@ -399,7 +407,7 @@ pub(super) fn subpage_footer_bar(
         .px(pad)
         .py(px(10.0))
         .border_t_1()
-        .border_color(p.border)
+        .border_color(crate::components::divider_color(p))
         .bg(p.card)
         .flex()
         .flex_wrap()
@@ -409,9 +417,12 @@ pub(super) fn subpage_footer_bar(
     if let Some(text) = notice {
         bar.child(warning_callout(p, text, true)).child(
             div()
-                .flex_shrink_0()
+                .min_w(px(0.0))
+                .max_w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
+                .justify_end()
                 .gap(px(8.0))
                 .child(reset_btn)
                 .child(save_btn),
@@ -430,6 +441,8 @@ pub(super) fn inline_save_btn(
     let hover_bg = p.primary.opacity(0.9);
     div()
         .id(id)
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(12.0))
         .py(px(7.0))
         .rounded(px(7.0))

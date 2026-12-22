@@ -452,6 +452,7 @@ pub(crate) fn run_app() -> Result<()> {
         window::spawn_window_coordinator(
             state_entity.clone(),
             has_tray,
+            tokio_handle.clone(),
             shutdown_flag_main.clone(),
             ui_cmd_tx.clone(),
             ui_cmd_rx,

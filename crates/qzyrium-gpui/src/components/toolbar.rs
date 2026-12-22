@@ -1,7 +1,10 @@
 //! Shared toolbar button, search bar, checkbox pill, and segmented tab chrome factories.
 
-use crate::components::{lucide_icon, render_checkbox_visual};
-use crate::theme::{QzyriumPalette, mix_hsla};
+use crate::components::{
+    ghost_hover_bg, lucide_icon, render_checkbox_visual, tonal_control_active_bg, tonal_control_bg,
+    tonal_control_hover_bg, tonal_track_bg,
+};
+use crate::theme::QzyriumPalette;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -10,32 +13,32 @@ use gpui::{
 use gpui_component::StyledExt as _;
 use gpui_component::input::{Input, InputState};
 
-/// Standard 32px outline toolbar action button accepting any element content (e.g. `stable_label`).
+/// Borderless soft tonal toolbar action pill matching Android `QzyriumFocusableChip`.
 pub fn toolbar_btn_el(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     icon: Option<&str>,
     content: impl IntoElement,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted;
-    let active_bg = mix_hsla(p.muted, 0.85, p.background);
+    let bg = tonal_control_bg(p);
+    let hover_bg = tonal_control_hover_bg(p);
+    let active_bg = tonal_control_active_bg(p);
     let hover_fg = p.foreground;
     let icon_color = p.muted_foreground;
     div()
         .id(id)
         .h(px(32.0))
-        .px(px(11.0))
-        .rounded(px(8.0))
-        .bg(p.card.opacity(0.90))
-        .border_1()
-        .border_color(p.border)
+        .px(px(12.0))
+        .rounded(px(10.0))
+        .bg(bg)
         .flex()
         .items_center()
         .gap(px(6.0))
         .flex_shrink_0()
         .whitespace_nowrap()
         .text_xs()
-        .text_color(p.muted_foreground)
+        .font_medium()
+        .text_color(p.foreground)
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         .active(move |st| st.bg(active_bg).text_color(hover_fg))
@@ -53,52 +56,48 @@ pub fn toolbar_btn(
     toolbar_btn_el(p, id, icon, label.into())
 }
 
-/// Compact outline button chrome (`28px`–`30px`) used inside settings cards and action rows.
+/// Compact borderless soft tonal button used inside settings cards and action rows.
 pub fn outline_btn(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     height_px: f32,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted;
-    let active_bg = mix_hsla(p.muted, 0.85, p.background);
+    let bg = tonal_control_bg(p);
+    let hover_bg = tonal_control_hover_bg(p);
+    let active_bg = tonal_control_active_bg(p);
     let hover_fg = p.foreground;
     div()
         .id(id)
         .h(px(height_px))
-        .px(px(10.0))
-        .rounded(px(7.0))
-        .bg(p.card.opacity(0.88))
-        .border_1()
-        .border_color(p.border)
+        .px(px(12.0))
+        .rounded(px(10.0))
+        .bg(bg)
         .flex()
         .items_center()
         .gap(px(6.0))
         .flex_shrink_0()
         .whitespace_nowrap()
         .text_xs()
+        .font_medium()
         .text_color(p.foreground)
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         .active(move |st| st.bg(active_bg).text_color(hover_fg))
 }
 
-/// Square outline icon-only button (`28px` for card actions, `32px` for page toolbars).
+/// Borderless circular ghost icon button matching Android `QzyriumIconButton`.
 pub fn icon_btn(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     icon: &str,
     size_px: f32,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted;
-    let active_bg = mix_hsla(p.muted, 0.85, p.background);
-    let radius = if size_px <= 28.0 { 7.0 } else { 8.0 };
+    let hover_bg = ghost_hover_bg(p);
+    let active_bg = p.primary.opacity(0.14);
     div()
         .id(id)
         .size(px(size_px))
-        .rounded(px(radius))
-        .bg(p.card.opacity(0.90))
-        .border_1()
-        .border_color(p.border)
+        .rounded_full()
         .flex()
         .items_center()
         .justify_center()
@@ -106,33 +105,29 @@ pub fn icon_btn(
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg))
         .active(move |st| st.bg(active_bg))
-        .child(lucide_icon(icon, px(14.0), p.muted_foreground))
+        .child(lucide_icon(icon, px(15.0), p.muted_foreground))
 }
 
-/// Disabled square outline icon-only button without pointer cursor or hover/active feedback.
+/// Disabled borderless circular ghost icon button.
 pub fn icon_btn_disabled(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     icon: &str,
     size_px: f32,
 ) -> Stateful<Div> {
-    let radius = if size_px <= 28.0 { 7.0 } else { 8.0 };
     div()
         .id(id)
         .size(px(size_px))
-        .rounded(px(radius))
-        .bg(p.card.opacity(0.90))
-        .border_1()
-        .border_color(p.border)
+        .rounded_full()
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .opacity(0.45)
-        .child(lucide_icon(icon, px(14.0), p.muted_foreground))
+        .opacity(0.38)
+        .child(lucide_icon(icon, px(15.0), p.muted_foreground))
 }
 
-/// 32px bordered toolbar pill pairing an animated checkbox with a text label.
+/// Borderless soft tonal toolbar pill pairing an animated checkbox with a text label.
 pub fn toolbar_checkbox_pill(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
@@ -141,31 +136,25 @@ pub fn toolbar_checkbox_pill(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_bg = if checked {
-        mix_hsla(p.primary, 0.14, p.card)
+        p.primary.opacity(0.20)
     } else {
-        p.muted
+        tonal_control_hover_bg(p)
     };
     let active_bg = if checked {
-        mix_hsla(p.primary, 0.22, p.card)
+        p.primary.opacity(0.26)
     } else {
-        mix_hsla(p.muted, 0.85, p.background)
+        tonal_control_active_bg(p)
     };
     let hover_fg = p.foreground;
     div()
         .id(id)
         .h(px(32.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
+        .px(px(11.0))
+        .rounded(px(10.0))
         .bg(if checked {
-            mix_hsla(p.primary, 0.08, p.card)
+            p.primary.opacity(0.14)
         } else {
-            p.card.opacity(0.90)
-        })
-        .border_1()
-        .border_color(if checked {
-            p.primary.opacity(0.55)
-        } else {
-            p.border
+            tonal_control_bg(p)
         })
         .flex()
         .items_center()
@@ -231,14 +220,16 @@ pub fn search_toolbar(
                                             p.muted_foreground.opacity(0.8),
                                         )),
                                 )
-                                .bg(p.card.opacity(0.92))
-                                .rounded(px(8.0)),
+                                .bg(p.card)
+                                .rounded(px(12.0)),
                         ),
                 )
                 .children(clear_btn),
         )
         .child(
             div()
+                .min_w(px(0.0))
+                .max_w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -248,7 +239,7 @@ pub fn search_toolbar(
         )
 }
 
-/// Muted bordered segmented-tab strip container.
+/// Borderless recessed segmented-tab strip matching Android `QzyriumSegmentedControl`.
 pub fn segmented_tabs(
     p: &QzyriumPalette,
     items: impl IntoIterator<Item = AnyElement>,
@@ -256,11 +247,10 @@ pub fn segmented_tabs(
     div()
         .flex()
         .flex_shrink_0()
-        .p(px(2.0))
-        .rounded(px(8.0))
-        .bg(p.card.opacity(0.92))
-        .border_1()
-        .border_color(p.border)
+        .p(px(3.0))
+        .gap(px(3.0))
+        .rounded(px(10.0))
+        .bg(tonal_track_bg(p))
         .children(items)
 }
 

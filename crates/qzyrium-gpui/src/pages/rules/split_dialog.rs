@@ -5,8 +5,9 @@ use crate::components::dialog::{
 };
 use crate::components::form::{SelectConfig, emoji_select_pairs};
 use crate::components::{
-    app_tooltip, badge_pill_el, lucide_icon, maybe_scroll_box, modal_backdrop, proxy_target_colors,
+    app_tooltip, badge_pill_el, lucide_icon, modal_backdrop, proxy_target_colors,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use crate::i18n::ActiveI18n;
 use crate::state::ToastKind;
 use crate::state::rules::validate_rule_pair;
@@ -73,7 +74,7 @@ impl RulesPageView {
 
     pub(super) fn render_split_tunneling_dialog(
         &mut self,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
@@ -105,7 +106,7 @@ impl RulesPageView {
             "split-tunnel-backdrop",
             closing_dialog,
             dialog_card(&p, px(560.0), 14.0, px(20.0), px(14.0))
-                .max_h((window.viewport_size().height - px(32.0)).min(px(620.0)))
+                .max_h_full()
                 .child(dialog_header(
                     dialog_title_block(
                         &p,
@@ -116,16 +117,28 @@ impl RulesPageView {
                         st_close.update(cx, |s, cx| s.close_active_modal(cx));
                     }),
                 ))
-                .child(self.render_split_add_section(&p, &route_options, cx))
-                .when(!active_procs.is_empty(), |col| {
-                    col.child(self.render_split_active_procs(
-                        &p,
-                        active_procs,
-                        &selected_route,
-                        cx,
-                    ))
-                })
-                .child(self.render_split_entries_list(&p, cx))
+                .child(
+                    div()
+                        .id("split-body-scroll")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .pr(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .overflow_y_scrollbar()
+                        .child(self.render_split_add_section(&p, &route_options, cx))
+                        .when(!active_procs.is_empty(), |col| {
+                            col.child(self.render_split_active_procs(
+                                &p,
+                                active_procs,
+                                &selected_route,
+                                cx,
+                            ))
+                        })
+                        .child(self.render_split_entries_list(&p, cx)),
+                )
                 .child(dialog_footer(
                     None,
                     [
@@ -310,7 +323,6 @@ impl RulesPageView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let entries = self.split_entries.clone();
-        let many = entries.len() > 4;
         let mono = crate::theme::mono_font(cx);
 
         // Configured Apps list
@@ -365,8 +377,7 @@ impl RulesPageView {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
+                                    .truncate()
                                     .text_xs()
                                     .font_family(mono.clone())
                                     .text_color(p.foreground)
@@ -386,6 +397,9 @@ impl RulesPageView {
                                     proxy_target_colors(p, &route).into(),
                                     false,
                                 )
+                                .flex_shrink_1()
+                                .max_w(px(160.0))
+                                .overflow_hidden()
                                 .px(px(7.0))
                                 .py(px(2.0))
                                 .rounded(px(5.0))
@@ -412,12 +426,11 @@ impl RulesPageView {
                     )
             }));
 
-        maybe_scroll_box(
-            "split-configured-wrap",
-            "split-configured-scroll",
-            many,
-            px(220.0),
-            list,
-        )
+        div()
+            .id("split-configured-wrap")
+            .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(list)
     }
 }

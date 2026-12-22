@@ -235,20 +235,27 @@ pub(super) struct GlobeLayout {
 }
 
 impl GlobeLayout {
-    pub(super) fn compute(
+    pub(super) fn compute_with_reserved(
         w: f32,
         h: f32,
         ox: f32,
         oy: f32,
-        viewport_width: Pixels,
+        reserved: f32,
         camera: GlobeCamera,
     ) -> Self {
-        let reserved = reserved_width(viewport_width);
         let available = (w - reserved).max(120.0);
         let (top, bottom, margin_x) = if reserved > 0.0 {
-            (92.0, 126.0, 60.0)
+            (
+                (h * 0.155).clamp(48.0, 92.0),
+                (h * 0.21).clamp(64.0, 126.0),
+                (available * 0.105).clamp(20.0, 60.0),
+            )
         } else {
-            (50.0, 110.0, 52.0)
+            (
+                (h * 0.11).clamp(28.0, 50.0),
+                (h * 0.22).clamp(56.0, 110.0),
+                (available * 0.10).clamp(20.0, 52.0),
+            )
         };
         let usable_h = (h - top - bottom).max(100.0);
         let fit_radius = ((available - margin_x * 2.0) * 0.5)
@@ -265,9 +272,46 @@ impl GlobeLayout {
             cy_pt,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn compute(
+        w: f32,
+        h: f32,
+        ox: f32,
+        oy: f32,
+        viewport_width: Pixels,
+        camera: GlobeCamera,
+    ) -> Self {
+        Self::compute_with_reserved(w, h, ox, oy, reserved_width(viewport_width), camera)
+    }
+}
+
+/// Shared stacked-mode predicate based on actual page content dimensions.
+pub(crate) fn dashboard_is_stacked(content_w: Pixels, content_h: Pixels, lite_mode: bool) -> bool {
+    !lite_mode
+        && (content_w < px(540.0)
+            || (content_w <= px(620.0) && content_h > content_w * 1.35))
+}
+
+/// Right-side width reserved for the floating dashboard control card + padding.
+pub(crate) fn reserved_width_for_content(content_w: Pixels, stacked: bool) -> f32 {
+    if stacked {
+        0.0
+    } else if content_w >= px(1520.0) {
+        396.0
+    } else if content_w >= px(1180.0) {
+        368.0
+    } else if content_w >= px(940.0) {
+        336.0
+    } else if content_w > px(760.0) {
+        312.0
+    } else {
+        280.0
+    }
 }
 
 // CSS media queries use the full viewport, including the sidebar.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn reserved_width(viewport_width: Pixels) -> f32 {
     if viewport_width >= px(1800.0) {
         396.0

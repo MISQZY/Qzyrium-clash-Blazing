@@ -133,10 +133,8 @@ impl ConnectionsPageView {
                         div()
                             .h(px(28.0))
                             .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(p.card.opacity(0.90))
-                            .border_1()
-                            .border_color(p.border)
+                            .rounded_full()
+                            .bg(crate::components::tonal_control_bg(&p))
                             .flex()
                             .items_center()
                             .flex_shrink_0()
@@ -160,6 +158,7 @@ impl ConnectionsPageView {
             )
             .child(
                 div()
+                    .ml_auto()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -170,10 +169,8 @@ impl ConnectionsPageView {
                             .id("conn-close-all-btn")
                             .h(px(32.0))
                             .px(px(11.0))
-                            .rounded(px(8.0))
-                            .bg(crate::theme::mix_hsla(p.destructive, 0.18, p.card))
-                            .border_1()
-                            .border_color(p.destructive.opacity(0.4))
+                            .rounded(px(10.0))
+                            .bg(crate::theme::mix_hsla(p.destructive, 0.14, p.card))
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -188,7 +185,7 @@ impl ConnectionsPageView {
                                     .hover(move |st| {
                                         st.bg(crate::theme::mix_hsla(
                                             p.destructive,
-                                            0.30,
+                                            0.22,
                                             p.card,
                                         ))
                                     })
@@ -290,16 +287,14 @@ impl ConnectionsPageView {
                 )
                 .child(if paused {
                     let warn_hover = crate::theme::mix_hsla(p.warning, 0.22, p.card);
-                    let warn_active = crate::theme::mix_hsla(p.warning, 0.30, p.card);
+                    let warn_active = crate::theme::mix_hsla(p.warning, 0.28, p.card);
                     let warn_fg = p.warning;
                     div()
                         .id("conn-pause-btn")
                         .h(px(32.0))
                         .px(px(10.0))
-                        .rounded(px(8.0))
+                        .rounded(px(10.0))
                         .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
-                        .border_1()
-                        .border_color(p.warning.opacity(0.45))
                         .flex()
                         .items_center()
                         .gap(px(7.0))
@@ -370,16 +365,18 @@ impl ConnectionsPageView {
 
         let hero = card_frame(&p)
             .w_full()
+            .flex_shrink_0()
             .overflow_hidden()
             .p(px(14.0))
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(12.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(px(180.0))
                     .overflow_hidden()
                     .flex()
                     .items_center()
@@ -486,10 +483,12 @@ impl ConnectionsPageView {
             )
             .child(
                 div()
-                    .flex_shrink_0()
+                    .min_w(px(0.0))
+                    .max_w_full()
                     .flex()
                     .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(px(10.0))
                     .child(
                         div()
@@ -530,16 +529,17 @@ impl ConnectionsPageView {
                             .id("hero-proc-rule")
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .px(px(9.0))
+                            .px(px(10.0))
                             .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(p.card.opacity(0.88))
-                            .border_1()
-                            .border_color(p.border)
+                            .rounded(px(10.0))
+                            .bg(crate::components::tonal_control_bg(&p))
                             .text_xs()
                             .text_color(p.foreground)
                             .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
+                            .hover({
+                                let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                move |st| st.bg(hover_bg)
+                            })
                             .on_click(move |_, _, cx| {
                                 st_quick_proc.update(cx, |s, cx| {
                                     s.connections_ui.quick_rule_target = Some(QuickRuleTarget {
@@ -558,17 +558,15 @@ impl ConnectionsPageView {
                             .id("hero-proc-close")
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .px(px(9.0))
+                            .px(px(10.0))
                             .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(crate::theme::mix_hsla(p.destructive, 0.18, p.card))
-                            .border_1()
-                            .border_color(p.destructive.opacity(0.4))
+                            .rounded(px(10.0))
+                            .bg(crate::theme::mix_hsla(p.destructive, 0.14, p.card))
                             .text_xs()
                             .text_color(p.destructive)
                             .cursor_pointer()
                             .hover(move |st| {
-                                st.bg(crate::theme::mix_hsla(p.destructive, 0.30, p.card))
+                                st.bg(crate::theme::mix_hsla(p.destructive, 0.22, p.card))
                             })
                             .on_click(move |_, _, cx| {
                                 st_close_proc.update(cx, |s, cx| {
@@ -630,13 +628,13 @@ impl ConnectionsPageView {
 
         div()
             .flex_1()
+            .min_w(px(0.0))
             .min_h(px(0.0))
             .flex()
             .flex_col()
             .when(paused, |el| {
-                el.rounded(px(12.0))
-                    .border_1()
-                    .border_color(p.warning.opacity(0.35))
+                el.rounded(px(14.0))
+                    .bg(p.warning.opacity(0.05))
                     .p(px(4.0))
             })
             .when(filtered_count == 0, |col| {
@@ -664,6 +662,7 @@ impl ConnectionsPageView {
                     div()
                         .relative()
                         .flex_1()
+                        .min_w(px(0.0))
                         .min_h(px(0.0))
                         .w_full()
                         .overflow_hidden()
@@ -712,6 +711,7 @@ impl ConnectionsPageView {
                     div()
                         .relative()
                         .flex_1()
+                        .min_w(px(0.0))
                         .min_h(px(0.0))
                         .w_full()
                         .overflow_hidden()

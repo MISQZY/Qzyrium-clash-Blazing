@@ -37,6 +37,7 @@ pub fn setting_row<E: IntoElement>(
                 .gap(px(5.0))
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_xs()
                         .font_medium()
                         .text_color(p.foreground)
@@ -69,13 +70,7 @@ pub fn warning_callout(p: &QzyriumPalette, text: impl Into<String>, compact: boo
         .when(!compact, |el| el.text_xs())
         .child(text.into());
     let base = div()
-        .bg(crate::theme::mix_hsla(
-            p.warning,
-            if compact { 0.13 } else { 0.14 },
-            p.card,
-        ))
-        .border_1()
-        .border_color(p.warning.opacity(if compact { 0.38 } else { 0.42 }))
+        .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
         .flex()
         .child(icon)
         .child(label);
@@ -83,8 +78,8 @@ pub fn warning_callout(p: &QzyriumPalette, text: impl Into<String>, compact: boo
         base.flex_1()
             .min_w(px(200.0))
             .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(7.0))
+            .py(px(7.0))
+            .rounded(px(10.0))
             .items_center()
             .gap(px(7.0))
     } else {
@@ -92,7 +87,7 @@ pub fn warning_callout(p: &QzyriumPalette, text: impl Into<String>, compact: boo
             .w_full()
             .px(px(12.0))
             .py(px(9.0))
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .items_start()
             .gap(px(8.0))
     }
@@ -116,6 +111,7 @@ pub fn settings_input(input: &Entity<InputState>) -> Input {
 /// Labeled single-line form input block.
 pub fn field_block(p: &QzyriumPalette, label: String, input: &Entity<InputState>) -> impl IntoElement {
     div()
+        .min_w(px(0.0))
         .flex()
         .flex_col()
         .gap(px(4.0))
@@ -160,7 +156,7 @@ pub fn multiline_field(
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .child(div().font_medium().child(label.clone()))
+                .child(div().min_w(px(0.0)).font_medium().child(label.clone()))
                 .when(!hint.is_empty(), |row| {
                     row.child(info_tooltip_icon(
                         p,
@@ -171,6 +167,7 @@ pub fn multiline_field(
         )
         .child(
             div()
+                .min_w(px(0.0))
                 .font_family(crate::theme::default_mono_font_family())
                 .text_xs()
                 .child(

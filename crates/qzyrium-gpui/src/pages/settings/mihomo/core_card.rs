@@ -219,15 +219,9 @@ impl SettingsPageView {
                                     BadgeTone::Primary
                                 };
                                 badge_pill(&p, core_badge_label, tone, false)
-                                    .px(px(7.0))
-                                    .py(px(1.5))
-                                    .rounded(px(5.0))
-                                    .border_1()
-                                    .border_color(if is_alpha {
-                                        p.warning.opacity(0.38)
-                                    } else {
-                                        p.primary.opacity(0.32)
-                                    })
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(6.0))
                                     .text_size(px(10.5))
                                     .font_semibold()
                             }),
@@ -265,15 +259,14 @@ impl SettingsPageView {
                                 ))
                                 .px(px(11.0))
                                 .py(px(6.0))
-                                .rounded(px(7.0))
-                                .bg(p.muted)
-                                .border_1()
-                                .border_color(p.border)
+                                .rounded(px(10.0))
+                                .bg(crate::components::tonal_control_bg(&p))
                                 .text_xs()
                                 .text_color(p.foreground)
                                 .when(check_disabled, |d| d.opacity(0.6))
                                 .when(!check_disabled, |d| {
-                                    d.cursor_pointer().hover(move |s| s.bg(p.border))
+                                    let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                    d.cursor_pointer().hover(move |s| s.bg(hover_bg))
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if check_disabled {
@@ -359,15 +352,14 @@ impl SettingsPageView {
                             .gap(px(6.0))
                             .px(px(11.0))
                             .py(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(p.muted)
-                            .border_1()
-                            .border_color(p.border)
+                            .rounded(px(10.0))
+                            .bg(crate::components::tonal_control_bg(&p))
                             .text_xs()
                             .text_color(p.foreground)
                             .when(core_actions_busy, |d| d.opacity(0.6))
                             .when(!core_actions_busy, |d| {
-                                d.cursor_pointer().hover(move |s| s.bg(p.border))
+                                let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                d.cursor_pointer().hover(move |s| s.bg(hover_bg))
                             })
                             .on_click(move |_, _, cx| {
                                 if !core_actions_busy {
@@ -406,10 +398,8 @@ impl SettingsPageView {
             .id("core-ver-label")
             .px(px(12.0))
             .py(px(8.0))
-            .rounded(px(8.0))
-            .bg(p.background.opacity(0.55))
-            .border_1()
-            .border_color(p.border.opacity(0.6))
+            .rounded(px(10.0))
+            .bg(crate::components::tonal_well_bg(p))
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -452,10 +442,8 @@ impl SettingsPageView {
         div()
             .px(px(12.0))
             .py(px(9.0))
-            .rounded(px(8.0))
+            .rounded(px(12.0))
             .bg(mix_hsla(p.primary, 0.12, p.card))
-            .border_1()
-            .border_color(p.primary.opacity(0.38))
             .flex()
             .flex_wrap()
             .items_center()
@@ -471,6 +459,8 @@ impl SettingsPageView {
                     .child(lucide_icon("download", px(15.0), p.primary))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex()
                             .flex_col()
                             .gap(px(1.0))
@@ -548,7 +538,8 @@ impl SettingsPageView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(240.0))
+                    .min_w(px(220.0))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -569,20 +560,21 @@ impl SettingsPageView {
                             .text_xs()
                             .font_family(mono_font(cx))
                             .text_color(p.muted_foreground)
-                            .child(div().whitespace_nowrap().child(format!(
+                            .child(div().min_w(px(0.0)).max_w_full().child(format!(
                                 "mixed-port: {} ({})",
                                 eff.mixed_port, mp_src_lbl
                             )))
                             .child(
                                 div()
-                                    .whitespace_nowrap()
+                                    .min_w(px(0.0))
+                                    .max_w_full()
                                     .child(format!(
                                         "· {}: {}",
                                         cx.t("networksettings", "coreControllerLabel"),
                                         eff.controller_port
                                     )),
                             )
-                            .child(div().whitespace_nowrap().child(format!(
+                            .child(div().min_w(px(0.0)).max_w_full().child(format!(
                                 "· log-level: {} ({})",
                                 eff.log_level, ll_src_lbl
                             ))),

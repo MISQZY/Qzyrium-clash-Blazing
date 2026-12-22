@@ -12,7 +12,7 @@ pub fn render_titlebar(_window: &mut Window, cx: &mut App) -> impl IntoElement {
         .pl(px(0.0))
         .bg(p.sidebar)
         .border_b_1()
-        .border_color(p.border)
+        .border_color(p.foreground.opacity(0.06))
         .child(
             div()
                 .flex()

@@ -9,6 +9,7 @@ use crate::components::{
     BadgeTone, badge_pill, badge_pill_el, copy_with_feedback, lucide_icon, modal_backdrop,
     proxy_target_colors, render_emoji_text,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -131,7 +132,7 @@ impl RulesPageView {
             (s.rules_version, indices)
         });
         self.rows
-            .reset_with_uniform_height(indices.len(), px(41.0));
+            .reset_with_uniform_height(indices.len(), px(45.0));
         self.indices = Rc::new(indices);
         self.filter_key = Some((rules_version, "all".to_string(), String::new()));
 
@@ -279,6 +280,7 @@ impl RulesPageView {
                         .gap(px(12.0))
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xs()
                                 .text_color(p.muted_foreground)
                                 .child(cx.t("rules", "outbound")),
@@ -307,6 +309,7 @@ impl RulesPageView {
                         .gap(px(12.0))
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xs()
                                 .text_color(p.muted_foreground)
                                 .child(cx.t("rules", "matcherRuleLabel")),
@@ -428,6 +431,7 @@ impl RulesPageView {
             "rule-matcher-backdrop",
             closing_dialog,
             dialog_card(&p, px(480.0), 14.0, px(22.0), px(14.0))
+                .max_h_full()
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("rules", "testRule"), None),
                     dialog_close_btn(&p, "rule-matcher-x", move |cx| {
@@ -436,94 +440,107 @@ impl RulesPageView {
                 ))
                 // Domain / IP / Process segmented tabs (shared Qzyrium modal pattern)
                 .child(segmented_tabs_full(&p, tabs))
-                // Form fields
                 .child(
                     div()
+                        .id("rule-matcher-scroll")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .pr(px(6.0))
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
+                        .overflow_y_scrollbar()
+                        // Form fields
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
+                                .gap(px(12.0))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .child(active_field_label),
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(active_field_label),
+                                        )
+                                        .child(
+                                            settings_input(&self.matcher_target_input).cleanable(true),
+                                        ),
                                 )
-                                .child(
-                                    settings_input(&self.matcher_target_input).cleanable(true),
-                                ),
-                        )
-                        .when(is_ip, |col| {
-                            col.child(
-                                div()
-                                    .flex()
-                                    .items_end()
-                                    .gap(px(10.0))
-                                    .child(
+                                .when(is_ip, |col| {
+                                    col.child(
                                         div()
-                                            .flex_1()
-                                            .min_w(px(0.0))
                                             .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
+                                            .items_end()
+                                            .gap(px(10.0))
                                             .child(
                                                 div()
-                                                    .text_xs()
-                                                    .text_color(p.muted_foreground)
-                                                    .child(cx.t("rules", "matcherPortLabel")),
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(p.muted_foreground)
+                                                            .child(cx.t("rules", "matcherPortLabel")),
+                                                    )
+                                                    .child(settings_input(&self.matcher_port_input)),
                                             )
-                                            .child(settings_input(&self.matcher_port_input)),
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(p.muted_foreground)
+                                                            .child(cx.t("rules", "matcherProtocolLabel")),
+                                                    )
+                                                    .child(plain_select(
+                                                        "rules-matcher-network-btn",
+                                                        network,
+                                                        network_items,
+                                                        SelectConfig {
+                                                            menu_min_w: px(160.0),
+                                                            menu_max_h: px(160.0),
+                                                            scrollable: false,
+                                                            ..Default::default()
+                                                        },
+                                                        move |net, cx| {
+                                                            view_net.update(cx, |this, cx| {
+                                                                this.matcher_network = net;
+                                                                cx.notify();
+                                                            });
+                                                        },
+                                                    )),
+                                            ),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.muted_foreground)
-                                                    .child(cx.t("rules", "matcherProtocolLabel")),
-                                            )
-                                            .child(plain_select(
-                                                "rules-matcher-network-btn",
-                                                network,
-                                                network_items,
-                                                SelectConfig {
-                                                    menu_min_w: px(160.0),
-                                                    menu_max_h: px(160.0),
-                                                    scrollable: false,
-                                                    ..Default::default()
-                                                },
-                                                move |net, cx| {
-                                                    view_net.update(cx, |this, cx| {
-                                                        this.matcher_network = net;
-                                                        cx.notify();
-                                                    });
-                                                },
-                                            )),
-                                    ),
-                            )
-                        }),
-                )
-                // Recessed result card (shared with ConnectionDetailsDialog & ServiceCheckDialog)
-                .child(
-                    div()
-                        .p(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(p.background)
-                        .border_1()
-                        .border_color(p.border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(result_section),
+                                }),
+                        )
+                        // Recessed result card (shared with ConnectionDetailsDialog & ServiceCheckDialog)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .p(px(12.0))
+                                .rounded(px(10.0))
+                                .bg(p.background)
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .child(result_section),
+                        ),
                 )
                 // Footer action to reveal matched row in live table
                 .when_some(jump_rule_index, |card, rule_index| {

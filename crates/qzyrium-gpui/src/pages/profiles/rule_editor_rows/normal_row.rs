@@ -186,6 +186,7 @@ pub(super) fn render_normal_rule_row(
             div()
                 .id(("re-card", orig_idx))
                 .w_full()
+                .overflow_hidden()
                 .min_h(px(36.0))
                 .px(px(8.0))
                 .py(px(5.0))
@@ -303,8 +304,7 @@ pub(super) fn render_normal_rule_row(
                                 } else {
                                     p_c.foreground
                                 })
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .truncate()
                                 .when(payload_long, |el| el.tooltip(app_tooltip(payload_tip)))
                                 .child(if r.payload.is_empty() {
                                     "—".to_string()
@@ -354,7 +354,7 @@ pub(super) fn render_normal_rule_row(
                                 proxy_target_colors(p_c, &r.proxy).into(),
                                 false,
                             )
-                            .max_w(px(110.0))
+                            .max_w(px(140.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .px(px(5.0))

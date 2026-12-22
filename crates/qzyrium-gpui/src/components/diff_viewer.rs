@@ -145,13 +145,27 @@ pub fn render_sbs_column_headers(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(12.0))
-        .px(px(4.0))
+        .gap(px(4.0))
+        .pr(px(crate::components::SCROLLBAR_GUTTER))
         .text_xs()
         .font_medium()
         .text_color(p.muted_foreground)
-        .child(div().flex_1().min_w(px(0.0)).truncate().child(left_label.into()))
-        .child(div().flex_1().min_w(px(0.0)).truncate().child(right_label.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .px(px(6.0))
+                .truncate()
+                .child(left_label.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .px(px(6.0))
+                .truncate()
+                .child(right_label.into()),
+        )
 }
 
 /// Bordered background frame wrapping a virtualized diff or YAML lines pane.
@@ -159,6 +173,7 @@ pub fn diff_pane_frame(p: &QzyriumPalette, pad: f32, radius: f32) -> Div {
     div()
         .relative()
         .flex_1()
+        .min_w(px(0.0))
         .min_h(px(0.0))
         .p(px(pad))
         .rounded(px(radius))

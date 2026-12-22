@@ -20,7 +20,12 @@ const QR_BOX_SIZE_PX: f32 = 248.0;
 
 fn render_qr_canvas(qr: QrMatrix) -> impl IntoElement {
     let total_modules = qr.size + QR_QUIET_ZONE * 2;
-    let cell_px = (QR_BOX_SIZE_PX / total_modules as f32).floor().max(2.0);
+    let raw_cell = QR_BOX_SIZE_PX / total_modules as f32;
+    let cell_px = if raw_cell >= 2.0 {
+        raw_cell.floor()
+    } else {
+        raw_cell
+    };
     let drawn_px = cell_px * qr.size as f32;
 
     canvas(
@@ -111,6 +116,7 @@ impl ProfilesPageView {
             self.state.read(cx).closing_dialog,
             dialog_card(&p, px(396.0), 14.0, px(22.0), px(14.0))
                 .id("prof-qr-modal")
+                .max_h_full()
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "qrDialogTitle"), Some(subtitle)),
                     dialog_close_btn(&p, "prof-qr-x", move |cx| {
@@ -164,6 +170,7 @@ impl ProfilesPageView {
                         .child(
                             div()
                                 .size(px(QR_BOX_SIZE_PX))
+                                .overflow_hidden()
                                 .flex_shrink_0()
                                 .rounded(px(14.0))
                                 .border_1()

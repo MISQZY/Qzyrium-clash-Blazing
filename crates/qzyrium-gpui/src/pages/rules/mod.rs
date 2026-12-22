@@ -8,8 +8,9 @@ mod split_dialog;
 use crate::components::form::{SelectConfig, plain_select};
 use crate::components::toolbar::{search_toolbar, toolbar_btn};
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, badge_pill_el, card_frame, copy_with_feedback, empty_state,
-    lucide_icon, page_heading, page_spacing, proxy_target_colors, render_emoji_text,
+    BadgeTone, app_tooltip, badge_pill_el, card_frame, content_viewport_size,
+    copy_with_feedback, empty_state, lucide_icon, page_heading, page_spacing_for,
+    proxy_target_colors, render_emoji_text,
 };
 use crate::i18n::ActiveI18n;
 use crate::pages::proxies::render_providers_dialog;
@@ -174,7 +175,7 @@ impl Render for RulesPageView {
                     .collect();
             }
             let indices = filtered_indices(&s.rules, &type_filter, &key.2);
-            self.rows.reset_with_uniform_height(indices.len(), px(41.0));
+            self.rows.reset_with_uniform_height(indices.len(), px(45.0));
             self.indices = Rc::new(indices);
             self.filter_key = Some(key);
         }
@@ -193,13 +194,25 @@ impl Render for RulesPageView {
         let mut type_items = vec![("all".to_string(), cx.t("rules", "allTypes"))];
         type_items.extend(unique_types.into_iter().map(|rt| (rt.clone(), rt)));
 
+        let content_w = content_viewport_size(self.state.read(cx), window).width;
+        let (padding, gap) = page_spacing_for(content_w);
+        let compact_hdr = content_w < px(680.0);
+        let table_w = (f32::from(content_w)
+            - 2.0 * f32::from(padding)
+            - crate::components::SCROLLBAR_GUTTER
+            - 2.0)
+            .max(320.0);
+        let col_idx_w = 58.0;
+        let col_type_w = (table_w * 0.22).clamp(124.0, 176.0);
+        let col_out_w = (table_w * 0.22).clamp(124.0, 220.0);
+
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .p(page_spacing(window).0)
-            .gap(page_spacing(window).1)
+            .p(padding)
+            .gap(gap)
             // Header: h1 left | [Rule Providers -> Split Tunneling -> Refresh] right
             .child(
                 div()
@@ -211,11 +224,13 @@ impl Render for RulesPageView {
                     .child(page_heading(cx.t("rules", "rules"), &p))
                     .child(
                         div()
+                            .min_w(px(0.0))
+                            .max_w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .justify_end()
-                            .gap(px(8.0))
+                            .gap(px(if compact_hdr { 6.0 } else { 8.0 }))
                             .child(if running {
                                 toolbar_btn(
                                     &p,
@@ -223,6 +238,7 @@ impl Render for RulesPageView {
                                     Some("route"),
                                     cx.t("rules", "testRule"),
                                 )
+                                .when(compact_hdr, |b| b.px(px(9.0)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.state.update(cx, |s, cx| {
                                         s.closing_dialog = None;
@@ -240,11 +256,9 @@ impl Render for RulesPageView {
                                 div()
                                     .id("rules-matcher-btn")
                                     .h(px(32.0))
-                                    .px(px(11.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
+                                    .px(px(if compact_hdr { 9.0 } else { 11.0 }))
+                                    .rounded(px(10.0))
+                                    .bg(crate::components::tonal_control_bg(&p))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
@@ -267,6 +281,7 @@ impl Render for RulesPageView {
                                     Some("layers"),
                                     cx.t("common", "ruleProviders"),
                                 )
+                                .when(compact_hdr, |b| b.px(px(9.0)))
                                 .on_click(move |_, _, cx| {
                                     st_prov.update(cx, |s, cx| s.open_providers_dialog(false, cx));
                                 }),
@@ -278,6 +293,7 @@ impl Render for RulesPageView {
                                     Some("sliders-horizontal"),
                                     cx.t("rules", "splitTunneling"),
                                 )
+                                .when(compact_hdr, |b| b.px(px(9.0)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let Some(prof) = this.state.read(cx).active_profile().cloned()
                                     else {
@@ -320,6 +336,7 @@ impl Render for RulesPageView {
                                     Some("refresh-cw"),
                                     cx.t("rules", "refresh"),
                                 )
+                                .when(compact_hdr, |b| b.px(px(9.0)))
                                 .on_click(move |_, _, cx| {
                                     st_refresh.update(cx, |s, cx| s.fetch_rules(cx));
                                 }),
@@ -349,51 +366,64 @@ impl Render for RulesPageView {
                     },
                 ),
             ))
-            // Virtualized 4-Column Rules Table (88px | 22% | 1fr | 24%)
+            // Virtualized 4-Column Rules Table (responsive clamped columns aligned with scrollbar gutter)
             .child(
                 card_frame(&p)
                     .flex_1()
+                    .min_w(px(0.0))
                     .min_h(px(0.0))
                     .overflow_hidden()
                     // Sticky Table Header
                     .child(
                         div()
-                            .rounded_t(px(11.0))
+                            .rounded_t(px(13.0))
                             .py(px(12.0))
-                            .bg(p.muted)
+                            .pr(px(crate::components::SCROLLBAR_GUTTER))
+                            .bg(crate::components::tonal_well_bg(&p))
                             .border_b_1()
-                            .border_color(p.border)
+                            .border_color(crate::components::divider_color(&p))
                             .flex()
                             .items_center()
                             .text_size(px(11.0))
                             .font_medium()
                             .text_color(p.muted_foreground)
-                            .child(div().w(px(64.0)).flex_shrink_0().px(px(16.0)).child("№"))
                             .child(
                                 div()
-                                    .w(gpui::relative(0.22))
+                                    .w(px(col_idx_w))
                                     .flex_shrink_0()
-                                    .px(px(16.0))
+                                    .px(px(10.0))
+                                    .whitespace_nowrap()
+                                    .child("№"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(col_type_w))
+                                    .flex_shrink_0()
+                                    .px(px(10.0))
+                                    .truncate()
                                     .child(cx.t("rules", "type")),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .px(px(16.0))
+                                    .px(px(12.0))
+                                    .truncate()
                                     .child(cx.t("rules", "match")),
                             )
                             .child(
                                 div()
-                                    .w(gpui::relative(0.24))
+                                    .w(px(col_out_w))
                                     .flex_shrink_0()
-                                    .px(px(16.0))
+                                    .px(px(10.0))
+                                    .truncate()
                                     .child(cx.t("rules", "outbound")),
                             ),
                     )
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .min_h(px(0.0))
                             .flex()
                             .flex_col()
@@ -404,7 +434,7 @@ impl Render for RulesPageView {
                                         .id("rules-empty-start-core")
                                         .h(px(32.0))
                                         .px(px(14.0))
-                                        .rounded(px(8.0))
+                                        .rounded(px(10.0))
                                         .bg(p.primary)
                                         .text_color(p.primary_foreground)
                                         .flex()
@@ -469,7 +499,7 @@ impl Render for RulesPageView {
                                                     .py(px(12.0))
                                                     .line_height(px(16.0))
                                                     .border_b_1()
-                                                    .border_color(p_c.border)
+                                                    .border_color(crate::components::divider_color(&p_c))
                                                     .when(is_highlighted, |r| {
                                                         r.bg(crate::theme::mix_hsla(
                                                             p_c.primary,
@@ -478,14 +508,12 @@ impl Render for RulesPageView {
                                                         ))
                                                     })
                                                     .when(pos + 1 == filtered_count, |r| {
-                                                        r.rounded_b(px(11.0)).border_b_0()
+                                                        r.rounded_b(px(13.0)).border_b_0()
                                                     })
                                                     .flex()
                                                     .items_center()
                                                     .hover(move |st| {
-                                                        st.bg(crate::theme::mix_hsla(
-                                                            p_h.muted, 0.45, p_h.card,
-                                                        ))
+                                                        st.bg(crate::components::ghost_hover_bg(&p_h))
                                                     })
                                                     .when(is_highlighted, |r| {
                                                         r.child(
@@ -501,9 +529,10 @@ impl Render for RulesPageView {
                                                     })
                                                     .child(
                                                         div()
-                                                            .w(px(64.0))
+                                                            .w(px(col_idx_w))
                                                             .flex_shrink_0()
-                                                            .px(px(16.0))
+                                                            .px(px(10.0))
+                                                            .whitespace_nowrap()
                                                             .text_xs()
                                                             .font_family(mono.clone())
                                                             .text_color(
@@ -513,19 +542,31 @@ impl Render for RulesPageView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .w(gpui::relative(0.22))
+                                                            .id(("rule-type", idx))
+                                                            .w(px(col_type_w))
                                                             .flex_shrink_0()
-                                                            .px(px(16.0))
+                                                            .px(px(10.0))
                                                             .flex()
                                                             .items_center()
                                                             .overflow_hidden()
-                                                            .child(
-                                                                badge_pill(
-                                                                    &p_c,
+                                                            .when(r.rule_type.len() > 14, |el| {
+                                                                el.tooltip(app_tooltip(
                                                                     r.rule_type.clone(),
+                                                                ))
+                                                            })
+                                                            .child(
+                                                                badge_pill_el(
+                                                                    &p_c,
+                                                                    div()
+                                                                        .min_w(px(0.0))
+                                                                        .truncate()
+                                                                        .child(r.rule_type.clone()),
                                                                     BadgeTone::Muted,
                                                                     true,
                                                                 )
+                                                                .flex_shrink_1()
+                                                                .max_w_full()
+                                                                .overflow_hidden()
                                                                 .font_family(mono.clone())
                                                                 .px(px(8.0))
                                                                 .py(px(0.0)),
@@ -541,7 +582,7 @@ impl Render for RulesPageView {
                                                         div()
                                                             .id(("rule-copy", idx))
                                                             .group("rule-payload")
-                                                            .px(px(16.0))
+                                                            .px(px(12.0))
                                                             .flex_1()
                                                             .min_w(px(0.0))
                                                             .flex()
@@ -619,9 +660,9 @@ impl Render for RulesPageView {
                                                     })
                                                     .child(
                                                         div()
-                                                            .w(gpui::relative(0.24))
+                                                            .w(px(col_out_w))
                                                             .flex_shrink_0()
-                                                            .px(px(16.0))
+                                                            .px(px(10.0))
                                                             .flex()
                                                             .items_center()
                                                             .overflow_hidden()
@@ -639,6 +680,7 @@ impl Render for RulesPageView {
                                                                     .into(),
                                                                     false,
                                                                 )
+                                                                .flex_shrink_1()
                                                                 .px(px(7.0))
                                                                 .py(px(2.0))
                                                                 .rounded(px(6.0))

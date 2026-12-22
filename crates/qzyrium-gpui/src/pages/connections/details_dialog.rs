@@ -12,7 +12,7 @@ use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
@@ -25,7 +25,7 @@ pub(super) fn render_connection_details_dialog(
     dl_pulse: Option<TrafficPulse>,
     ul_pulse: Option<TrafficPulse>,
     animate_pulse: bool,
-    window: &Window,
+    _window: &Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let p = cx.palette().clone();
@@ -58,7 +58,13 @@ pub(super) fn render_connection_details_dialog(
                     .text_color(p.muted_foreground)
                     .child(label),
             )
-            .child(
+            .child({
+                let display_val = if value.is_empty() {
+                    "-".to_string()
+                } else {
+                    value.clone()
+                };
+                let tip_val = (display_val.chars().count() > 24).then(|| display_val.clone());
                 div()
                     .id(SharedString::from(format!("kv-copy-{}", key_id)))
                     .flex_1()
@@ -68,7 +74,6 @@ pub(super) fn render_connection_details_dialog(
                     .justify_end()
                     .gap(px(5.0))
                     .overflow_hidden()
-                    .whitespace_nowrap()
                     .text_size(px(11.0))
                     .font_family(mono.clone())
                     .text_color(if is_kv_copied {
@@ -78,6 +83,9 @@ pub(super) fn render_connection_details_dialog(
                     })
                     .cursor_pointer()
                     .hover(move |st| st.text_color(p.primary))
+                    .when_some(tip_val, |el, t| {
+                        el.tooltip(crate::components::app_tooltip(t))
+                    })
                     .on_click(move |_, _, cx| {
                         if !copy_val.is_empty() && copy_val != "-" {
                             let copied_lbl = cx.t("connections", "copied");
@@ -90,18 +98,31 @@ pub(super) fn render_connection_details_dialog(
                             );
                         }
                     })
-                    .child(crate::components::flag_text(if value.is_empty() { "-" } else { &value }))
-                    .children(is_kv_copied.then(|| lucide_icon("check", px(11.0), p.success))),
-            )
+                    .child(if crate::components::has_flag(&display_val) {
+                        div()
+                            .min_w(px(0.0))
+                            .max_w_full()
+                            .overflow_hidden()
+                            .child(crate::components::flag_text(&display_val))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .min_w(px(0.0))
+                            .max_w_full()
+                            .truncate()
+                            .text_right()
+                            .child(display_val)
+                            .into_any_element()
+                    })
+                    .children(is_kv_copied.then(|| lucide_icon("check", px(11.0), p.success)))
+            })
     };
 
     let render_section = |title: String, rows: Vec<(String, String, String)>| {
         div()
             .p(px(12.0))
-            .rounded(px(10.0))
-            .bg(p.background)
-            .border_1()
-            .border_color(p.border)
+            .rounded(px(12.0))
+            .bg(crate::components::tonal_well_bg(&p))
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -120,7 +141,7 @@ pub(super) fn render_connection_details_dialog(
         "conn-details-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(560.0), 14.0, px(20.0), px(12.0))
-            .max_h((window.viewport_size().height - px(32.0)).min(px(620.0)))
+            .max_h_full()
             // Header
             .child(dialog_header(
                 div()
@@ -177,11 +198,10 @@ pub(super) fn render_connection_details_dialog(
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .p(px(10.0))
-                            .rounded(px(9.0))
-                            .bg(p.background)
-                            .border_1()
-                            .border_color(p.border)
+                            .rounded(px(12.0))
+                            .bg(crate::components::tonal_well_bg(&p))
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
@@ -212,11 +232,10 @@ pub(super) fn render_connection_details_dialog(
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .p(px(10.0))
-                            .rounded(px(9.0))
-                            .bg(p.background)
-                            .border_1()
-                            .border_color(p.border)
+                            .rounded(px(12.0))
+                            .bg(crate::components::tonal_well_bg(&p))
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
@@ -250,8 +269,8 @@ pub(super) fn render_connection_details_dialog(
                 div()
                     .id("conn-det-scroll")
                     .flex_1()
-                    .min_h(px(160.0))
-                    .max_h(px(370.0))
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
                     .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()

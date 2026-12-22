@@ -19,6 +19,7 @@ impl ProfilesPageView {
         prof: &ProfileItem,
         is_updating: bool,
         animate: bool,
+        open_menu_up: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = p.clone();
@@ -28,21 +29,16 @@ impl ProfilesPageView {
             .as_deref()
             .and_then(|u| self.state.read(cx).profiles_ui.logo_paths.get(u).cloned());
         let emoji_paths = self.state.read(cx).emoji_paths.clone();
-        let subtitle_label = if is_remote {
-            cx.t("profiles", "remoteSubscription")
-        } else {
-            cx.t("profiles", "localYAML")
-        };
         let menu_open = self.open_menu_id.as_deref() == Some(prof.id.as_str());
         let pid_ann = prof.id.clone();
         let pid_menu = prof.id.clone();
         let id_upd = prof.id.clone();
         let st_upd = self.state.clone();
 
-        // Top Row: Icon + Name + Host + Clean Refresh & `...` Overflow Menu
+        // Top Row: Icon + Name + Clean Refresh & `...` Overflow Menu
         div()
             .flex()
-            .items_start()
+            .items_center()
             .justify_between()
             .gap(px(10.0))
             .child(
@@ -52,58 +48,50 @@ impl ProfilesPageView {
                     .gap(px(10.0))
                     .min_w(px(0.0))
                     .flex_1()
-                    .child(
-                        div()
-                            .size(px(40.0))
+                    .child(if let Some(lp) = logo_path {
+                        img(lp)
+                            .size(px(38.0))
                             .rounded(px(10.0))
-                            .overflow_hidden()
+                            .flex_shrink_0()
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .size(px(38.0))
+                            .rounded_full()
+                            .bg((if is_remote { p.primary } else { p.warning }).opacity(0.14))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(if let Some(lp) = logo_path {
-                                img(lp)
-                                    .size(px(40.0))
-                                    .rounded(px(10.0))
-                                    .object_fit(ObjectFit::Contain)
-                                    .into_any_element()
-                            } else {
-                                lucide_icon(
-                                    if is_remote { "globe" } else { "file-code" },
-                                    px(32.0),
-                                    if is_remote { p.primary } else { p.warning },
-                                )
-                                .into_any_element()
-                            }),
-                    )
+                            .child(lucide_icon(
+                                if is_remote { "globe" } else { "file-code" },
+                                px(20.0),
+                                if is_remote { p.primary } else { p.warning },
+                            ))
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
+                            .h(px(38.0))
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(render_emoji_text(&prof.name, &emoji_paths, 14.0)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(p.muted_foreground)
-                                    .child(subtitle_label),
-                            ),
+                            .items_center()
+                            .text_base()
+                            .line_height(px(22.0))
+                            .font_semibold()
+                            .text_color(p.foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(render_emoji_text(&prof.name, &emoji_paths, 16.0)),
                     ),
             )
             // Top-right 28x28 outline utility buttons: Announce + Refresh + Vertical Overflow Menu (exact Electron)
             .child(
                 div()
                     .relative()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -113,18 +101,15 @@ impl ProfilesPageView {
                             div()
                                 .id(SharedString::from(format!("prof-ann-{}", pid_ann)))
                                 .size(px(28.0))
-                                .rounded(px(7.0))
-                                .bg(crate::theme::mix_hsla(p.primary, 0.16, p.card))
-                                .border_1()
-                                .border_color(p.primary.opacity(0.35))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(p.primary.opacity(0.14))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
                                 .tooltip(app_tooltip(ann_tip))
-                                .hover(move |st| {
-                                    st.bg(crate::theme::mix_hsla(p.primary, 0.26, p.card))
-                                })
+                                .hover(move |st| st.bg(p.primary.opacity(0.22)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.open_announce_id.as_deref() == Some(pid_ann.as_str()) {
                                         this.open_announce_id = None;
@@ -143,36 +128,24 @@ impl ProfilesPageView {
                             .profiles_ui
                             .recently_updated_ids
                             .contains_key(&prof.id);
-                        let p_act = p.clone();
+                        let hover_bg = crate::components::ghost_hover_bg(&p);
+                        let active_bg = p.primary.opacity(0.14);
                         bar.child(
                             div()
                                 .id(SharedString::from(format!("prof-refresh-{}", id_upd)))
                                 .size(px(28.0))
-                                .rounded(px(7.0))
-                                .bg(if is_just_updated && !is_updating {
-                                    crate::theme::mix_hsla(p.success, 0.14, p.card)
-                                } else {
-                                    p.card.opacity(0.88)
-                                })
-                                .border_1()
-                                .border_color(if is_just_updated && !is_updating {
-                                    p.success.opacity(0.45)
-                                } else {
-                                    p.border
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .when(is_just_updated && !is_updating, |b| {
+                                    b.bg(p.success.opacity(0.14))
                                 })
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
                                 .tooltip(app_tooltip(cx.t("profiles", "updateSubscription")))
-                                .hover(move |st| st.bg(p.muted))
-                                .active(move |st| {
-                                    st.bg(crate::theme::mix_hsla(
-                                        p_act.muted,
-                                        0.85,
-                                        p_act.background,
-                                    ))
-                                })
+                                .hover(move |st| st.bg(hover_bg))
+                                .active(move |st| st.bg(active_bg))
                                 .when(!is_updating, |button| {
                                     button.on_click(move |_, _, cx| {
                                         st_upd.update(cx, |s, cx| {
@@ -214,7 +187,7 @@ impl ProfilesPageView {
                     )
                     // Overflow Menu Popover (deferred so it always paints above sibling cards & never clips)
                     .when(menu_open, |bar| {
-                        bar.child(self.render_overflow_menu(&p, prof, cx))
+                        bar.child(self.render_overflow_menu(&p, prof, open_menu_up, cx))
                     }),
             )
     }
@@ -223,6 +196,7 @@ impl ProfilesPageView {
         &self,
         p: &QzyriumPalette,
         prof: &ProfileItem,
+        open_menu_up: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let pid = prof.id.clone();
@@ -250,14 +224,15 @@ impl ProfilesPageView {
         let menu = div()
             .id(SharedString::from(format!("prof-menu-{}", pid)))
             .absolute()
-            .top(px(34.0))
+            .when(open_menu_up, |m| m.bottom(px(34.0)))
+            .when(!open_menu_up, |m| m.top(px(34.0)))
             .right_0()
             .min_w(px(236.0))
             .p(px(5.0))
-            .rounded(px(9.0))
+            .rounded(px(14.0))
             .bg(p.popover)
             .border_1()
-            .border_color(p.border)
+            .border_color(crate::components::card_border_color(p))
             .shadow_lg()
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
@@ -381,7 +356,14 @@ impl ProfilesPageView {
                 SharedString::from(format!("prof-menu-in-{}", pid)),
                 gpui::Animation::new(std::time::Duration::from_millis(110))
                     .with_easing(crate::components::ease_ui),
-                |el, t| el.top(px(34.0 - 5.0 * (1.0 - t))),
+                move |el, t| {
+                    let off = 34.0 - 5.0 * (1.0 - t);
+                    if open_menu_up {
+                        el.bottom(px(off))
+                    } else {
+                        el.top(px(off))
+                    }
+                },
             )
             .into_any_element()
         };

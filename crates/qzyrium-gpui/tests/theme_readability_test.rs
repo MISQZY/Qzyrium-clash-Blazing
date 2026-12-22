@@ -365,3 +365,99 @@ fn builtin_light_and_dark_tinted_banner_surfaces_meet_wcag_aa() {
         );
     }
 }
+
+#[test]
+fn tonal_surfaces_preserve_contrast_and_separation_across_all_themes() {
+    use qzyrium_gpui::components::{
+        card_border_color, tonal_control_bg, tonal_control_hover_bg, tonal_thumb_bg,
+        tonal_track_bg, tonal_well_bg,
+    };
+
+    let to_rgba = |c: gpui::Hsla| {
+        let rgb = c.to_rgb();
+        RgbaF32 {
+            r: rgb.r,
+            g: rgb.g,
+            b: rgb.b,
+            a: rgb.a,
+        }
+    };
+
+    let mut palettes = vec![
+        ("dark".to_string(), QzyriumPalette::dark()),
+        ("light".to_string(), QzyriumPalette::light()),
+        (
+            "obsidian-gold".to_string(),
+            QzyriumPalette::from_pack(
+                &pack(
+                    "obsidian-gold",
+                    "Obsidian Gold",
+                    "dark",
+                    &[
+                        ("--background", "#09090b"),
+                        ("--card", "#111114"),
+                        ("--secondary", "#18181d"),
+                        ("--muted", "#151519"),
+                        ("--foreground", "#f8f6f0"),
+                        ("--muted-foreground", "#a6a298"),
+                        ("--primary", "#eab308"),
+                        ("--primary-foreground", "#1a1302"),
+                        ("--border", "#26252b"),
+                    ],
+                )
+                .into(),
+            ),
+        ),
+    ];
+    for core_pack in twenty_custom_themes() {
+        let id = core_pack.id.clone();
+        palettes.push((id, QzyriumPalette::from_pack(&core_pack.into())));
+    }
+
+    let mut issues = Vec::new();
+    for (name, p) in &palettes {
+        let ctrl = tonal_control_bg(p);
+        let ctrl_hover = tonal_control_hover_bg(p);
+        let well = tonal_well_bg(p);
+        let track = tonal_track_bg(p);
+        let thumb = tonal_thumb_bg(p);
+        let border = card_border_color(p);
+
+        for (label, fg, bg, min) in [
+            ("fg/tonal_control_bg", p.foreground, ctrl, 4.5_f32),
+            ("muted_fg/tonal_control_bg", p.muted_foreground, ctrl, 3.0),
+            ("fg/tonal_well_bg", p.foreground, well, 4.5),
+            ("fg/tonal_thumb_bg", p.foreground, thumb, 4.5),
+            ("primary/tonal_thumb_bg", p.primary, thumb, 3.0),
+            ("muted_fg/tonal_track_bg", p.muted_foreground, track, 3.0),
+        ] {
+            let ratio = contrast_ratio(fg, bg);
+            if ratio < min {
+                issues.push(format!("{name}: {label} contrast={ratio:.2} < {min:.1}"));
+            }
+        }
+
+        for (label, a, b, min_dist) in [
+            ("tonal_control_bg vs card", ctrl, p.card, 0.035_f32),
+            ("tonal_well_bg vs card", well, p.card, 0.025),
+            ("tonal_thumb_bg vs tonal_track_bg", thumb, track, 0.045),
+            ("tonal_control_hover_bg vs tonal_control_bg", ctrl_hover, ctrl, 0.025),
+        ] {
+            let dist = oklab_distance(to_rgba(a), to_rgba(b));
+            if dist < min_dist {
+                issues.push(format!("{name}: {label} oklab_dist={dist:.3} < {min_dist:.3}"));
+            }
+        }
+
+        if border.a < 0.07 {
+            issues.push(format!("{name}: card_border_color alpha={:.3} < 0.070", border.a));
+        }
+    }
+
+    assert!(
+        issues.is_empty(),
+        "Tonal surface contrast/separation audit found {} issue(s):\n{}",
+        issues.len(),
+        issues.join("\n")
+    );
+}

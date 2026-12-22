@@ -2,7 +2,9 @@ use super::DashboardLayout;
 use super::traffic::{render_subscription_usage, render_traffic_grid};
 use crate::components::globe::GlobeView;
 use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button_with_hover};
-use crate::components::{lucide_icon, tour_target_probe};
+use crate::components::{
+    divider_color, lucide_icon, tonal_control_bg, tonal_control_hover_bg, tour_target_probe,
+};
 use crate::format::format_duration;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, NavTab};
@@ -25,14 +27,13 @@ fn quick_capture_btn(
     let warn = p.warning;
     div()
         .id(id)
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
+        .px(px(9.0))
+        .py(px(5.0))
+        .rounded(px(8.0))
         .when(bordered, |el| {
-            el.border_1()
-                .border_color(warn.opacity(0.35))
+            el.bg(warn.opacity(0.16))
                 .font_medium()
-                .hover(move |st| st.bg(warn.opacity(0.18)))
+                .hover(move |st| st.bg(warn.opacity(0.24)))
         })
         .when(!bordered, |el| {
             el.hover(move |st| st.bg(warn.opacity(0.12)))
@@ -121,13 +122,15 @@ pub(super) fn render_control_panel(
     let panel = div()
         .id("overview-control-panel")
         .w(px(layout.panel_width))
-        .when(layout.stacked, |el| el.w_full())
+        .max_w_full()
         .flex_shrink_1()
         .min_h(px(0.0))
         .rounded(px(16.0))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.card)
+        .bg(if layout.lite_mode {
+            p.card
+        } else {
+            p.card.opacity(0.95)
+        })
         .flex()
         .flex_col()
         // Power section
@@ -161,7 +164,7 @@ pub(super) fn render_control_panel(
                     div()
                         .min_h(px(20.0))
                         .text_sm()
-                        .font_semibold()
+                        .font_medium()
                         .text_color(status_color)
                         .child(status_label),
                 )
@@ -210,9 +213,7 @@ pub(super) fn render_control_panel(
                     .mb(px(banner_mb))
                     .p(px(banner_pad))
                     .rounded(px(10.0))
-                    .bg(mix_hsla(p.warning, 0.16, p.card))
-                    .border_1()
-                    .border_color(p.warning.opacity(0.28))
+                    .bg(mix_hsla(p.warning, 0.14, p.card))
                     .flex()
                     .flex_col()
                     .gap(px(if layout.tiny || layout.compact {
@@ -274,6 +275,7 @@ pub(super) fn render_control_panel(
         .when_some(support_url, |el, url| {
             el.child(
                 div()
+                    .flex_shrink_0()
                     .px(px(layout.responsive(
                         if layout.narrow { 14.0 } else { 16.0 },
                         12.0,
@@ -281,7 +283,7 @@ pub(super) fn render_control_panel(
                     )))
                     .py(px(layout.responsive(9.0, 7.0, 5.0)))
                     .border_t_1()
-                    .border_color(p.border)
+                    .border_color(divider_color(&p))
                     .child(
                         div()
                             .id("dashboard-support-btn")
@@ -289,9 +291,7 @@ pub(super) fn render_control_panel(
                             .h(px(layout.responsive(36.0, 32.0, 28.0)))
                             .px(px(12.0))
                             .rounded(px(12.0))
-                            .bg(p.secondary.opacity(0.80))
-                            .border_1()
-                            .border_color(p.border.opacity(0.80))
+                            .bg(tonal_control_bg(&p))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -299,7 +299,10 @@ pub(super) fn render_control_panel(
                             .font_medium()
                             .text_color(p.foreground)
                             .cursor_pointer()
-                            .hover(move |st| st.bg(p.secondary))
+                            .hover({
+                                let hover_bg = tonal_control_hover_bg(&p);
+                                move |st| st.bg(hover_bg)
+                            })
                             .on_click(move |_, _, cx| {
                                 if let Err(e) = support_entity
                                     .read(cx)
@@ -318,6 +321,8 @@ pub(super) fn render_control_panel(
                             })
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
@@ -326,14 +331,20 @@ pub(super) fn render_control_panel(
                                         px(16.0),
                                         p.muted_foreground,
                                     ))
-                                    .child(cx.t("dashboard", "support")),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .child(cx.t("dashboard", "support")),
+                                    ),
                             )
                             .child(lucide_icon("external-link", px(14.0), p.muted_foreground)),
                     ),
             )
         });
     if !layout.stacked && !layout.lite_mode {
-        panel.overflow_y_scrollbar().into_any_element()
+        panel.pr(px(4.0)).overflow_y_scrollbar().into_any_element()
     } else {
         panel.into_any_element()
     }

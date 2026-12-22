@@ -4,16 +4,16 @@ mod popup_controller;
 pub(crate) use main_window::{open_main_window, quit_all_windows};
 
 use crate::ipc::apply_deep_link_async;
-#[cfg(windows)]
 use crate::tray_popup;
 #[cfg(windows)]
 use crate::win_sys;
 use gpui::{GraphicalEnvironment, WindowingRequest};
 use gpui_component::Root;
 use main_window::restore_window;
-use popup_controller::{open_tray_popup, spawn_popup_auto_hide, PhysicalTrayRect};
+use popup_controller::{open_tray_popup, spawn_popup_watchers};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{error, warn};
 
 pub(crate) enum UiWindowCmd {
@@ -25,6 +25,13 @@ pub(crate) enum UiWindowCmd {
         width: f64,
         height: f64,
     },
+    HoverMove {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    HoverLeave,
     OpenPopupNow {
         x: f64,
         y: f64,
@@ -33,6 +40,31 @@ pub(crate) enum UiWindowCmd {
         expected_gen: u64,
     },
     HidePopup,
+    ReleaseIdlePopup {
+        expected_gen: u64,
+    },
+}
+
+struct WarmPopup {
+    handle: gpui::AnyWindowHandle,
+    #[cfg(windows)]
+    hwnd: isize,
+    #[cfg(windows)]
+    scale: f32,
+    visible: bool,
+}
+
+struct DwellGuard {
+    dwell_gen: Arc<AtomicU64>,
+    my_gen: u64,
+}
+
+impl Drop for DwellGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .dwell_gen
+            .compare_exchange(self.my_gen, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
 }
 
 #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
@@ -71,6 +103,12 @@ fn close_window(handle: gpui::WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
     });
 }
 
+fn close_any_window(handle: gpui::AnyWindowHandle, cx: &mut gpui::AsyncApp) {
+    let _ = handle.update(cx, |_, window, _| {
+        window.remove_window();
+    });
+}
+
 async fn ensure_windowed(cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
     if cx.update(|cx| cx.graphical_environment()).is_none() {
         cx.update(|cx| {
@@ -85,7 +123,7 @@ async fn detach_gpu_if_empty_and_trim(
     cx: &mut gpui::AsyncApp,
     wait_for_destroy: bool,
     allow_detach: bool,
-    trim: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
+    trim: Option<(Arc<AtomicU64>, u64)>,
 ) {
     if wait_for_destroy {
         // Wait up to 500ms for WindowsWindow::drop / DestroyWindow to release DXGI swapchains
@@ -95,9 +133,19 @@ async fn detach_gpu_if_empty_and_trim(
             cx.background_executor()
                 .timer(Duration::from_millis(50))
                 .await;
+            if let Some((ref gen_watch, expected_gen)) = trim {
+                if gen_watch.load(Ordering::SeqCst) != expected_gen {
+                    return;
+                }
+            }
             if cx.update(|cx| cx.windows().is_empty()) {
                 break;
             }
+        }
+    }
+    if let Some((ref gen_watch, expected_gen)) = trim {
+        if gen_watch.load(Ordering::SeqCst) != expected_gen {
+            return;
         }
     }
     if allow_detach
@@ -122,21 +170,26 @@ async fn detach_gpu_if_empty_and_trim(
 pub(crate) fn spawn_window_coordinator(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
     has_tray: bool,
-    shutdown_flag_main: Arc<std::sync::atomic::AtomicBool>,
+    tokio_handle: tokio::runtime::Handle,
+    shutdown_flag_main: Arc<AtomicBool>,
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     mut ui_cmd_rx: tokio::sync::mpsc::UnboundedReceiver<UiWindowCmd>,
-    main_window_alive: Arc<std::sync::atomic::AtomicBool>,
-    popup_visible: Arc<std::sync::atomic::AtomicBool>,
+    main_window_alive: Arc<AtomicBool>,
+    popup_visible: Arc<AtomicBool>,
     traffic_active_tx: tokio::sync::watch::Sender<bool>,
     initial_main_window: Option<gpui::WindowHandle<Root>>,
     cx: &mut gpui::App,
 ) {
     cx.spawn(async move |cx| {
         let mut main_win: Option<gpui::WindowHandle<Root>> = initial_main_window;
-        let mut popup_win: Option<gpui::WindowHandle<Root>> = None;
-        let hover_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut popup_win: Option<WarmPopup> = None;
+        let hover_gen = Arc::new(AtomicU64::new(0));
+        let dwell_gen = Arc::new(AtomicU64::new(0));
+        let icon_hovered = Arc::new(AtomicBool::new(false));
+        let mut suppress_move_until: Option<Instant> = None;
+
         let set_popup_visible = |visible: bool, cx: &mut gpui::AsyncApp| {
-            popup_visible.store(visible, std::sync::atomic::Ordering::SeqCst);
+            popup_visible.store(visible, Ordering::SeqCst);
             let needed = state_entity.read_with(cx, |s, _| {
                 crate::monitors::compute_traffic_needed(s, visible, has_tray)
             });
@@ -150,14 +203,127 @@ pub(crate) fn spawn_window_coordinator(
             });
         };
 
+        #[cfg(windows)]
+        let is_low_memory = |cx: &mut gpui::AsyncApp| {
+            state_entity.read_with(cx, |s, _| {
+                s.settings["general"]["lowMemoryMode"]
+                    .as_bool()
+                    .unwrap_or(false)
+            })
+        };
+
+        #[cfg(windows)]
+        let schedule_idle_release = |expected_gen: u64, main_open: bool| {
+            let delay = if main_open {
+                Duration::from_secs(60)
+            } else {
+                Duration::from_secs(20)
+            };
+            let tx_rel = ui_cmd_tx.clone();
+            let gen_rel = hover_gen.clone();
+            tokio_handle.spawn(async move {
+                tokio::time::sleep(delay).await;
+                if gen_rel.load(Ordering::SeqCst) == expected_gen {
+                    let _ = tx_rel.send(UiWindowCmd::ReleaseIdlePopup { expected_gen });
+                }
+            });
+        };
+
+        let schedule_hover_dwell = |x: f64,
+                                    y: f64,
+                                    width: f64,
+                                    height: f64,
+                                    main_win_ref: &Option<gpui::WindowHandle<Root>>,
+                                    cx: &mut gpui::AsyncApp| {
+            let pending_gen = hover_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            dwell_gen.store(pending_gen, Ordering::SeqCst);
+            let gen_check = hover_gen.clone();
+            let dwell_check = dwell_gen.clone();
+            let tx_open_now = ui_cmd_tx.clone();
+            let fallback_scale = main_win_ref
+                .as_ref()
+                .and_then(|h| h.update(cx, |_, w, _| w.scale_factor()).ok())
+                .unwrap_or_else(popup_controller::fallback_scale_factor)
+                .max(1.0);
+            cx.spawn(async move |cx| {
+                let _guard = DwellGuard {
+                    dwell_gen: dwell_check,
+                    my_gen: pending_gen,
+                };
+                // Short 50ms dwell avoids opening during accidental fly-by across tray icons
+                // while feeling near-instant on deliberate hover.
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                if gen_check.load(Ordering::SeqCst) != pending_gen {
+                    return;
+                }
+                #[cfg(windows)]
+                {
+                    let rect = tray_popup::PhysicalRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
+                    let scale =
+                        popup_controller::resolve_scale_for_tray_rect(rect, fallback_scale);
+                    let pad = 2.0 * f64::from(scale);
+                    if let Some((cx_pos, cy_pos)) = tray_popup::win_hover::cursor_pos_physical() {
+                        if !tray_popup::win_hover::point_in_rect(
+                            cx_pos, cy_pos, x, y, width, height, pad,
+                        ) {
+                            return;
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = fallback_scale;
+                let _ = tx_open_now.send(UiWindowCmd::OpenPopupNow {
+                    x,
+                    y,
+                    width,
+                    height,
+                    expected_gen: pending_gen,
+                });
+            })
+            .detach();
+        };
+
         while let Some(cmd) = ui_cmd_rx.recv().await {
             match cmd {
                 UiWindowCmd::OpenMain(maybe_url) => {
-                    hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if let Some(pop) = popup_win.take() {
-                        close_window(pop, cx);
+                    let gen_at_open = hover_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    dwell_gen.store(0, Ordering::SeqCst);
+                    suppress_move_until = Some(Instant::now() + Duration::from_millis(500));
+                    #[cfg(windows)]
+                    if is_low_memory(cx) {
+                        if let Some(pop) = popup_win.take() {
+                            if pop.visible {
+                                tray_popup::win_hover::hide_popup_hwnd(pop.hwnd);
+                            }
+                            close_any_window(pop.handle, cx);
+                            set_popup_visible(false, cx);
+                        }
+                    } else if let Some(ref mut warm) = popup_win {
+                        if warm.visible {
+                            tray_popup::win_hover::hide_popup_hwnd(warm.hwnd);
+                            let _ = warm.handle.update(cx, |_, window, cx| {
+                                window.replace_root(cx, |_, _| gpui::EmptyView);
+                            });
+                            warm.visible = false;
+                            set_popup_visible(false, cx);
+                            schedule_idle_release(gen_at_open, true);
+                        }
                     }
-                    set_popup_visible(false, cx);
+                    #[cfg(not(windows))]
+                    {
+                        let _ = gen_at_open;
+                        if let Some(pop) = popup_win.take() {
+                            close_any_window(pop.handle, cx);
+                            set_popup_visible(false, cx);
+                        }
+                    }
                     if let Err(e) = ensure_windowed(cx).await {
                         error!("Failed to re-attach GPU windowing: {e}");
                         continue;
@@ -182,23 +348,22 @@ pub(crate) fn spawn_window_coordinator(
                             )
                         });
                     }
-                    main_window_alive
-                        .store(main_win.is_some(), std::sync::atomic::Ordering::SeqCst);
+                    main_window_alive.store(main_win.is_some(), Ordering::SeqCst);
                     if let Some(deep) = maybe_url {
                         apply_deep_link_async(&state_entity, &deep, cx);
                     }
                 }
                 UiWindowCmd::EnterHeadless => {
-                    let gen_at_cmd =
-                        hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let gen_at_cmd = hover_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    dwell_gen.store(0, Ordering::SeqCst);
                     let had_any = popup_win.is_some() || main_win.is_some();
                     if let Some(pop) = popup_win.take() {
-                        close_window(pop, cx);
+                        close_any_window(pop.handle, cx);
                     }
                     if let Some(win) = main_win.take() {
                         close_window(win, cx);
                     }
-                    main_window_alive.store(false, std::sync::atomic::Ordering::SeqCst);
+                    main_window_alive.store(false, Ordering::SeqCst);
                     state_entity.update(cx, |s, cx| s.set_view_suspended(true, cx));
                     set_popup_visible(false, cx);
                     detach_gpu_if_empty_and_trim(
@@ -210,21 +375,106 @@ pub(crate) fn spawn_window_coordinator(
                     .await;
                 }
                 UiWindowCmd::HidePopup => {
-                    let gen_at_hide =
-                        hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let gen_at_hide = hover_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    dwell_gen.store(0, Ordering::SeqCst);
+                    #[cfg(windows)]
+                    {
+                        if is_low_memory(cx) {
+                            if let Some(pop) = popup_win.take() {
+                                if pop.visible {
+                                    // Hide HWND before closing so visual dismiss is instant
+                                    // and Win32 messages never re-enter `AppCell`.
+                                    tray_popup::win_hover::hide_popup_hwnd(pop.hwnd);
+                                }
+                                close_any_window(pop.handle, cx);
+                                set_popup_visible(false, cx);
+                                if main_win.is_none() {
+                                    let gen_detach = hover_gen.clone();
+                                    cx.spawn(async move |cx| {
+                                        detach_gpu_if_empty_and_trim(
+                                            cx,
+                                            true,
+                                            true,
+                                            Some((gen_detach, gen_at_hide)),
+                                        )
+                                        .await;
+                                    })
+                                    .detach();
+                                } else {
+                                    schedule_memory_trim_guarded(
+                                        cx,
+                                        250,
+                                        hover_gen.clone(),
+                                        gen_at_hide,
+                                    );
+                                }
+                            } else {
+                                set_popup_visible(false, cx);
+                                schedule_memory_trim_guarded(
+                                    cx,
+                                    250,
+                                    hover_gen.clone(),
+                                    gen_at_hide,
+                                );
+                            }
+                        } else if let Some(ref mut warm) = popup_win {
+                            if warm.visible {
+                                // Hide HWND before touching GPUI so Win32 messages never re-enter `AppCell`.
+                                tray_popup::win_hover::hide_popup_hwnd(warm.hwnd);
+                                let _ = warm.handle.update(cx, |_, window, cx| {
+                                    window.replace_root(cx, |_, _| gpui::EmptyView);
+                                });
+                                warm.visible = false;
+                                set_popup_visible(false, cx);
+                            }
+                            schedule_idle_release(gen_at_hide, main_win.is_some());
+                        } else {
+                            set_popup_visible(false, cx);
+                            schedule_memory_trim_guarded(cx, 250, hover_gen.clone(), gen_at_hide);
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        if let Some(pop) = popup_win.take() {
+                            close_any_window(pop.handle, cx);
+                            set_popup_visible(false, cx);
+                            detach_gpu_if_empty_and_trim(
+                                cx,
+                                true,
+                                main_win.is_none(),
+                                Some((hover_gen.clone(), gen_at_hide)),
+                            )
+                            .await;
+                        } else {
+                            set_popup_visible(false, cx);
+                            schedule_memory_trim_guarded(cx, 250, hover_gen.clone(), gen_at_hide);
+                        }
+                    }
+                }
+                UiWindowCmd::ReleaseIdlePopup { expected_gen } => {
+                    if hover_gen.load(Ordering::SeqCst) != expected_gen {
+                        continue;
+                    }
+                    if popup_win.as_ref().is_some_and(|w| w.visible) {
+                        continue;
+                    }
                     if let Some(pop) = popup_win.take() {
-                        close_window(pop, cx);
-                        set_popup_visible(false, cx);
-                        detach_gpu_if_empty_and_trim(
-                            cx,
-                            true,
-                            main_win.is_none(),
-                            Some((hover_gen.clone(), gen_at_hide)),
-                        )
-                        .await;
-                    } else {
-                        set_popup_visible(false, cx);
-                        schedule_memory_trim_guarded(cx, 250, hover_gen.clone(), gen_at_hide);
+                        close_any_window(pop.handle, cx);
+                        if main_win.is_none() {
+                            let gen_detach = hover_gen.clone();
+                            cx.spawn(async move |cx| {
+                                detach_gpu_if_empty_and_trim(
+                                    cx,
+                                    true,
+                                    cfg!(windows),
+                                    Some((gen_detach, expected_gen)),
+                                )
+                                .await;
+                            })
+                            .detach();
+                        } else {
+                            schedule_memory_trim_guarded(cx, 250, hover_gen.clone(), expected_gen);
+                        }
                     }
                 }
                 UiWindowCmd::HoverEnter {
@@ -233,44 +483,37 @@ pub(crate) fn spawn_window_coordinator(
                     width,
                     height,
                 } => {
-                    if popup_win
-                        .as_ref()
-                        .is_some_and(|h| h.update(cx, |_, _, _| ()).is_ok())
-                    {
+                    icon_hovered.store(true, Ordering::SeqCst);
+                    suppress_move_until = None;
+                    if popup_win.as_ref().is_some_and(|w| w.visible) {
                         continue;
                     }
-                    // 180ms hover dwell debounce: right-clicking the tray icon for the Win32
-                    // context menu fires Enter right before Click(Right) -> HidePopup; waiting
-                    // 180ms prevents waking the DirectX GPU and allocating a popup on right-click.
-                    let pending_gen =
-                        hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    let gen_check = hover_gen.clone();
-                    let tx_open_now = ui_cmd_tx.clone();
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(180))
-                            .await;
-                        if gen_check.load(std::sync::atomic::Ordering::SeqCst) != pending_gen {
-                            return;
-                        }
-                        #[cfg(windows)]
-                        if let Some((cx_pos, cy_pos)) = tray_popup::win_hover::cursor_pos_physical()
-                        {
-                            if !tray_popup::win_hover::point_in_rect(
-                                cx_pos, cy_pos, x, y, width, height, 18.0,
-                            ) {
-                                return;
-                            }
-                        }
-                        let _ = tx_open_now.send(UiWindowCmd::OpenPopupNow {
-                            x,
-                            y,
-                            width,
-                            height,
-                            expected_gen: pending_gen,
-                        });
-                    })
-                    .detach();
+                    schedule_hover_dwell(x, y, width, height, &main_win, cx);
+                }
+                UiWindowCmd::HoverMove {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    icon_hovered.store(true, Ordering::SeqCst);
+                    if popup_win.as_ref().is_some_and(|w| w.visible) {
+                        continue;
+                    }
+                    if suppress_move_until.is_some_and(|until| Instant::now() < until) {
+                        continue;
+                    }
+                    if dwell_gen.load(Ordering::SeqCst) != 0 {
+                        continue;
+                    }
+                    schedule_hover_dwell(x, y, width, height, &main_win, cx);
+                }
+                UiWindowCmd::HoverLeave => {
+                    icon_hovered.store(false, Ordering::SeqCst);
+                    if !popup_win.as_ref().is_some_and(|w| w.visible) {
+                        hover_gen.fetch_add(1, Ordering::SeqCst);
+                        dwell_gen.store(0, Ordering::SeqCst);
+                    }
                 }
                 UiWindowCmd::OpenPopupNow {
                     x,
@@ -279,21 +522,17 @@ pub(crate) fn spawn_window_coordinator(
                     height,
                     expected_gen,
                 } => {
-                    if hover_gen.load(std::sync::atomic::Ordering::SeqCst) != expected_gen {
+                    if hover_gen.load(Ordering::SeqCst) != expected_gen {
                         continue;
                     }
-                    if popup_win
-                        .as_ref()
-                        .is_some_and(|h| h.update(cx, |_, _, _| ()).is_ok())
-                    {
+                    if popup_win.as_ref().is_some_and(|w| w.visible) {
                         continue;
                     }
-                    popup_win = None;
                     if let Err(e) = ensure_windowed(cx).await {
                         warn!("Failed to attach GPU for tray popup: {e}");
                         continue;
                     }
-                    let rect = PhysicalTrayRect {
+                    let rect = tray_popup::PhysicalRect {
                         x,
                         y,
                         width,
@@ -305,30 +544,109 @@ pub(crate) fn spawn_window_coordinator(
                         .unwrap_or_else(popup_controller::fallback_scale_factor)
                         .max(1.0);
                     let scale = popup_controller::resolve_scale_for_tray_rect(rect, fallback_scale);
-                    let opened = cx.update(|cx| {
-                        open_tray_popup(
-                            state_entity.clone(),
-                            shutdown_flag_main.clone(),
-                            rect,
-                            scale,
-                            &ui_cmd_tx,
-                            cx,
-                        )
-                    });
 
-                    if let Some((handle, popup_view)) = opened {
-                        popup_win = Some(handle);
+                    #[cfg(windows)]
+                    let mut reused: Option<(isize, gpui::Entity<tray_popup::TrayPopupView>)> = None;
+                    #[cfg(windows)]
+                    if let Some(mut warm) = popup_win.take() {
+                        if (warm.scale - scale).abs() < 0.001 && warm.hwnd != 0 {
+                            let remounted = cx.update(|cx| {
+                                popup_controller::remount_tray_popup(
+                                    warm.handle,
+                                    state_entity.clone(),
+                                    shutdown_flag_main.clone(),
+                                    &ui_cmd_tx,
+                                    cx,
+                                )
+                            });
+                            if let Some(view) = remounted {
+                                let (pos_x, pos_y) = cx.update(|cx| {
+                                    popup_controller::compute_popup_origin(rect, scale, cx)
+                                });
+                                let phys_x = (pos_x * scale).round() as i32;
+                                let phys_y = (pos_y * scale).round() as i32;
+                                // Position/show outside `cx.update` so Win32 `WM_MOVE`/`WM_PAINT`
+                                // cannot re-enter an active `AppCell` borrow.
+                                tray_popup::win_hover::position_and_show_popup(
+                                    warm.hwnd, phys_x, phys_y,
+                                );
+                                warm.visible = true;
+                                reused = Some((warm.hwnd, view));
+                                popup_win = Some(warm);
+                            } else {
+                                close_any_window(warm.handle, cx);
+                            }
+                        } else {
+                            close_any_window(warm.handle, cx);
+                        }
+                    }
+
+                    #[cfg(windows)]
+                    let active_popup = if let Some(pair) = reused {
+                        Some(pair)
+                    } else {
+                        let opened = cx.update(|cx| {
+                            open_tray_popup(
+                                state_entity.clone(),
+                                shutdown_flag_main.clone(),
+                                rect,
+                                scale,
+                                &ui_cmd_tx,
+                                cx,
+                            )
+                        });
+                        opened.map(|op| {
+                            let hwnd = op.hwnd;
+                            let view = op.view;
+                            popup_win = Some(WarmPopup {
+                                handle: op.handle,
+                                hwnd,
+                                scale,
+                                visible: true,
+                            });
+                            (hwnd, view)
+                        })
+                    };
+
+                    #[cfg(not(windows))]
+                    let active_popup = {
+                        let opened = cx.update(|cx| {
+                            open_tray_popup(
+                                state_entity.clone(),
+                                shutdown_flag_main.clone(),
+                                rect,
+                                scale,
+                                &ui_cmd_tx,
+                                cx,
+                            )
+                        });
+                        opened.map(|op| {
+                            let view = op.view;
+                            popup_win = Some(WarmPopup {
+                                handle: op.handle,
+                                visible: true,
+                            });
+                            view
+                        })
+                    };
+
+                    if let Some(active) = active_popup {
                         set_popup_visible(true, cx);
-                        let my_gen =
-                            hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                        spawn_popup_auto_hide(
-                            handle,
+                        let my_gen = hover_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                        #[cfg(windows)]
+                        let (popup_hwnd, popup_view) = active;
+                        #[cfg(not(windows))]
+                        let popup_view = active;
+                        spawn_popup_watchers(
+                            #[cfg(windows)]
+                            popup_hwnd,
                             popup_view,
                             rect,
+                            icon_hovered.clone(),
                             scale,
                             hover_gen.clone(),
                             my_gen,
-                            state_entity.clone(),
+                            &tokio_handle,
                             ui_cmd_tx.clone(),
                             cx,
                         );

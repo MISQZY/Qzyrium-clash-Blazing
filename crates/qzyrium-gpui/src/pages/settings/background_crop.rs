@@ -102,7 +102,6 @@ impl SettingsPageView {
         let vp = window.viewport_size();
         let win_w = f32::from(vp.width).max(320.0);
         let win_h = f32::from(vp.height).max(240.0);
-        let win_aspect = (win_w / win_h).clamp(0.4, 3.5);
         let (sb_pos, sb_collapsed) = {
             let s = self.state.read(cx);
             (s.sidebar_position, !s.sidebar_open)
@@ -113,16 +112,19 @@ impl SettingsPageView {
             }
             SidebarPosition::Top | SidebarPosition::Bottom => (0.0, 48.0),
         };
-        let avail_w = (win_w - sidebar_w - 32.0).max(380.0);
-        let avail_h = (win_h - sidebar_h - 112.0).max(300.0);
+        let content_w = (win_w - sidebar_w).max(320.0);
+        let content_h = (win_h - 37.0 - sidebar_h).max(240.0);
+        let win_aspect = (content_w / content_h).clamp(0.4, 3.5);
+        let avail_w = (content_w - 32.0).max(300.0);
+        let avail_h = (win_h - 37.0 - 44.0 - sidebar_h - 32.0).max(240.0);
 
         let img_w = session.width.max(1) as f32;
         let img_h = session.height.max(1) as f32;
-        let max_stage_w = (avail_w - 72.0).clamp(240.0, 580.0);
-        let max_stage_h = (avail_h - 245.0).clamp(110.0, 320.0);
+        let max_stage_w = (avail_w - 64.0).clamp(240.0, 820.0);
+        let max_stage_h = (avail_h - 265.0).clamp(130.0, 520.0);
         let scale = (max_stage_w / img_w).min(max_stage_h / img_h);
-        let stage_w = (img_w * scale).max(60.0);
-        let stage_h = (img_h * scale).max(60.0);
+        let stage_w = (img_w * scale).max(16.0);
+        let stage_h = (img_h * scale).max(16.0);
 
         let [rx, ry, rw, rh] = self.crop_rect;
         let sel_l = rx * stage_w;
@@ -325,12 +327,15 @@ impl SettingsPageView {
             // Interactive crop stage
             .child(
                 div()
+                    .flex_1()
+                    .min_h(px(0.0))
                     .w_full()
                     .p(px(14.0))
                     .rounded(px(10.0))
                     .bg(p.background.opacity(0.85))
                     .border_1()
                     .border_color(p.border)
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .justify_center()

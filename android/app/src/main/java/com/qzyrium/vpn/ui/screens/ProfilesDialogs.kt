@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -162,6 +163,7 @@ internal fun TvProfileActionsDialog(
     onEditYaml: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
+    onShowQr: (() -> Unit)? = null,
 ) {
     val c = LocalQzyriumColors.current
     QzyriumModalDialog(
@@ -191,6 +193,18 @@ internal fun TvProfileActionsDialog(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (onShowQr != null) {
+                QzyriumFocusableChip(
+                    label = tr("Показать QR", "Show QR"),
+                    icon = Icons.Rounded.QrCode2,
+                    active = false,
+                    onClick = {
+                        onDismiss()
+                        onShowQr()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         QzyriumFocusableChip(
             label = tr("Редактировать профиль", "Edit Profile"),
@@ -236,6 +250,38 @@ internal fun TvProfileActionsDialog(
             },
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+internal fun ProfileQrDialog(
+    profileName: String,
+    url: String,
+    onCopyUrl: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    QzyriumModalDialog(
+        title = profileName,
+        onDismiss = onDismiss,
+        primaryActionLabel = tr("Копировать URL", "Copy URL"),
+        onPrimaryAction = onCopyUrl,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            QrCodeCanvas(content = url, size = 200.dp)
+            Text(
+                text = url,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = c.mutedForeground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

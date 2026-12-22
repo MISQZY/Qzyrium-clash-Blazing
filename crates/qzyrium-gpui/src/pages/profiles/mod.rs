@@ -20,8 +20,8 @@ use crate::components::dialog::{
 use crate::components::diff_viewer::DiffCache;
 use crate::components::toolbar::icon_btn;
 use crate::components::{
-    app_tooltip, empty_state, lucide_icon, modal_backdrop, page_heading, page_spacing,
-    tour_target_probe,
+    app_tooltip, card_frame, content_viewport_size, empty_state, lucide_icon, modal_backdrop,
+    page_heading, page_spacing_for, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -330,9 +330,10 @@ impl ProfilesPageView {
 
 impl Render for ProfilesPageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = window.viewport_size().width < px(640.0);
+        let content_w = content_viewport_size(self.state.read(cx), window).width;
+        let compact = content_w < px(640.0);
         let animate = window.is_window_active() && !crate::components::reduced_motion();
-        let (padding, gap) = page_spacing(window);
+        let (padding, gap) = page_spacing_for(content_w);
         let p = cx.palette().clone();
         let s = self.state.read(cx);
         let items = s.profiles_ui.items.clone();
@@ -543,6 +544,8 @@ impl Render for ProfilesPageView {
                                 div()
                                     .id("profiles-add-btn")
                                     .relative()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .h(px(32.0))
                                     .px(px(13.0))
                                     .rounded(px(8.0))
@@ -569,7 +572,7 @@ impl Render for ProfilesPageView {
             )
             // Profiles List (vertical scrollbar) or Cards (horizontal scrollbar carousel matching Electron)
             .child(if items.is_empty() {
-                div()
+                card_frame(&p)
                     .id(if is_cards {
                         "profiles-scroll-cards"
                     } else {
@@ -578,12 +581,6 @@ impl Render for ProfilesPageView {
                     .flex_1()
                     .min_h(px(0.0))
                     .when(is_cards, |col| col.h_full())
-                    .flex()
-                    .flex_col()
-                    .rounded(px(14.0))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.card.opacity(0.86))
                     .child(empty_state(
                         &p,
                         "globe",
@@ -597,10 +594,13 @@ impl Render for ProfilesPageView {
                     ))
                     .into_any_element()
             } else {
+                let item_count = items.len();
                 let rendered_cards: Vec<_> = items
                     .iter()
-                    .map(|prof| {
+                    .enumerate()
+                    .map(|(idx, prof)| {
                         let is_active = active_id.as_deref() == Some(prof.id.as_str());
+                        let open_menu_up = !is_cards && item_count >= 3 && idx + 2 >= item_count;
                         self.render_profile_card(
                             prof,
                             is_active,
@@ -609,6 +609,7 @@ impl Render for ProfilesPageView {
                             is_cards,
                             compact,
                             animate,
+                            open_menu_up,
                             if is_active { runtime_delta } else { 0 },
                             cx,
                         )
@@ -708,7 +709,7 @@ fn render_delete_dialog(
                 div()
                     .text_xs()
                     .text_color(p.muted_foreground)
-                    .child(crate::components::flag_text(&format!(
+                    .child(crate::components::flag_text_wrap(&format!(
                         "{} ({})",
                         cx.t("profiles", "areYouSureYouWantToDeleteThisProfile"),
                         name

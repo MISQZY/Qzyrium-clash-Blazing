@@ -16,7 +16,7 @@ use gpui_component::scroll::ScrollableElement as _;
 
 pub fn render_providers_dialog(
     state_entity: Entity<AppState>,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let p = cx.palette().clone();
@@ -49,7 +49,7 @@ pub fn render_providers_dialog(
         "providers-dialog-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(580.0), 14.0, px(20.0), px(14.0))
-            .max_h((window.viewport_size().height - px(32.0)).min(px(560.0)))
+            .max_h_full()
             .child(dialog_header(
                 dialog_title_block(&p, format!("{} ({})", title, list.len()), Some(desc)),
                 div()
@@ -84,8 +84,8 @@ pub fn render_providers_dialog(
                 div()
                     .id("providers-scroll")
                     .flex_1()
-                    .min_h(px(140.0))
-                    .max_h(px(380.0))
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
                     .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()
@@ -131,6 +131,7 @@ pub fn render_providers_dialog(
                         let st_u = state_entity.clone();
 
                         div()
+                            .flex_shrink_0()
                             .p(px(12.0))
                             .rounded(px(10.0))
                             .bg(p.background)
@@ -149,16 +150,17 @@ pub fn render_providers_dialog(
                                     .gap(px(3.0))
                                     .child(
                                         div()
+                                            .min_w(px(0.0))
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
                                             .child(
                                                 div()
+                                                    .min_w(px(0.0))
                                                     .text_xs()
                                                     .font_semibold()
                                                     .text_color(p.foreground)
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
+                                                    .truncate()
                                                     .child(crate::components::flag_text(&item.name)),
                                             )
                                             .child(badge_pill(

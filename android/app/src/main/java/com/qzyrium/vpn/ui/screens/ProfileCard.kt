@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,20 +9,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +48,8 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.cardBorderColor
+import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.tr
 import java.net.URI
 import java.text.SimpleDateFormat
@@ -95,6 +100,8 @@ internal fun CleanProfileCard(
     onDelete: () -> Unit,
     onOpenSupportUrl: (String) -> Unit,
     onOpenTvActions: () -> Unit,
+    onCopyUrl: ((String) -> Unit)? = null,
+    onShowQr: (() -> Unit)? = null,
 ) {
     val c = LocalQzyriumColors.current
     val isRu = LocalIsRussian.current
@@ -176,6 +183,8 @@ internal fun CleanProfileCard(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
                                 containerColor = c.popover,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, cardBorderColor(c)),
                             ) {
                                 if (!isActive) {
                                     DropdownMenuItem(
@@ -198,6 +207,43 @@ internal fun CleanProfileCard(
                                         onClick = {
                                             menuExpanded = false
                                             onRefresh()
+                                        },
+                                    )
+                                }
+                                val remoteUrl = profile.url?.trim()?.takeIf { it.isNotEmpty() }
+                                if (remoteUrl != null && onCopyUrl != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("Копировать URL", "Copy URL"), color = c.foreground, fontSize = 15.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onCopyUrl(remoteUrl)
+                                        },
+                                    )
+                                }
+                                if (remoteUrl != null && onShowQr != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("Показать QR", "Show QR"), color = c.foreground, fontSize = 15.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onShowQr()
+                                        },
+                                    )
+                                }
+                                if (validSupportUrl != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("Поддержка", "Support"), color = c.foreground, fontSize = 15.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenSupportUrl(validSupportUrl)
                                         },
                                     )
                                 }
@@ -300,70 +346,81 @@ internal fun CleanProfileCard(
                 ProfileSubscriptionMetrics(usage = profile.usage, updatedAt = profile.updatedAt)
             }
 
-            // Footer: Quiet active indicator or clean Select action + optional Support link + updated date
+            // Quiet single/two-line metadata summary matching Desktop `profiles/card/body.rs`
+            val autoUpdateLabel = if (isRemote) {
+                val hours = profile.updateIntervalHours
+                if (hours != null && hours > 0) tr("Авто: ${hours}ч", "Auto: ${hours}h") else tr("Авто: выкл", "Auto: off")
+            } else {
+                null
+            }
+            val rulesLabel = if (profile.customRules.isNotEmpty()) {
+                tr("Правила: ${profile.customRules.size}", "Rules: ${profile.customRules.size}")
+            } else {
+                null
+            }
+            val hwidLabel = if (profile.sendHwid) "HWID" else null
+            val metaLine = remember(autoUpdateLabel, rulesLabel, hwidLabel) {
+                listOfNotNull(autoUpdateLabel, rulesLabel, hwidLabel).joinToString(" · ")
+            }
+            if (metaLine.isNotEmpty()) {
+                Text(
+                    text = metaLine,
+                    fontSize = 12.sp,
+                    color = c.mutedForeground.copy(alpha = 0.85f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            HorizontalDivider(thickness = 0.8.dp, color = dividerColor(c))
+
+            // Footer: Quiet type + updated date on left; optional Support icon + Select pill on right
+            val typeLabel = if (isRemote) tr("Подписка", "Subscription") else tr("Локальный YAML", "Local YAML")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    text = "$typeLabel · $updatedLabel",
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    color = c.mutedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (isActive) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(c.primary),
-                            )
-                            Text(
-                                text = tr("Активный", "Active"),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.primary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    } else if (!isTv) {
+                    if (!isTv && validSupportUrl != null) {
+                        QzyriumIconButton(
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = tr("Поддержка", "Support"),
+                            onClick = { onOpenSupportUrl(validSupportUrl) },
+                            size = 32.dp,
+                            iconSize = 17.dp,
+                        )
+                    }
+                    if (!isActive && !isTv) {
                         QzyriumFocusableChip(
                             label = tr("Выбрать", "Select"),
                             active = false,
+                            cornerRadius = 99.dp,
                             onClick = onSelect,
                         )
-                    } else {
+                    } else if (isTv && !isActive) {
                         Text(
-                            text = tr("Нажмите OK для действий", "Press OK for actions"),
-                            fontSize = 14.sp,
+                            text = tr("OK — действия", "OK for actions"),
+                            fontSize = 12.sp,
                             color = c.mutedForeground,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (!isTv && validSupportUrl != null) {
-                        QzyriumFocusableChip(
-                            label = tr("Поддержка", "Support"),
-                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                            active = false,
-                            ghost = true,
-                            onClick = { onOpenSupportUrl(validSupportUrl) },
+                            softWrap = false,
                         )
                     }
                 }
-
-                Text(
-                    text = updatedLabel,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = c.mutedForeground,
-                    maxLines = 1,
-                )
             }
         }
     }

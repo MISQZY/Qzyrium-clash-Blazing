@@ -1,6 +1,7 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -51,6 +53,8 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.QzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.cardBorderColor
+import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
 import kotlinx.coroutines.Dispatchers
@@ -258,15 +262,15 @@ private fun LogsScreenContent(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(LogsListShape)
-                        .background(c.card),
-                    contentPadding = PaddingValues(vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                        .background(c.card)
+                        .border(1.dp, cardBorderColor(c), LogsListShape),
+                    contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = preparedLogs,
-                        key = { it.id },
-                        contentType = { "log-row" },
-                    ) { row ->
+                        key = { _, row -> row.id },
+                        contentType = { _, _ -> "log-row" },
+                    ) { idx, row ->
                         Row(
                             modifier = Modifier
                                 .tvFocusableListRow(
@@ -298,6 +302,13 @@ private fun LogsScreenContent(
                                 lineHeight = 18.sp,
                                 color = c.foreground,
                                 modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (idx < preparedLogs.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = dividerColor(c),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                             )
                         }
                     }

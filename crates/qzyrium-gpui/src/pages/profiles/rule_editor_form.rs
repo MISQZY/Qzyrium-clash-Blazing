@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::input::Input;
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::rule_editor::{RULE_DEFINITIONS, supports_no_resolve, supports_src};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,9 +51,18 @@ impl ProfilesPageView {
         div()
             .id("re-left-create-panel")
             .when(!is_narrow, |el| {
-                el.w(left_panel_w).flex_shrink_0().self_start().p(px(14.0))
+                el.w(left_panel_w)
+                    .max_h_full()
+                    .flex_shrink_0()
+                    .self_start()
+                    .p(px(14.0))
             })
-            .when(is_narrow, |el| el.w_full().flex_shrink_0().p(px(10.0)))
+            .when(is_narrow, |el| {
+                el.w_full()
+                    .max_h(px(280.0))
+                    .flex_shrink_0()
+                    .p(px(10.0))
+            })
             .rounded(px(10.0))
             .bg(p.background)
             .border_1()
@@ -246,6 +256,8 @@ impl ProfilesPageView {
                                 div()
                                     .id("re-add-prepend")
                                     .flex_1()
+                                    .min_w(px(0.0))
+                                    .px(px(8.0))
                                     .h(px(32.0))
                                     .rounded(px(7.0))
                                     .bg(p.primary)
@@ -253,6 +265,7 @@ impl ProfilesPageView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .font_medium()
                                     .text_color(p.primary_foreground)
@@ -266,6 +279,8 @@ impl ProfilesPageView {
                                 div()
                                     .id("re-add-append")
                                     .flex_1()
+                                    .min_w(px(0.0))
+                                    .px(px(8.0))
                                     .h(px(32.0))
                                     .rounded(px(7.0))
                                     .bg(p.muted)
@@ -281,6 +296,7 @@ impl ProfilesPageView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .font_medium()
                                     .text_color(p.foreground)
@@ -292,5 +308,6 @@ impl ProfilesPageView {
                             ),
                     )
             })
+            .overflow_y_scrollbar()
     }
 }

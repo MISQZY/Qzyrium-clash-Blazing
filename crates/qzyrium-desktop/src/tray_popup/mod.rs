@@ -4,7 +4,9 @@
 mod position;
 mod sections;
 
-pub use position::{compute_tray_popup_position, LogicalRect};
+pub use position::{
+    classify_hover_zone, compute_tray_popup_position, HoverZoneHit, LogicalRect, PhysicalRect,
+};
 #[cfg(windows)]
 pub use position::win_hover;
 
@@ -21,7 +23,7 @@ use qzyrium_gpui::{AppState, CoreState, TunnelMode};
 use std::sync::Arc;
 
 pub const TRAY_POPUP_WIDTH: f32 = 248.0;
-pub const TRAY_POPUP_HEIGHT: f32 = 266.0;
+pub const TRAY_POPUP_HEIGHT: f32 = 272.0;
 pub const TRAY_POPUP_RADIUS: f32 = 10.0;
 
 pub type OpenMainCallback = Arc<dyn Fn(&mut gpui::App) + Send + Sync>;
@@ -77,12 +79,64 @@ pub(super) fn status_i18n_key(status: VpnStatusKind) -> (&'static str, &'static 
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct PopupStateSig {
+    core_status: CoreState,
+    busy: bool,
+    tun_enabled: bool,
+    sys_proxy_enabled: bool,
+    mode: TunnelMode,
+    proxies_version: u64,
+    settings_version: (u64, u64),
+    localization_gen: u64,
+    active_profile_id: Option<String>,
+    active_profile_name: Option<String>,
+    profiles_len: usize,
+    traffic: (u64, u64),
+    selected_delay: Option<u32>,
+}
+
+impl PopupStateSig {
+    fn from_state(s: &AppState) -> Self {
+        let running = s.core_status == CoreState::Running;
+        let selected_delay = if running {
+            primary_selector_group(&s.proxies_ui.groups, s.mode)
+                .and_then(|g| s.proxies_ui.nodes.get(&g.now))
+                .and_then(|node| node.delay)
+                .filter(|&ms| ms > 0)
+        } else {
+            None
+        };
+        Self {
+            core_status: s.core_status,
+            busy: s.busy,
+            tun_enabled: s.tun_enabled,
+            sys_proxy_enabled: s.sys_proxy_enabled,
+            mode: s.mode,
+            proxies_version: s.proxies_version,
+            settings_version: s.settings_version(),
+            localization_gen: s.localization_gen,
+            active_profile_id: s.profiles_ui.active_id.clone(),
+            active_profile_name: s.active_profile().map(|pr| pr.name.clone()),
+            profiles_len: s.profiles_ui.items.len(),
+            traffic: if running {
+                (s.traffic.down, s.traffic.up)
+            } else {
+                (0, 0)
+            },
+            selected_delay,
+        }
+    }
+}
+
 /// Compact floating tray hover window.
 pub struct TrayPopupView {
     pub(super) state: Entity<AppState>,
     pub(super) shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pub(super) on_open_main: OpenMainCallback,
     pub(super) on_close_popup: ClosePopupCallback,
+    last_sig: PopupStateSig,
+    was_active: bool,
 }
 
 impl TrayPopupView {
@@ -91,14 +145,38 @@ impl TrayPopupView {
         shutting_down: Arc<std::sync::atomic::AtomicBool>,
         on_open_main: OpenMainCallback,
         on_close_popup: ClosePopupCallback,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let last_sig = PopupStateSig::from_state(state.read(cx));
+        cx.observe(&state, |this, _, cx| {
+            this.refresh_if_changed(cx);
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.was_active = true;
+            } else if this.was_active {
+                this.was_active = false;
+                (this.on_close_popup)(window, cx);
+            }
+        })
+        .detach();
         Self {
             state,
             shutting_down,
             on_open_main,
             on_close_popup,
+            last_sig,
+            was_active: false,
+        }
+    }
+
+    pub fn refresh_if_changed(&mut self, cx: &mut Context<Self>) {
+        let next = PopupStateSig::from_state(self.state.read(cx));
+        if self.last_sig != next {
+            self.last_sig = next;
+            cx.notify();
         }
     }
 }
@@ -199,10 +277,11 @@ impl Render for TrayPopupView {
 
         div()
             .size_full()
+            .overflow_hidden()
             .bg(p.background)
             .text_color(p.foreground)
             .border_1()
-            .border_color(p.border)
+            .border_color(qzyrium_gpui::components::card_border_color(&p))
             .rounded(px(TRAY_POPUP_RADIUS))
             .px(px(9.0))
             .py(px(8.0))
@@ -218,6 +297,7 @@ impl Render for TrayPopupView {
                     status_dot_el,
                     status_text,
                     power_visual,
+                    animate,
                 },
                 cx,
             ))

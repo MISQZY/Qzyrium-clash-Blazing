@@ -14,8 +14,8 @@ use crate::components::toolbar::{
     search_toolbar, toolbar_btn, toolbar_btn_el, toolbar_checkbox_pill,
 };
 use crate::components::{
-    app_tooltip, card_frame, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing,
-    pulse_alpha, reduced_motion, stable_label, tour_target_probe,
+    app_tooltip, card_frame, content_viewport_size, cubic_bezier, empty_state, lucide_icon,
+    page_heading, page_spacing_for, pulse_alpha, reduced_motion, stable_label, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, ProxySortMode};
@@ -539,13 +539,11 @@ impl ProxiesPageView {
                             .id("proxies-test-all-btn")
                             .h(px(32.0))
                             .px(px(11.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.90))
-                            .border_1()
-                            .border_color(if testing_all {
-                                p.primary.opacity(border_pulse)
+                            .rounded(px(10.0))
+                            .bg(if testing_all {
+                                p.primary.opacity(0.14 + 0.08 * border_pulse)
                             } else {
-                                p.border
+                                crate::components::tonal_control_bg(&p)
                             })
                             .flex()
                             .items_center()
@@ -562,9 +560,10 @@ impl ProxiesPageView {
                             .when(!running || !has_groups, |b| b.opacity(0.55))
                             .when(testing_all, |b| b.opacity(0.8))
                             .when(running && has_groups && !testing_all, |b| {
-                                let p_a = p.clone();
-                                b.hover(move |st| st.bg(p.muted)).active(move |st| {
-                                    st.bg(crate::theme::mix_hsla(p_a.muted, 0.85, p_a.background))
+                                let hover_bg = crate::components::tonal_control_hover_bg(&p);
+                                let active_bg = crate::components::tonal_control_active_bg(&p);
+                                b.hover(move |st| st.bg(hover_bg)).active(move |st| {
+                                    st.bg(active_bg)
                                 })
                             })
                             .on_click(move |_, _, cx| {
@@ -776,16 +775,19 @@ impl ProxiesPageView {
 
 impl Render for ProxiesPageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (padding, gap) = page_spacing(window);
+        let content_w = content_viewport_size(self.state.read(cx), window).width;
+        let (padding, gap) = page_spacing_for(content_w);
         let p = cx.palette().clone();
 
-        // Adaptive column count for small, standard, and large screens (1..4 columns).
-        let vp_w = window.viewport_size().width;
-        let columns: usize = if vp_w >= px(1620.0) {
+        // Adaptive column count from actual available list width (1..5 columns).
+        let list_w = f32::from(content_w) - 2.0 * f32::from(padding) - crate::components::SCROLLBAR_GUTTER;
+        let columns: usize = if list_w >= 1520.0 {
+            5
+        } else if list_w >= 1140.0 {
             4
-        } else if vp_w >= px(1180.0) {
+        } else if list_w >= 780.0 {
             3
-        } else if vp_w >= px(640.0) {
+        } else if list_w >= 480.0 {
             2
         } else {
             1
@@ -881,7 +883,6 @@ impl Render for ProxiesPageView {
         let p_list = p.clone();
         let timeout_lbl: SharedString = cx.t("proxies", "timeout").into();
         let test_group_lbl: SharedString = cx.t("proxies", "testGroup").into();
-        let active_node_lbl: SharedString = cx.t("proxies", "activeNode").into();
 
         div()
             .relative()
@@ -900,6 +901,7 @@ impl Render for ProxiesPageView {
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.0))
                     .min_h(px(0.0))
                     .flex()
                     .flex_col()
@@ -922,12 +924,12 @@ impl Render for ProxiesPageView {
                             timeout_lbl,
                             testing_lbl,
                             test_group_lbl,
-                            active_node_lbl,
                         };
                         el.child(
                             div()
                                 .relative()
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .min_h(px(0.0))
                                 .w_full()
                                 .overflow_hidden()

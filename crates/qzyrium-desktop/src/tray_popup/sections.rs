@@ -3,7 +3,7 @@ use gpui::prelude::*;
 use gpui::{div, px, Context, SharedString};
 use qzyrium_gpui::components::form::{emoji_select, emoji_select_pairs, SelectConfig};
 use qzyrium_gpui::components::power_button::{neumorphic_power_button, PowerButtonVisual};
-use qzyrium_gpui::components::{app_tooltip, lucide_icon, reduced_motion};
+use qzyrium_gpui::components::{app_tooltip, lucide_icon};
 use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::theme::{mono_font, QzyriumPalette};
 use qzyrium_gpui::TunnelMode;
@@ -15,6 +15,7 @@ pub(super) struct HeaderViewProps {
     pub(super) status_dot_el: gpui::AnyElement,
     pub(super) status_text: String,
     pub(super) power_visual: PowerButtonVisual,
+    pub(super) animate: bool,
 }
 
 impl TrayPopupView {
@@ -39,6 +40,7 @@ impl TrayPopupView {
                     SelectConfig {
                         height: px(28.0),
                         menu_min_w: px(200.0),
+                        menu_max_w: Some(px(228.0)),
                         menu_max_h: px(160.0),
                         disabled: props.busy,
                         ..Default::default()
@@ -64,8 +66,7 @@ impl TrayPopupView {
                                 .items_center()
                                 .text_xs()
                                 .text_color(p.muted_foreground)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .truncate()
                                 .child(cx.t("dashboard", "noProfileSelected")),
                         )
                         .into_any_element()
@@ -103,7 +104,7 @@ impl TrayPopupView {
             .flex_shrink_0()
             .pb(px(8.0))
             .border_b_1()
-            .border_color(p.border.opacity(0.6))
+            .border_color(qzyrium_gpui::components::divider_color(p))
             .child(div().flex_1().min_w(px(0.0)).child(title_slot))
             .child(status_el)
             .child(
@@ -111,7 +112,7 @@ impl TrayPopupView {
                     "tray-popup-power",
                     34.0,
                     props.power_visual,
-                    !reduced_motion(),
+                    props.animate,
                     p,
                     None,
                     move |_, cx| {
@@ -241,8 +242,7 @@ impl TrayPopupView {
                             .text_size(px(11.0))
                             .line_height(px(14.0))
                             .text_color(p.muted_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(group_label_el),
                     )
                     .when_some(selected_delay, |row, ms| {
@@ -273,6 +273,7 @@ impl TrayPopupView {
                 SelectConfig {
                     height: px(28.0),
                     menu_min_w: px(228.0),
+                    menu_max_w: Some(px(228.0)),
                     menu_max_h: px(155.0),
                     disabled,
                     ..Default::default()
@@ -317,7 +318,7 @@ impl TrayPopupView {
             .mt_auto()
             .pt(px(7.0))
             .border_t_1()
-            .border_color(p.border.opacity(0.6))
+            .border_color(p.foreground.opacity(0.06))
             .flex()
             .items_center()
             .justify_between()
@@ -338,12 +339,13 @@ impl TrayPopupView {
                             .child(lucide_icon("arrow-down", px(11.0), down_icon_color))
                             .child(
                                 div()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_size(px(11.0))
                                     .line_height(px(13.0))
                                     .font_family(mono.clone())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rate_color)
-                                    .whitespace_nowrap()
                                     .child(down_rate),
                             ),
                     )
@@ -356,12 +358,13 @@ impl TrayPopupView {
                             .child(lucide_icon("arrow-up", px(11.0), up_icon_color))
                             .child(
                                 div()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_size(px(11.0))
                                     .line_height(px(13.0))
                                     .font_family(mono)
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rate_color)
-                                    .whitespace_nowrap()
                                     .child(up_rate),
                             ),
                     ),
@@ -376,13 +379,13 @@ impl TrayPopupView {
                         div()
                             .id("tp-open-app")
                             .size(px(26.0))
-                            .rounded(px(6.0))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .tooltip(app_tooltip(cx.t("common", "trayOpenApp")))
-                            .hover(move |st| st.bg(p_open_h.muted))
+                            .hover(move |st| st.bg(p_open_h.muted.opacity(0.75)))
                             .on_click(move |_, window, cx| {
                                 close_cb(window, cx);
                                 open_cb(cx);
@@ -393,19 +396,19 @@ impl TrayPopupView {
                         div()
                             .id("tp-restart-core")
                             .size(px(26.0))
-                            .rounded(px(6.0))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .tooltip(app_tooltip(cx.t("app", "trayRestart")))
                             .when(!busy, |el| {
                                 el.cursor_pointer()
-                                    .hover(move |st| st.bg(p_rst_h.muted))
+                                    .hover(move |st| st.bg(p_rst_h.muted.opacity(0.75)))
                                     .on_click(move |_, _, cx| {
                                         st_restart.update(cx, |s, cx| s.restart_kernel(cx));
                                     })
                             })
-                            .when(busy, |el| el.opacity(0.45))
+                            .when(busy, |el| el.opacity(0.4))
                             .child(lucide_icon("rotate-cw", px(14.0), p.foreground)),
                     )
                     .child({
@@ -413,7 +416,7 @@ impl TrayPopupView {
                         div()
                             .id("tp-quit-app")
                             .size(px(26.0))
-                            .rounded(px(6.0))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -448,56 +451,49 @@ fn tray_switch(
                 .text_size(px(11.0))
                 .line_height(px(14.0))
                 .text_color(p.muted_foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
+                .truncate()
                 .child(label),
         )
         .child(
             div()
                 .w_full()
-                .p(px(2.0))
-                .rounded(px(8.0))
-                .bg(p.muted)
+                .p(px(3.0))
+                .rounded(px(9.0))
+                .bg(qzyrium_gpui::components::tonal_track_bg(p))
                 .flex()
-                .gap(px(3.0))
+                .gap(px(2.0))
                 .children(
                     options
                         .into_iter()
                         .enumerate()
                         .map(|(idx, (id, icon, tip, active))| {
                             let cb_c = cb.clone();
-                            let p_h = p.clone();
                             let icon_color = if active {
                                 p.primary
                             } else {
                                 p.muted_foreground
                             };
+                            let active_bg = qzyrium_gpui::components::tonal_thumb_bg(p);
+                            let hover_bg = qzyrium_gpui::components::ghost_hover_bg(p);
                             div()
                                 .id(SharedString::from(id))
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .h(px(26.0))
-                                .rounded(px(6.0))
+                                .rounded(px(7.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .tooltip(app_tooltip(tip))
                                 .bg(if active {
-                                    p.background
+                                    active_bg
                                 } else {
                                     gpui::transparent_black()
-                                })
-                                .when(active, |el| {
-                                    el.border_1()
-                                        .border_color(p.border.opacity(0.55))
-                                        .shadow_sm()
                                 })
                                 .when(!disabled, |el| {
                                     el.cursor_pointer()
                                         .when(!active, |el| {
-                                            el.hover(move |st| {
-                                                st.bg(p_h.background.opacity(0.45))
-                                            })
+                                            el.hover(move |st| st.bg(hover_bg))
                                         })
                                         .on_click(move |_, _, cx| {
                                             if !active {

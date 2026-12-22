@@ -48,7 +48,9 @@ import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tr
 
 @Immutable
@@ -109,6 +111,7 @@ internal fun DesktopGroupedSelectSettingRow(
     }
     val selectedLabel = selectedOption?.label ?: selectedId
 
+    val controlBg = tonalControlBg(c)
     val dropdownBox: @Composable (Modifier) -> Unit = { boxMod ->
         Box(modifier = boxMod) {
             Row(
@@ -118,8 +121,8 @@ internal fun DesktopGroupedSelectSettingRow(
                     .dpadFocusableSurface(
                         focused = focused || expanded,
                         shape = RoundedCornerShape(10.dp),
-                        backgroundColor = c.muted.copy(alpha = 0.58f),
-                        focusedBackgroundColor = if (focused && isTv) mixColor(c.primary, 0.14f, c.muted) else c.muted.copy(alpha = 0.58f),
+                        backgroundColor = controlBg,
+                        focusedBackgroundColor = if (focused && isTv) mixColor(c.primary, 0.14f, controlBg) else controlBg,
                         focusedBorderColor = c.primary,
                         focusedBorderWidth = 1.8.dp,
                     )
@@ -168,8 +171,8 @@ internal fun DesktopGroupedSelectSettingRow(
                         if (group.options.isEmpty()) return@forEachIndexed
                         if (groupIdx > 0) {
                             HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = c.border.copy(alpha = 0.6f),
+                                thickness = 0.8.dp,
+                                color = dividerColor(c),
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
                         }

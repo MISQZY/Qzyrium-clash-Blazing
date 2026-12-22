@@ -1,6 +1,9 @@
 //! Reusable modal dialog shell & chrome factories.
 
-use crate::components::lucide_icon;
+use crate::components::{
+    card_border_color, ghost_hover_bg, lucide_icon, tonal_control_active_bg, tonal_control_bg,
+    tonal_control_hover_bg,
+};
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -10,17 +13,19 @@ use gpui::{
 };
 use gpui_component::StyledExt as _;
 
-/// Standard rounded card container for modal dialogs.
+/// Clean modal dialog card matching Android `QzyriumModalDialog`.
 pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, gap: Pixels) -> Div {
+    let r = if radius <= 12.0 { 18.0 } else { radius };
     div()
         .w(width)
         .max_w_full()
+        .max_h_full()
         .overflow_hidden()
         .p(pad)
-        .rounded(px(radius))
-        .bg(p.card)
+        .rounded(px(r))
+        .bg(p.popover)
         .border_1()
-        .border_color(p.border)
+        .border_color(card_border_color(p))
         .shadow_lg()
         .flex()
         .flex_col()
@@ -28,33 +33,40 @@ pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, 
 }
 
 /// Large responsive viewport-sized modal card for YAML / diff viewers and editors.
-pub fn large_dialog_card(p: &QzyriumPalette, window: &Window) -> Div {
-    let vw = window.viewport_size().width;
-    let vh = window.viewport_size().height;
-    dialog_card(
-        p,
-        (vw * 0.96).min(px(1152.0)),
-        12.0,
-        px(if vw < px(640.0) { 16.0 } else { 20.0 }),
-        px(12.0),
-    )
-    .h(vh * 0.92)
-    .max_h_full()
+pub fn large_dialog_card_for(p: &QzyriumPalette, content_size: gpui::Size<Pixels>) -> Div {
+    let pad = if content_size.width < px(640.0) {
+        16.0
+    } else {
+        20.0
+    };
+    dialog_card(p, px(1152.0), 14.0, px(pad), px(12.0))
+        .w_full()
+        .max_w(px(1152.0))
+        .h_full()
+        .max_h(px(900.0))
 }
 
-/// Standard modal close (`X`) icon button.
+/// Large responsive viewport-sized modal card using the window viewport size.
+pub fn large_dialog_card(p: &QzyriumPalette, window: &Window) -> Div {
+    large_dialog_card_for(p, window.viewport_size())
+}
+
+/// Borderless circular ghost modal close (`X`) button matching Android `QzyriumIconButton`.
 pub fn dialog_close_btn(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     on_click: impl Fn(&mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted;
-    let active_bg = crate::theme::mix_hsla(p.muted, 0.85, p.background);
+    let hover_bg = ghost_hover_bg(p);
+    let active_bg = p.primary.opacity(0.14);
     div()
         .id(id)
         .flex_shrink_0()
-        .p(px(6.0))
-        .rounded(px(6.0))
+        .size(px(30.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg))
         .active(move |st| st.bg(active_bg))
@@ -65,6 +77,7 @@ pub fn dialog_close_btn(
 /// Modal header row with left title element and right action bar.
 pub fn dialog_header(title: impl IntoElement, actions: impl IntoElement) -> Div {
     div()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_between()
@@ -163,42 +176,34 @@ pub fn dialog_action_btn_el(
     tone: DialogBtnTone,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (bg, fg, pad_x, medium, border, hover_bg, active_bg) = match tone {
+    let (bg, fg, pad_x, hover_bg, active_bg) = match tone {
         DialogBtnTone::Secondary => (
-            p.muted,
+            tonal_control_bg(p),
             p.foreground,
             14.0,
-            false,
-            None,
-            Some(crate::theme::mix_hsla(p.foreground, 0.08, p.muted)),
-            Some(crate::theme::mix_hsla(p.foreground, 0.14, p.muted)),
+            tonal_control_hover_bg(p),
+            tonal_control_active_bg(p),
         ),
         DialogBtnTone::Primary => (
             p.primary,
             p.primary_foreground,
             16.0,
-            true,
-            None,
-            Some(p.primary.opacity(0.9)),
-            Some(p.primary.opacity(0.80)),
+            p.primary.opacity(0.90),
+            p.primary.opacity(0.80),
         ),
         DialogBtnTone::Destructive => (
             p.destructive,
             p.destructive_foreground,
             14.0,
-            true,
-            None,
-            Some(p.destructive.opacity(0.9)),
-            Some(p.destructive.opacity(0.80)),
+            p.destructive.opacity(0.90),
+            p.destructive.opacity(0.80),
         ),
         DialogBtnTone::SoftDestructive => (
-            crate::theme::mix_hsla(p.destructive, 0.16, p.card),
+            crate::theme::mix_hsla(p.destructive, 0.14, p.card),
             p.destructive,
             14.0,
-            true,
-            Some(p.destructive.opacity(0.4)),
-            Some(crate::theme::mix_hsla(p.destructive, 0.28, p.card)),
-            Some(crate::theme::mix_hsla(p.destructive, 0.36, p.card)),
+            crate::theme::mix_hsla(p.destructive, 0.24, p.card),
+            crate::theme::mix_hsla(p.destructive, 0.32, p.card),
         ),
     };
     div()
@@ -207,15 +212,14 @@ pub fn dialog_action_btn_el(
         .whitespace_nowrap()
         .px(px(pad_x))
         .py(px(7.0))
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(bg)
-        .when_some(border, |el, bc| el.border_1().border_color(bc))
         .text_xs()
-        .when(medium, |el| el.font_medium())
+        .font_medium()
         .text_color(fg)
         .cursor_pointer()
-        .when_some(hover_bg, |el, hbg| el.hover(move |st| st.bg(hbg)))
-        .when_some(active_bg, |el, abg| el.active(move |st| st.bg(abg)))
+        .hover(move |st| st.bg(hover_bg))
+        .active(move |st| st.bg(active_bg))
         .on_click(on_click)
         .child(content)
 }
@@ -257,12 +261,12 @@ pub fn discard_confirm_footer_controls(
 ) -> [AnyElement; 3] {
     [
         div()
+            .min_w(px(0.0))
+            .max_w_full()
             .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(7.0))
+            .py(px(6.0))
+            .rounded(px(10.0))
             .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
-            .border_1()
-            .border_color(p.warning.opacity(0.40))
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -270,7 +274,7 @@ pub fn discard_confirm_footer_controls(
             .font_medium()
             .text_color(p.warning)
             .child(lucide_icon("triangle-alert", px(13.0), p.warning))
-            .child(warning_label.into())
+            .child(div().flex_1().min_w(px(0.0)).child(warning_label.into()))
             .into_any_element(),
         dialog_action_btn(p, keep_id, keep_label, DialogBtnTone::Secondary, on_keep)
             .into_any_element(),

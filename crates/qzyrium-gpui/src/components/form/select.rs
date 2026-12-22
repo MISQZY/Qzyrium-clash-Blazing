@@ -1,10 +1,12 @@
-use crate::components::render_emoji_text;
+use crate::components::{
+    render_emoji_text, tonal_control_active_bg, tonal_control_bg, tonal_control_hover_bg,
+};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, div,
-    prelude::FluentBuilder as _, px, svg,
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{Disableable as _, Sizable as _, StyledExt as _};
 use std::collections::HashMap;
@@ -71,13 +73,19 @@ fn attach_select_menu<T: Clone + 'static>(
     row_prefix: &'static str,
     items: Vec<(T, String, Option<&'static str>, bool)>,
     menu_min_w: Pixels,
+    menu_max_w: Option<Pixels>,
     menu_max_h: Pixels,
     scrollable: bool,
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_select = Rc::new(on_select);
-    btn.dropdown_menu(move |mut menu, _, _| {
-        menu = menu.min_w(menu_min_w).max_h(menu_max_h);
+    btn.dropdown_menu(move |mut menu, window, _| {
+        let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
+            .clamp(160.0, f32::from(menu_max_h).max(160.0)));
+        menu = menu.min_w(menu_min_w).max_h(clamped_h);
+        if let Some(mw) = menu_max_w {
+            menu = menu.max_w(mw);
+        }
         if scrollable {
             menu = menu.scrollable(true);
         }
@@ -106,6 +114,58 @@ fn attach_select_menu<T: Clone + 'static>(
     })
 }
 
+#[derive(Clone, Copy)]
+struct TonalSelectColors {
+    rest: Hsla,
+    hover: Hsla,
+    active: Hsla,
+    fg: Hsla,
+}
+
+#[derive(IntoElement)]
+struct TonalSelectHost<F: FnOnce(TonalSelectColors, &mut App) -> AnyElement + 'static> {
+    build: F,
+}
+
+impl<F: FnOnce(TonalSelectColors, &mut App) -> AnyElement + 'static> RenderOnce
+    for TonalSelectHost<F>
+{
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = {
+            let p = cx.palette();
+            TonalSelectColors {
+                rest: tonal_control_bg(p),
+                hover: tonal_control_hover_bg(p),
+                active: tonal_control_active_bg(p),
+                fg: p.foreground,
+            }
+        };
+        (self.build)(colors, cx)
+    }
+}
+
+fn tonal_select_button(
+    id: impl Into<ElementId>,
+    colors: TonalSelectColors,
+    disabled: bool,
+    cx: &App,
+) -> Button {
+    let variant = ButtonCustomVariant::new(cx)
+        .color(colors.rest)
+        .foreground(colors.fg)
+        .hover(colors.hover)
+        .active(colors.active);
+    Button::new(id)
+        .xsmall()
+        .custom(variant)
+        // `ButtonVariant::Custom` paints resting color at 20% opacity; apply full tonal fill explicitly.
+        .bg(colors.rest)
+        .text_color(colors.fg)
+        .rounded(px(10.0))
+        .border_0()
+        .when(disabled, |b| b.opacity(0.55))
+}
+
 /// Dropdown select factory with optional leading icons per item, neutral trigger text,
 /// accent-highlighted selected item in the menu, and contrasting hover color.
 pub fn icon_select<T: AsRef<str> + Clone + 'static>(
@@ -129,41 +189,46 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
             (value, label, icon, checked)
         })
         .collect();
-    let btn = Button::new(id)
-        .xsmall()
-        .w(px(220.))
-        .h(px(32.))
-        .px(px(10.))
-        .outline()
-        .dropdown_caret(true)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .text_xs()
-                .when_some(trigger_icon, |el, ic| {
-                    el.child(
-                        svg()
-                            .path(format!("icons/{}.svg", ic))
-                            .size(px(13.0))
-                            .flex_shrink_0()
-                            .text_color(icon_rest),
-                    )
-                })
+    TonalSelectHost {
+        build: move |colors, cx| {
+            let btn = tonal_select_button(id, colors, false, cx)
+                .w(px(220.))
+                .max_w_full()
+                .flex_shrink_0()
+                .h(px(32.))
+                .px(px(10.))
+                .dropdown_caret(true)
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .truncate()
-                        .text_color(fg_rest)
-                        .child(trigger_label),
-                ),
-        );
-    attach_select_menu(btn, id, menu_items, px(240.), px(340.), true, on_change)
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .text_xs()
+                        .when_some(trigger_icon, |el, ic| {
+                            el.child(
+                                svg()
+                                    .path(format!("icons/{}.svg", ic))
+                                    .size(px(13.0))
+                                    .flex_shrink_0()
+                                    .text_color(icon_rest),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_color(fg_rest)
+                                .child(trigger_label),
+                        ),
+                );
+            attach_select_menu(btn, id, menu_items, px(240.), Some(px(340.)), px(340.), true, on_change)
+                .into_any_element()
+        },
+    }
 }
 
 /// Dropdown select factory for plain string labels.
@@ -225,6 +290,7 @@ pub struct SelectConfig {
     pub min_width: Option<Pixels>,
     pub height: Pixels,
     pub menu_min_w: Pixels,
+    pub menu_max_w: Option<Pixels>,
     pub menu_max_h: Pixels,
     pub scrollable: bool,
     pub disabled: bool,
@@ -238,6 +304,7 @@ impl Default for SelectConfig {
             min_width: None,
             height: px(32.0),
             menu_min_w: px(160.0),
+            menu_max_w: Some(px(340.0)),
             menu_max_h: px(280.0),
             scrollable: true,
             disabled: false,
@@ -279,44 +346,48 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
             (value, label, None, checked)
         })
         .collect();
-    let btn = Button::new(id)
-        .xsmall()
-        .h(cfg.height)
-        .px(px(10.))
-        .outline()
-        .dropdown_caret(true)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_xs()
-                .font_normal()
-                .when_some(cfg.font_family, |d, f| d.font_family(f))
-                .child(label),
-        );
-    let btn = match cfg.width {
-        Some(w) => btn.w(w).flex_shrink_0(),
-        None if cfg.min_width.is_some() => btn.flex_shrink_0(),
-        None => btn.w_full(),
-    };
-    let btn = match cfg.min_width {
-        Some(mw) => btn.min_w(mw),
-        None => btn,
-    };
-    if cfg.disabled {
-        return btn.disabled(true).into_any_element();
+    let id = id.into();
+    TonalSelectHost {
+        build: move |colors, cx| {
+            let btn = tonal_select_button(id, colors, cfg.disabled, cx)
+                .h(cfg.height)
+                .px(px(10.))
+                .dropdown_caret(true)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_xs()
+                        .font_normal()
+                        .when_some(cfg.font_family, |d, f| d.font_family(f))
+                        .child(label),
+                );
+            let btn = match cfg.width {
+                Some(w) => btn.w(w).max_w_full().flex_shrink_0(),
+                None if cfg.min_width.is_some() => btn.max_w_full().flex_shrink_0(),
+                None => btn.w_full(),
+            };
+            let btn = match cfg.min_width {
+                Some(mw) => btn.min_w(mw),
+                None => btn,
+            };
+            if cfg.disabled {
+                return btn.disabled(true).into_any_element();
+            }
+            attach_select_menu(
+                btn,
+                row_prefix,
+                menu_items,
+                cfg.menu_min_w,
+                cfg.menu_max_w,
+                cfg.menu_max_h,
+                cfg.scrollable,
+                on_select,
+            )
+            .into_any_element()
+        },
     }
-    attach_select_menu(
-        btn,
-        row_prefix,
-        menu_items,
-        cfg.menu_min_w,
-        cfg.menu_max_h,
-        cfg.scrollable,
-        on_select,
-    )
-    .into_any_element()
 }
 
 /// Dropdown select factory for `(value, label)` pairs that renders Twemoji SVG flags/emojis.
@@ -345,63 +416,74 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
     cfg: SelectConfig,
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
+    let id = id.into();
     let on_select = Rc::new(on_select);
     let trigger = render_emoji_text(&trigger_label, &emoji_paths, 13.0);
-    let btn = Button::new(id)
-        .xsmall()
-        .h(cfg.height)
-        .px(px(10.))
-        .outline()
-        .dropdown_caret(true);
-    let btn = match cfg.width {
-        Some(w) => btn.w(w).flex_shrink_0(),
-        None if cfg.min_width.is_some() => btn.flex_shrink_0(),
-        None => btn.w_full(),
-    };
-    let btn = match cfg.min_width {
-        Some(mw) => btn.min_w(mw),
-        None => btn,
-    };
-    let btn = btn.child(
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .overflow_hidden()
-            .text_xs()
-            .font_normal()
-            .when_some(cfg.font_family, |d, f| d.font_family(f))
-            .child(trigger),
-    );
-    if cfg.disabled {
-        return btn.disabled(true).into_any_element();
-    }
-    btn.dropdown_menu(move |mut menu, _, _| {
-        menu = menu.min_w(cfg.menu_min_w).max_h(cfg.menu_max_h);
-        if cfg.scrollable {
-            menu = menu.scrollable(true);
-        }
-        for (value, label) in &items {
-            let checked = value == &selected;
-            let value = value.clone();
-            let item_label = label.clone();
-            let emoji_item = emoji_paths.clone();
-            let on_select = on_select.clone();
-            menu = menu.item(
-                PopupMenuItem::element(move |_, _| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w(px(0.))
-                        .text_xs()
-                        .child(render_emoji_text(&item_label, &emoji_item, 13.0))
-                })
-                .checked(checked)
-                .on_click(move |_, _, cx| on_select(value.clone(), cx)),
+    TonalSelectHost {
+        build: move |colors, cx| {
+            let btn = tonal_select_button(id, colors, cfg.disabled, cx)
+                .h(cfg.height)
+                .px(px(10.))
+                .dropdown_caret(true);
+            let btn = match cfg.width {
+                Some(w) => btn.w(w).max_w_full().flex_shrink_0(),
+                None if cfg.min_width.is_some() => btn.max_w_full().flex_shrink_0(),
+                None => btn.w_full(),
+            };
+            let btn = match cfg.min_width {
+                Some(mw) => btn.min_w(mw),
+                None => btn,
+            };
+            let btn = btn.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_xs()
+                    .font_normal()
+                    .when_some(cfg.font_family, |d, f| d.font_family(f))
+                    .child(trigger),
             );
-        }
-        menu
-    })
-    .into_any_element()
+            if cfg.disabled {
+                return btn.disabled(true).into_any_element();
+            }
+            btn.dropdown_menu(move |mut menu, window, _| {
+                let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
+                    .clamp(160.0, f32::from(cfg.menu_max_h).max(160.0)));
+                menu = menu.min_w(cfg.menu_min_w).max_h(clamped_h);
+                if let Some(mw) = cfg.menu_max_w {
+                    menu = menu.max_w(mw);
+                }
+                if cfg.scrollable {
+                    menu = menu.scrollable(true);
+                }
+                for (value, label) in &items {
+                    let checked = value == &selected;
+                    let value = value.clone();
+                    let item_label = label.clone();
+                    let emoji_item = emoji_paths.clone();
+                    let on_select = on_select.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .flex_1()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .text_xs()
+                                .child(render_emoji_text(&item_label, &emoji_item, 13.0))
+                        })
+                        .checked(checked)
+                        .on_click(move |_, _, cx| on_select(value.clone(), cx)),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+        },
+    }
 }
 
 /// Dropdown select factory that renders Twemoji SVG flags/emojis in both trigger and items.

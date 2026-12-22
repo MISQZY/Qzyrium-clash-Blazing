@@ -3,11 +3,15 @@ package com.qzyrium.vpn.ui.components
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -21,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -30,6 +35,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -47,17 +54,20 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.min
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
  * High-performance 3D dotted Globe with Desktop-accurate tunnel arcs, hop nodes & country labels:
- * - Pre-renders static sphere + outer radial glow into a cached offscreen Bitmap (0 radialGradient cost/frame).
- * - Draws all visible front-hemisphere land dots in ONE single batched `nativeCanvas.drawPoints` call
- *   (16x fewer GPU/SwiftShader batches than multi-bucket alpha rendering — silky smooth even on Android emulators).
- * - Exact Desktop `globe.rs` 3D rotation matrix & quadratic Bezier route arcs.
- * - Supports slow continuous auto-rotation on Android TV (`autoRotate = true`, where drag isn't available)
- *   and zero-idle-cost touch drag + inertia on Phone/Tablet.
+ * - Full-bleed layout with deep pinch-to-zoom (`[0.65, 3.2]`), quick double-tap zoom toggle, and
+ *   soft viewport-edge fade matching Desktop `7a19ab6`.
+ * - Reusable fixed-size 256x256 normalized glow Bitmap + direct sphere/rim `drawCircle`
+ *   (0 Bitmap allocations during zoom or resize).
+ * - Batched `nativeCanvas.drawPoints` for static land, soft-faded edge dots, and up to 4 intensity-
+ *   bucketed living-city twinkle calls.
+ * - Interactive route highlight with frozen disconnect highlight age matching Desktop `a5d74b7`
+ *   and subtle power-button hover/focus preview intensity matching Desktop `3cac574`.
+ * - Suspends completely (0 FPS, 0% CPU/GPU) at rest when twinkle/autoRotate are idle or inactive.
  */
 private fun areSystemAnimatorsEnabled(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -80,6 +90,11 @@ fun QzyriumGlobe(
     interactive: Boolean = true,
     autoRotate: Boolean = false,
     twinkleEnabled: Boolean = true,
+    highlightedRouteId: String? = null,
+    powerPreviewActive: Boolean = false,
+    reservedEndDp: Dp = 0.dp,
+    reservedTopDp: Dp = 0.dp,
+    reservedBottomDp: Dp = 0.dp,
 ) {
     val c = LocalQzyriumColors.current
     val isRu = LocalIsRussian.current
@@ -126,9 +141,12 @@ fun QzyriumGlobe(
 
     val renderedPhiState = remember { mutableFloatStateOf(DEFAULT_PHI) }
     val renderedThetaState = remember { mutableFloatStateOf(DEFAULT_THETA) }
+    val renderedScaleState = remember { mutableFloatStateOf(DEFAULT_GLOBE_SCALE) }
+    val previewProgressState = remember { mutableFloatStateOf(0f) }
     val revealAgeState = remember { mutableFloatStateOf(if (connected) REVEAL_SECONDS else 0f) }
     val routeRevealState = remember { mutableFloatStateOf(if (connected && geom.routes.isNotEmpty()) REVEAL_SECONDS else 0f) }
     val dashPhaseState = remember { mutableFloatStateOf(0f) }
+    val highlightTickState = remember { mutableFloatStateOf(0f) }
     val twinkleTimeState = remember { mutableFloatStateOf(0f) }
 
     val connectedRef = remember { booleanArrayOf(connected) }
@@ -137,6 +155,7 @@ fun QzyriumGlobe(
     val hasRoutesRef = remember { booleanArrayOf(geom.routes.isNotEmpty()) }
     val autoRotateRef = remember { booleanArrayOf(autoRotate) }
     val twinkleEnabledRef = remember { booleanArrayOf(twinkleEnabled) }
+    val powerPreviewRef = remember { booleanArrayOf(powerPreviewActive) }
     val windowFocusedRef = remember { booleanArrayOf(windowFocused) }
     val animatorsEnabledRef = remember { booleanArrayOf(areSystemAnimatorsEnabled(context.applicationContext)) }
     val powerManager = remember(context) {
@@ -144,15 +163,31 @@ fun QzyriumGlobe(
     }
     val powerSaveCache = remember { longArrayOf(0L, 0L) } // [lastCheckMs, isPowerSave(0/1)]
     val prevRouteIdsHolder = remember { arrayOf<List<String>>(emptyList()) }
+    val highlightedRouteIdRef = remember { arrayOf(highlightedRouteId) }
+    val displayedHighlightIdRef = remember { arrayOf(highlightedRouteId) }
+    val highlightSinceNanosRef = remember { longArrayOf(System.nanoTime()) }
+    val disconnectActiveAgeRef = remember { floatArrayOf(HIGHLIGHT_DASH_DURATION_SECS) }
+
     SideEffect {
         if (wasConnectedRef[0] && !connected) {
             retractStartAgeRef[0] = routeRevealState.floatValue.coerceAtLeast(0.01f)
+            // Freeze highlight age at disconnect start (Desktop `a5d74b7`)
+            disconnectActiveAgeRef[0] = ((System.nanoTime() - highlightSinceNanosRef[0]) / 1_000_000_000f)
+                .coerceIn(0f, HIGHLIGHT_DASH_DURATION_SECS)
+        } else if (!wasConnectedRef[0] && connected) {
+            disconnectActiveAgeRef[0] = HIGHLIGHT_DASH_DURATION_SECS
+            displayedHighlightIdRef[0] = highlightedRouteId
+        }
+        if (connected) {
+            displayedHighlightIdRef[0] = highlightedRouteId
         }
         wasConnectedRef[0] = connected
         connectedRef[0] = connected
         hasRoutesRef[0] = geom.routes.isNotEmpty()
         autoRotateRef[0] = autoRotate
         twinkleEnabledRef[0] = twinkleEnabled
+        powerPreviewRef[0] = powerPreviewActive
+        highlightedRouteIdRef[0] = highlightedRouteId
         windowFocusedRef[0] = windowFocused
     }
     DisposableEffect(lifecycleOwner, context) {
@@ -190,22 +225,62 @@ fun QzyriumGlobe(
         }
     }
 
-    // Wake animation loop whenever autoRotate, twinkle, window focus, or route state changes
-    LaunchedEffect(autoRotate, connected, geom.routes.size, twinkleEnabled, windowFocused) {
+    // Smoothly frame & animate dashes when the user pins/highlights a route pill.
+    LaunchedEffect(connected, highlightedRouteId) {
+        if (connected && highlightedRouteId != null) {
+            highlightSinceNanosRef[0] = System.nanoTime()
+            highlightTickState.floatValue = 0f
+            val targetRoute = geom.routes.firstOrNull { it.id == highlightedRouteId }
+            if (targetRoute != null && !autoRotate) {
+                frameRouteOnFrontHemisphere(
+                    firstRoute = targetRoute,
+                    currentPhi = renderedPhiState.floatValue,
+                    currentTheta = renderedThetaState.floatValue,
+                    physics = physics,
+                )
+            }
+            wakeChannel.trySend(Unit)
+        } else {
+            wakeChannel.trySend(Unit)
+        }
+    }
+
+    // Wake animation loop whenever autoRotate, twinkle, preview, window focus, or route state changes
+    LaunchedEffect(autoRotate, connected, geom.routes.size, twinkleEnabled, powerPreviewActive, windowFocused) {
         wakeChannel.trySend(Unit)
     }
 
     // Preallocated draw-phase scratch buffers -> 0 allocations per frame!
-    val bgHolder = remember { CachedBgBitmapHolder() }
+    val glowHolder = remember { CachedGlowBitmapHolder() }
     DisposableEffect(Unit) {
-        onDispose { bgHolder.clear() }
+        onDispose { glowHolder.clear() }
     }
+    val glowRect = remember { RectF() }
     val dotsCache = remember { ProjectedAndroidDotsCache() }
     val bucket0CoordsHolder = remember { arrayOf(FloatArray(512)) }
     val bucket1CoordsHolder = remember { arrayOf(FloatArray(512)) }
     val bucket2CoordsHolder = remember { arrayOf(FloatArray(512)) }
     val bucket3CoordsHolder = remember { arrayOf(FloatArray(256)) }
+    val glowPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    }
+    val sphereFillPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+    }
+    val sphereRimPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+    }
     val dotPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val edgeDotPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -255,9 +330,9 @@ fun QzyriumGlobe(
     val candidatesXBuf = remember { FloatArray(2) }
 
     // Unified draw-phase VSync loop:
-    // - Runs at full VSync while user is dragging, coasting, or tunnels are revealing.
-    // - On Android TV (`autoRotate = true`), rotates smoothly at ~30 FPS (minimal emulator/TV overhead).
-    // - On Phone/Tablet at rest (after reveal completes), suspends completely (0% CPU/GPU).
+    // - Runs at full VSync while dragging, pinching, coasting, zooming, previewing, or revealing.
+    // - On Android TV (`autoRotate = true`), rotates smoothly at ~30 FPS.
+    // - At rest (after reveal/highlight settle), paces twinkle or suspends completely (0 FPS).
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNanos = 0L
@@ -265,32 +340,54 @@ fun QzyriumGlobe(
                 val isConn = connectedRef[0]
                 val hasRoutes = hasRoutesRef[0]
                 val isAuto = autoRotateRef[0]
+                val animAllowed = animatorsEnabledRef[0]
                 val targetReveal = if (isConn) REVEAL_SECONDS else 0f
                 val targetRouteReveal = if (isConn && hasRoutes) REVEAL_SECONDS else 0f
                 val revealing = abs(revealAgeState.floatValue - targetReveal) > 0.005f ||
                     abs(routeRevealState.floatValue - targetRouteReveal) > 0.005f
+                val targetPreview = if (powerPreviewRef[0] && windowFocusedRef[0]) 1f else 0f
+                val previewAnimating = abs(previewProgressState.floatValue - targetPreview) > 0.003f
                 val cameraMoving = physics.dragging ||
+                    physics.pinching ||
                     abs(physics.velPhi) > 0.002f ||
                     abs(physics.velTheta) > 0.002f ||
                     abs(physics.targetPhi - renderedPhiState.floatValue) > 0.0005f ||
-                    abs(physics.targetTheta - renderedThetaState.floatValue) > 0.0005f
+                    abs(physics.targetTheta - renderedThetaState.floatValue) > 0.0005f ||
+                    abs(physics.targetScale - renderedScaleState.floatValue) > 0.0005f
+
+                val highlightAge = if (isConn && highlightedRouteIdRef[0] != null) {
+                    ((System.nanoTime() - highlightSinceNanosRef[0]) / 1_000_000_000f).coerceAtLeast(0f)
+                } else {
+                    HIGHLIGHT_DASH_DURATION_SECS
+                }
+                val highlightAnimating = animAllowed &&
+                    isConn &&
+                    hasRoutes &&
+                    highlightedRouteIdRef[0] != null &&
+                    highlightAge < HIGHLIGHT_DASH_DURATION_SECS
 
                 val activePulse = isConn && hasRoutes && isAuto
                 val twinkleLoopActive = shouldRunAndroidTwinkleLoop(
                     connected = isConn,
                     twinkleEnabled = twinkleEnabledRef[0],
-                    animatorsEnabled = animatorsEnabledRef[0],
+                    animatorsEnabled = animAllowed,
                     windowFocused = windowFocusedRef[0],
                 )
-                val needsFrame = isAuto || cameraMoving || revealing || activePulse || twinkleLoopActive
+                val needsFrame = isAuto ||
+                    cameraMoving ||
+                    revealing ||
+                    previewAnimating ||
+                    highlightAnimating ||
+                    activePulse ||
+                    twinkleLoopActive
                 if (!needsFrame) {
                     lastNanos = 0L
                     wakeChannel.receive()
                     continue
                 }
 
-                // Pace idle twinkle (120ms normal / 240ms Battery Saver) and TV auto-rotation to minimize GPU wakeups
-                if (!cameraMoving && !revealing) {
+                // Pace idle twinkle (120ms normal / 240ms Battery Saver) and TV auto-rotation
+                if (!cameraMoving && !revealing && !previewAnimating && !highlightAnimating) {
                     if (isAuto) {
                         delay(32L)
                     } else if (twinkleLoopActive) {
@@ -312,13 +409,13 @@ fun QzyriumGlobe(
                     lastNanos = frameNanos
 
                     // 1. Slow auto-rotation for Android TV
-                    if (autoRotateRef[0] && !physics.dragging) {
+                    if (autoRotateRef[0] && !physics.dragging && !physics.pinching) {
                         physics.targetPhi += AUTO_ROTATE_SPEED * dt
                         renderedPhiState.floatValue = physics.targetPhi
                         renderedThetaState.floatValue = physics.targetTheta
                     } else {
                         // 2. Inertia coasting after drag release (matches Desktop friction = 3.2)
-                        if (!physics.dragging && (abs(physics.velPhi) > 0.002f || abs(physics.velTheta) > 0.002f)) {
+                        if (!physics.dragging && !physics.pinching && (abs(physics.velPhi) > 0.002f || abs(physics.velTheta) > 0.002f)) {
                             physics.targetPhi += physics.velPhi * dt
                             physics.targetTheta = (physics.targetTheta + physics.velTheta * dt)
                                 .coerceIn(-MAX_THETA, MAX_THETA)
@@ -335,7 +432,10 @@ fun QzyriumGlobe(
                         // 3. Smooth exponential LERP towards target camera
                         val dPhi = physics.targetPhi - renderedPhiState.floatValue
                         val dTheta = physics.targetTheta - renderedThetaState.floatValue
-                        if (abs(dPhi) > 0.0004f || abs(dTheta) > 0.0004f) {
+                        if (!animatorsEnabledRef[0]) {
+                            renderedPhiState.floatValue = physics.targetPhi
+                            renderedThetaState.floatValue = physics.targetTheta
+                        } else if (abs(dPhi) > 0.0004f || abs(dTheta) > 0.0004f) {
                             val blend = 1f - exp(-dt * CAMERA_LERP_SPEED)
                             renderedPhiState.floatValue += dPhi * blend
                             renderedThetaState.floatValue += dTheta * blend
@@ -343,6 +443,25 @@ fun QzyriumGlobe(
                             renderedPhiState.floatValue = physics.targetPhi
                             renderedThetaState.floatValue = physics.targetTheta
                         }
+                    }
+
+                    // 3b. Smooth exponential LERP towards target zoom scale
+                    val dScale = physics.targetScale - renderedScaleState.floatValue
+                    if (!animatorsEnabledRef[0] || abs(dScale) <= 0.0005f) {
+                        renderedScaleState.floatValue = physics.targetScale
+                    } else {
+                        val blend = 1f - exp(-dt * SCALE_LERP_SPEED)
+                        renderedScaleState.floatValue += dScale * blend
+                    }
+
+                    // 3c. Smooth power-button preview intensity (Desktop `3cac574`)
+                    val pTarget = if (powerPreviewRef[0] && windowFocusedRef[0]) 1f else 0f
+                    val dPrev = pTarget - previewProgressState.floatValue
+                    if (!animatorsEnabledRef[0] || abs(dPrev) <= 0.003f) {
+                        previewProgressState.floatValue = pTarget
+                    } else {
+                        val rate = if (pTarget > previewProgressState.floatValue) 9.0f else 6.5f
+                        previewProgressState.floatValue += dPrev * (1f - exp(-dt * rate))
                     }
 
                     // 4. Reveal timelines (forward on connect/new routes, reverse on disconnect)
@@ -364,11 +483,21 @@ fun QzyriumGlobe(
 
                     if (!connectedRef[0] && nextReveal <= 0.001f && nextRouteReveal <= 0.001f) {
                         displayedGeomHolder[0] = CachedGlobeGeometry(null, emptyList())
+                        displayedHighlightIdRef[0] = null
                     }
 
+<<<<<<< HEAD
                     // 5. Gentle dash motion along active tunnels while animating (skip during idle twinkle)
                     if (connectedRef[0] && hasRoutesRef[0] && (cameraMoving || revealing || activePulse)) {
+=======
+                    // 5. Gentle dash motion along active tunnels while animating or highlighting
+                    if (connectedRef[0] && hasRoutesRef[0]) {
+>>>>>>> main
                         dashPhaseState.floatValue = (dashPhaseState.floatValue + dt * 16f) % 20f
+                        if (highlightedRouteIdRef[0] != null) {
+                            highlightTickState.floatValue = ((System.nanoTime() - highlightSinceNanosRef[0]) / 1_000_000_000f)
+                                .coerceIn(0f, HIGHLIGHT_DASH_DURATION_SECS)
+                        }
                     }
 
                     // 6. Slow living-city twinkle clock (elapsed seconds)
@@ -386,48 +515,114 @@ fun QzyriumGlobe(
         }
     }
 
-    val dragMod = if (interactive) {
+    val gestureMod = if (interactive) {
+        val lastTapNanosRef = remember { longArrayOf(0L) }
+        val lastTapXRef = remember { floatArrayOf(0f) }
+        val lastTapYRef = remember { floatArrayOf(0f) }
         Modifier.pointerInput(density) {
-            detectDragGestures(
-                onDragStart = {
-                    physics.dragging = true
-                    physics.userTouched = true
+            val tapSlop = viewConfiguration.touchSlop
+            val doubleTapTimeoutNanos = 300_000_000L
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val downPos = down.position
+                val downTimeNanos = System.nanoTime()
+                var totalMoved = 0f
+                var sawMultiTouch = false
+                var startedDrag = false
+                physics.velPhi = 0f
+                physics.velTheta = 0f
+                physics.targetPhi = renderedPhiState.floatValue
+                physics.targetTheta = renderedThetaState.floatValue
+                physics.lastDragNanos = downTimeNanos
+
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val pressedCount = event.changes.count { it.pressed }
+                    if (pressedCount == 0) {
+                        break
+                    }
+                    if (pressedCount >= 2) {
+                        sawMultiTouch = true
+                        physics.pinching = true
+                        physics.dragging = false
+                        physics.userTouched = true
+                        physics.velPhi = 0f
+                        physics.velTheta = 0f
+                        val zoom = event.calculateZoom()
+                        if (zoom.isFinite() && abs(zoom - 1f) > 0.002f) {
+                            physics.targetScale = (physics.targetScale * zoom)
+                                .coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
+                            wakeChannel.trySend(Unit)
+                        }
+                        event.changes.forEach { it.consume() }
+                    } else if (!sawMultiTouch) {
+                        val pan = event.calculatePan()
+                        val stepDist = hypot(pan.x, pan.y)
+                        totalMoved += stepDist
+                        if (!startedDrag && totalMoved > tapSlop) {
+                            startedDrag = true
+                            physics.dragging = true
+                            physics.userTouched = true
+                            physics.lastDragNanos = System.nanoTime()
+                            wakeChannel.trySend(Unit)
+                        }
+                        if (startedDrag && stepDist > 0.1f) {
+                            val now = System.nanoTime()
+                            val dt = ((now - physics.lastDragNanos) / 1_000_000_000f).coerceAtLeast(0.004f)
+                            val zoomFactor = renderedScaleState.floatValue.coerceAtLeast(MIN_GLOBE_SCALE)
+                            val sens = 0.0058f / zoomFactor
+                            val maxVel = 8.0f / zoomFactor
+                            val dPhi = (pan.x / density) * sens
+                            val dTheta = (pan.y / density) * sens
+                            physics.targetPhi += dPhi
+                            physics.targetTheta = (physics.targetTheta + dTheta).coerceIn(-MAX_THETA, MAX_THETA)
+
+                            val instVp = (dPhi / dt).coerceIn(-maxVel, maxVel)
+                            val instVt = (dTheta / dt).coerceIn(-maxVel, maxVel)
+                            physics.velPhi = physics.velPhi * 0.55f + instVp * 0.45f
+                            physics.velTheta = physics.velTheta * 0.55f + instVt * 0.45f
+                            physics.lastDragNanos = now
+                            wakeChannel.trySend(Unit)
+                            event.changes.forEach { it.consume() }
+                        }
+                    } else {
+                        // One finger remaining after pinch: absorb cleanly with no sudden fling jump
+                        physics.pinching = false
+                        physics.velPhi = 0f
+                        physics.velTheta = 0f
+                    }
+                }
+
+                physics.dragging = false
+                physics.pinching = false
+                if (sawMultiTouch) {
                     physics.velPhi = 0f
                     physics.velTheta = 0f
-                    physics.targetPhi = renderedPhiState.floatValue
-                    physics.targetTheta = renderedThetaState.floatValue
-                    physics.lastDragNanos = System.nanoTime()
-                    wakeChannel.trySend(Unit)
-                },
-                onDragEnd = {
-                    physics.dragging = false
+                } else if (startedDrag) {
                     if (System.nanoTime() - physics.lastDragNanos > 85_000_000L) {
                         physics.velPhi = 0f
                         physics.velTheta = 0f
                     }
                     wakeChannel.trySend(Unit)
-                },
-                onDragCancel = {
-                    physics.dragging = false
-                    physics.velPhi = 0f
-                    physics.velTheta = 0f
-                },
-            ) { change, dragAmount ->
-                change.consume()
-                val now = System.nanoTime()
-                val dt = ((now - physics.lastDragNanos) / 1_000_000_000f).coerceAtLeast(0.004f)
-                // Positive dx rotates globe right matching Desktop `globe.rs` projection
-                val dPhi = (dragAmount.x / density) * 0.0058f
-                val dTheta = (dragAmount.y / density) * 0.0058f
-                physics.targetPhi += dPhi
-                physics.targetTheta = (physics.targetTheta + dTheta).coerceIn(-MAX_THETA, MAX_THETA)
-
-                val instVp = (dPhi / dt).coerceIn(-8.0f, 8.0f)
-                val instVt = (dTheta / dt).coerceIn(-8.0f, 8.0f)
-                physics.velPhi = physics.velPhi * 0.55f + instVp * 0.45f
-                physics.velTheta = physics.velTheta * 0.55f + instVt * 0.45f
-                physics.lastDragNanos = now
-                wakeChannel.trySend(Unit)
+                } else if (totalMoved <= tapSlop) {
+                    val now = System.nanoTime()
+                    val dtTap = now - lastTapNanosRef[0]
+                    val distPrev = hypot(downPos.x - lastTapXRef[0], downPos.y - lastTapYRef[0])
+                    if (dtTap in 1L..doubleTapTimeoutNanos && distPrev < 48f * density) {
+                        // Double-tap toggles smoothly between default fit and 1.75x zoom
+                        physics.targetScale = if (abs(physics.targetScale - DEFAULT_GLOBE_SCALE) > 0.08f) {
+                            DEFAULT_GLOBE_SCALE
+                        } else {
+                            1.75f
+                        }
+                        lastTapNanosRef[0] = 0L
+                        wakeChannel.trySend(Unit)
+                    } else {
+                        lastTapNanosRef[0] = now
+                        lastTapXRef[0] = downPos.x
+                        lastTapYRef[0] = downPos.y
+                    }
+                }
             }
         }
     } else {
@@ -437,14 +632,14 @@ fun QzyriumGlobe(
     val surfaceColor = remember(c.globeSurface, c.isDark) {
         if (c.isDark) mixColor(c.globeSurface, 0.92f, Color.Black) else c.globeSurface
     }
-    val rimColor = remember(connected, c.primary, c.foreground, c.border) {
+    val rimColor = remember(connected, c.primary, c.foreground) {
         if (connected) c.primary.copy(alpha = 0.24f) else c.foreground.copy(alpha = 0.16f)
     }
-    val glowInner = remember(connected, c.primary, c.mutedForeground) {
-        c.primary.copy(alpha = if (connected) 0.14f else 0.0f)
+    val glowInner = remember(c.primary) {
+        c.primary.copy(alpha = 0.16f)
     }
-    val glowMid = remember(connected, c.primary, c.mutedForeground) {
-        c.primary.copy(alpha = if (connected) 0.06f else 0.0f)
+    val glowMid = remember(c.primary) {
+        c.primary.copy(alpha = 0.07f)
     }
     val activeDotColor = remember(c.globeActive, c.isDark) {
         c.globeActive.copy(alpha = if (c.isDark) 0.84f else 0.72f)
@@ -461,50 +656,63 @@ fun QzyriumGlobe(
 
     Spacer(
         modifier = modifier
-            .then(dragMod)
+            .clipToBounds()
+            .then(gestureMod)
             .drawWithCache {
                 val w = size.width
                 val h = size.height
-                val wInt = w.toInt()
-                val hInt = h.toInt()
-                val radius = min(w, h) * 0.43f
-                val cx = w * 0.5f
-                val cy = h * 0.5f
-                val dotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 3.0f * this.density)
-                dotPaint.strokeWidth = dotDiameter
-                arcPaint.strokeWidth = 1.9f * this.density
-                dashPaint.strokeWidth = 2.4f * this.density
+                val reservedEndPx = reservedEndDp.toPx()
+                val reservedTopPx = reservedTopDp.toPx()
+                val reservedBottomPx = reservedBottomDp.toPx()
+                val rimStrokePx = 1.1f * this.density
+                val baseArcStrokePx = 1.9f * this.density
+                val activeArcStrokePx = 2.8f * this.density
+                val baseDashStrokePx = 2.4f * this.density
+                val activeDashStrokePx = 3.2f * this.density
                 leaderPaint.strokeWidth = 1.0f * this.density
                 labelPaint.textSize = (if (!interactive) 12.5f else 11.5f) * this.density
+                sphereFillPaint.color = surfaceColor.toArgb()
+                sphereRimPaint.strokeWidth = rimStrokePx
 
-                val cachedBg = bgHolder.getOrRender(
-                    w = wInt,
-                    h = hInt,
-                    radius = radius,
-                    cx = cx,
-                    cy = cy,
-                    surfaceArgb = surfaceColor.toArgb(),
-                    rimArgb = rimColor.toArgb(),
+                val glowBitmap = glowHolder.getOrRender(
                     glowInnerArgb = glowInner.toArgb(),
                     glowMidArgb = glowMid.toArgb(),
-                    showGlow = connected,
-                    rimStrokePx = 1.1f * this.density,
                 )
-
                 val originBaseColor = c.mutedForeground
                 val labelTextColor = c.foreground
+                val rimActiveArgb = rimColor.toArgb()
+                val rimInactiveArgb = c.foreground.copy(alpha = 0.16f).toArgb()
 
                 onDrawBehind {
                     if (w <= 4f || h <= 4f) return@onDrawBehind
 
                     val phi = renderedPhiState.floatValue
                     val theta = renderedThetaState.floatValue
+                    val scale = renderedScaleState.floatValue
+                    val preview = previewProgressState.floatValue
                     val age = revealAgeState.floatValue
                     val routeAge = routeRevealState.floatValue
                     val dashPhase = dashPhaseState.floatValue
+                    val _highlightTick = highlightTickState.floatValue
+
+                    val layout = computeGlobeLayout(
+                        w = w,
+                        h = h,
+                        density = this.density,
+                        reservedEndPx = reservedEndPx,
+                        reservedTopPx = reservedTopPx,
+                        reservedBottomPx = reservedBottomPx,
+                        scale = scale,
+                    )
+                    val radius = layout.radius
+                    val cx = layout.cx
+                    val cy = layout.cy
+                    val dotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 5.2f * this.density)
 
                     val power = (age / REVEAL_SECONDS).coerceIn(0f, 1f)
                     val intensity = easeOutCubic(power)
+                    val isConnectedNow = connectedRef[0]
+                    val (dotIntensity, glowIntensity) = effectiveGlobeIntensity(intensity, preview, isConnectedNow)
                     val markersAlpha = easeOutCubic(routeAge / 0.35f)
 
                     // Precompute rotation matrix elements once per frame (matches Desktop `globe.rs`)
@@ -520,17 +728,34 @@ fun QzyriumGlobe(
                     drawIntoCanvas { canvas ->
                         val nc = canvas.nativeCanvas
 
-                        // 0 & 1. Blit pre-rendered sphere + radial glow in a single tight-cropped GPU texture copy
-                        if (cachedBg != null && !cachedBg.isRecycled) {
-                            nc.drawBitmap(cachedBg, bgHolder.drawLeft, bgHolder.drawTop, null)
+                        // 0. Normalized radial glow Bitmap scaled dynamically with zero allocations
+                        if (glowBitmap != null && !glowBitmap.isRecycled && glowIntensity > 0.005f) {
+                            val margin = minOf(
+                                (cx - radius).coerceAtLeast(0f),
+                                (cy - radius).coerceAtLeast(0f),
+                                (w - (cx + radius)).coerceAtLeast(0f),
+                                (h - (cy + radius)).coerceAtLeast(0f),
+                            )
+                            val glowScale = (margin / (154f * this.density)).coerceIn(0f, 1f)
+                            if (glowScale > 0.01f) {
+                                val glowRadius = radius + (radius * 0.46f) * glowScale
+                                glowRect.set(cx - glowRadius, cy - glowRadius, cx + glowRadius, cy + glowRadius)
+                                glowPaint.alpha = (glowIntensity * 255f).toInt().coerceIn(0, 255)
+                                nc.drawBitmap(glowBitmap, null, glowRect, glowPaint)
+                            }
                         }
 
-                        // 2. Cached 2D projection + single batched drawPoints for static land,
-                        //    plus up to 4 tiny zero-alloc intensity-bucketed drawPoints calls for living-city lights.
+                        // 1. Direct crisp vector sphere + rim (razor sharp at 3.2x zoom, 0 Bitmap churn)
+                        nc.drawCircle(cx, cy, radius, sphereFillPaint)
+                        sphereRimPaint.color = if (isConnectedNow || preview > 0.15f) rimActiveArgb else rimInactiveArgb
+                        nc.drawCircle(cx, cy, radius, sphereRimPaint)
+
+                        // 2. Cached 2D projection + batched drawPoints for static land, soft-faded edge dots,
+                        //    and up to 4 tiny zero-alloc intensity-bucketed drawPoints calls for living-city lights.
                         val pts = points
                         if (pts.isNotEmpty()) {
                             val twinkleAllowed = twinkleEnabledRef[0] && animatorsEnabledRef[0] && dotLayers != null
-                            val twinkleStrength = if (twinkleAllowed) intensity else 0f
+                            val twinkleStrength = if (twinkleAllowed) dotIntensity else 0f
                             val useTwinkle = twinkleStrength > 0.001f
                             dotsCache.updateIfNeeded(
                                 phi = phi,
@@ -549,14 +774,24 @@ fun QzyriumGlobe(
                                 points = pts,
                                 layers = dotLayers,
                                 useTwinkle = useTwinkle,
+                                w = w,
+                                h = h,
+                                density = this.density,
                             )
 
-                            val blendedDotArgb = mixColor(activeDotColor, intensity, inactiveDotColor).toArgb()
+                            val blendedDotArgb = mixColor(activeDotColor, dotIntensity, inactiveDotColor).toArgb()
                             if (!useTwinkle) {
                                 if (dotsCache.staticCount > 0) {
                                     dotPaint.strokeWidth = dotDiameter
                                     dotPaint.color = blendedDotArgb
                                     nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
+                                }
+                                if (dotsCache.staticEdgeCount > 0) {
+                                    edgeDotPaint.strokeWidth = dotDiameter
+                                    val baseA = (blendedDotArgb ushr 24) and 0xFF
+                                    val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
+                                    edgeDotPaint.color = (edgeA shl 24) or (blendedDotArgb and 0x00FFFFFF)
+                                    nc.drawPoints(dotsCache.staticEdgeCoords, 0, dotsCache.staticEdgeCount, edgeDotPaint)
                                 }
                             } else {
                                 val baseArgb = quietBaseDotArgb(blendedDotArgb, c.isDark, twinkleStrength)
@@ -564,6 +799,13 @@ fun QzyriumGlobe(
                                 dotPaint.color = baseArgb
                                 if (dotsCache.staticCount > 0) {
                                     nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
+                                }
+                                if (dotsCache.staticEdgeCount > 0) {
+                                    edgeDotPaint.strokeWidth = dotDiameter
+                                    val baseA = (baseArgb ushr 24) and 0xFF
+                                    val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
+                                    edgeDotPaint.color = (edgeA shl 24) or (baseArgb and 0x00FFFFFF)
+                                    nc.drawPoints(dotsCache.staticEdgeCoords, 0, dotsCache.staticEdgeCount, edgeDotPaint)
                                 }
 
                                 val tCount = dotsCache.twinkleCount
@@ -649,7 +891,6 @@ fun QzyriumGlobe(
                         }
 
                         // 3. Origin marker (also visible while disconnected / DIRECT mode), plus 3D tunnel arcs & country labels
-                        val isConnectedNow = connectedRef[0]
                         val activeGeom = if (isConnectedNow) geom else displayedGeomHolder[0]
                         val originVec = activeGeom.originVec ?: geom.originVec
                         if (originVec != null) {
@@ -669,56 +910,96 @@ fun QzyriumGlobe(
                         }
 
                         if (routeAge > 0.01f && activeGeom.routes.isNotEmpty()) {
-                            val drawProgress: Float
-                            val baseArcAlpha: Float
-                            val dashFade: Float
-                            val destAlpha: Float
-                            val hopBase: Float
+                            val activeHighlightId = displayedHighlightIdRef[0]
+                            val hasHighlight = activeHighlightId != null &&
+                                activeGeom.routes.any { it.id == activeHighlightId }
+                            val activeAge = if (!animatorsEnabledRef[0]) {
+                                HIGHLIGHT_DASH_DURATION_SECS
+                            } else if (isConnectedNow) {
+                                ((System.nanoTime() - highlightSinceNanosRef[0]) / 1_000_000_000f)
+                                    .coerceIn(0f, HIGHLIGHT_DASH_DURATION_SECS)
+                            } else {
+                                disconnectActiveAgeRef[0]
+                            }
                             val retracting = !isConnectedNow
-
-                            if (isConnectedNow) {
-                                val tDraw = ((routeAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
-                                drawProgress = easeOutCubic(tDraw)
-                                baseArcAlpha = if (tDraw < 0.2f) {
-                                    0.80f * easeOutCubic(tDraw / 0.2f)
-                                } else {
-                                    0.80f - 0.36f * easeOutCubic((tDraw - 0.2f) / 0.8f)
-                                }
-                                dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
-                                destAlpha = markersAlpha
-                                hopBase = markersAlpha
+                            var endpointCount = 0
+                            val labelDestAlpha = if (isConnectedNow) {
+                                markersAlpha
                             } else {
                                 val startAge = retractStartAgeRef[0].coerceAtLeast(0.01f)
                                 val startMarkers = easeOutCubic((startAge / 0.35f).coerceIn(0f, 1f))
-                                val startT = ((startAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
-                                val startDraw = easeOutCubic(startT)
-                                val startAlpha = if (startT < 0.2f) {
-                                    0.80f * easeOutCubic(startT / 0.2f)
-                                } else {
-                                    0.80f - 0.36f * easeOutCubic((startT - 0.2f) / 0.8f)
-                                }
-                                val startDashFade = easeOutCubic(((startAge - 1.35f) / 0.75f).coerceIn(0f, 1f))
-
                                 val retract = (1f - (routeAge / startAge).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-                                dashFade = startDashFade * (1f - easeOutCubic((retract / 0.25f).coerceIn(0f, 1f)))
-                                destAlpha = startMarkers * (1f - easeOutCubic((retract / 0.30f).coerceIn(0f, 1f)))
-                                drawProgress = startDraw * (1f - easeOutCubic(((retract - 0.04f) / 0.82f).coerceIn(0f, 1f)))
-                                val taperRef = startDraw.coerceIn(0.0001f, 0.20f)
-                                baseArcAlpha = startAlpha * easeOutCubic((drawProgress / taperRef).coerceIn(0f, 1f))
-                                hopBase = startMarkers
+                                startMarkers * (1f - easeOutCubic((retract / 0.30f).coerceIn(0f, 1f)))
                             }
-                            val dashShift = (dashPhase * 0.25f)
-
-                            var endpointCount = 0
 
                             for (route in activeGeom.routes) {
+                                val isHighlighted = hasHighlight && route.id == activeHighlightId
+                                val dimMultiplier = if (hasHighlight && !isHighlighted) 0.35f else 1.0f
+
+                                val drawProgress: Float
+                                val baseArcAlpha: Float
+                                val dashFade: Float
+                                val destAlpha: Float
+                                val hopBase: Float
+
+                                if (isConnectedNow) {
+                                    val tDraw = ((routeAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
+                                    drawProgress = if (isHighlighted) {
+                                        easeOutCubic(minOf(activeAge, tDraw))
+                                    } else {
+                                        easeOutCubic(tDraw)
+                                    }
+                                    baseArcAlpha = if (isHighlighted) {
+                                        0.20f + 0.75f * drawProgress
+                                    } else if (tDraw < 0.2f) {
+                                        0.80f * easeOutCubic(tDraw / 0.2f)
+                                    } else {
+                                        0.80f - 0.36f * easeOutCubic((tDraw - 0.2f) / 0.8f)
+                                    }
+                                    dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
+                                    destAlpha = markersAlpha
+                                    hopBase = markersAlpha
+                                } else {
+                                    val startAge = retractStartAgeRef[0].coerceAtLeast(0.01f)
+                                    val startMarkers = easeOutCubic((startAge / 0.35f).coerceIn(0f, 1f))
+                                    val startT = ((startAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
+                                    val startDraw = if (isHighlighted) {
+                                        easeOutCubic(minOf(activeAge, startT))
+                                    } else {
+                                        easeOutCubic(startT)
+                                    }
+                                    val startAlpha = if (isHighlighted) {
+                                        0.20f + 0.75f * startDraw
+                                    } else if (startT < 0.2f) {
+                                        0.80f * easeOutCubic(startT / 0.2f)
+                                    } else {
+                                        0.80f - 0.36f * easeOutCubic((startT - 0.2f) / 0.8f)
+                                    }
+                                    val startDashFade = easeOutCubic(((startAge - 1.35f) / 0.75f).coerceIn(0f, 1f))
+
+                                    val retract = (1f - (routeAge / startAge).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                                    dashFade = startDashFade * (1f - easeOutCubic((retract / 0.25f).coerceIn(0f, 1f)))
+                                    destAlpha = startMarkers * (1f - easeOutCubic((retract / 0.30f).coerceIn(0f, 1f)))
+                                    drawProgress = startDraw * (1f - easeOutCubic(((retract - 0.04f) / 0.82f).coerceIn(0f, 1f)))
+                                    val taperRef = startDraw.coerceIn(0.0001f, 0.20f)
+                                    baseArcAlpha = startAlpha * easeOutCubic((drawProgress / taperRef).coerceIn(0f, 1f))
+                                    hopBase = startMarkers
+                                }
+
+                                val dashShift = if (isHighlighted) {
+                                    ((activeAge / 1.6f) % 1f) * 4f
+                                } else {
+                                    dashPhase * 0.25f
+                                }
+
                                 val routeArgb = routeColorsArgb[Math.floorMod(route.colorIndex, routeColorsArgb.size)]
                                 val rgb = routeArgb and 0x00FFFFFF
 
-                                // Tunnel arcs drawn via flat batched drawLines (zero Skia Path/DashPathEffect GPU mask stalls!)
-                                val arcAlphaByte = (baseArcAlpha * hopBase * 255f).toInt().coerceIn(0, 255)
+                                arcPaint.strokeWidth = if (isHighlighted) activeArcStrokePx else baseArcStrokePx
+                                dashPaint.strokeWidth = if (isHighlighted) activeDashStrokePx else baseDashStrokePx
+                                val arcAlphaByte = (baseArcAlpha * hopBase * dimMultiplier * 255f).toInt().coerceIn(0, 255)
                                 arcPaint.color = (arcAlphaByte shl 24) or rgb
-                                val dashAlphaByte = (dashFade * hopBase * 245f).toInt().coerceIn(0, 255)
+                                val dashAlphaByte = (dashFade * hopBase * dimMultiplier * 245f).toInt().coerceIn(0, 255)
                                 dashPaint.color = (dashAlphaByte shl 24) or rgb
                                 val drawDashes = dashFade > 0.02f && dashAlphaByte > 4
 
@@ -763,9 +1044,9 @@ fun QzyriumGlobe(
                                                 arcLinesBuf[arcOut++] = endY
                                             }
                                             if (drawDashes) {
-                                                // Smooth flowing dashed highlight along segment index without DashPathEffect
                                                 val cycle = ((i.toFloat() - dashShift) % 4f + 4f) % 4f
-                                                if (cycle < 1.85f && dashOut + 4 <= dashLinesBuf.size) {
+                                                val threshold = if (isHighlighted) 2.2f else 1.85f
+                                                if (cycle < threshold && dashOut + 4 <= dashLinesBuf.size) {
                                                     dashLinesBuf[dashOut++] = prevX
                                                     dashLinesBuf[dashOut++] = prevY
                                                     dashLinesBuf[dashOut++] = endX
@@ -796,7 +1077,7 @@ fun QzyriumGlobe(
                                         hopBase
                                     }
                                     if (hopAlpha <= 0.005f) continue
-                                    val hopAlphaByte = (0.88f * hopAlpha * 255f).toInt().coerceIn(0, 255)
+                                    val hopAlphaByte = (0.88f * hopAlpha * dimMultiplier * 255f).toInt().coerceIn(0, 255)
                                     markerPaint.color = (hopAlphaByte shl 24) or rgb
                                     val hv = route.hopVecs[hopIdx]
                                     val hx = hv[0]
@@ -820,12 +1101,12 @@ fun QzyriumGlobe(
                                     if (depth >= 0.0f) {
                                         val ex = cx + (cp * dx + sp * dz) * radius
                                         val ey = cy - (spst * dx + ct * dy - cpst * dz) * radius
-                                        val coreR = 3.8f * this.density
-                                        val haloAlpha = (0.26f * destAlpha * 255f).toInt().coerceIn(0, 255)
+                                        val coreR = (if (isHighlighted) 5.0f else 3.8f) * this.density
+                                        val haloAlpha = (0.26f * destAlpha * dimMultiplier * 255f).toInt().coerceIn(0, 255)
                                         markerPaint.color = (haloAlpha shl 24) or rgb
                                         nc.drawCircle(ex, ey, coreR + 4.2f * this.density, markerPaint)
 
-                                        val coreAlpha = (destAlpha * 255f).toInt().coerceIn(0, 255)
+                                        val coreAlpha = (destAlpha * dimMultiplier * 255f).toInt().coerceIn(0, 255)
                                         markerPaint.color = (coreAlpha shl 24) or rgb
                                         nc.drawCircle(ex, ey, coreR, markerPaint)
 
@@ -835,6 +1116,7 @@ fun QzyriumGlobe(
                                             val ep = endpointsPool[epIdx]
                                             if (abs(ep.x - ex) < 2f && abs(ep.y - ey) < 2f) {
                                                 ep.count++
+                                                if (isHighlighted) ep.colorArgb = routeArgb
                                                 merged = true
                                                 break
                                             }
@@ -857,14 +1139,14 @@ fun QzyriumGlobe(
                                 }
                             }
 
-                            // Country destination labels with leader lines & overlap avoidance (matches `globe.rs`)
-                            if (endpointCount > 0 && destAlpha > 0.15f) {
+                            // Country destination labels clipped to unobstructed globe area
+                            if (endpointCount > 0 && labelDestAlpha > 0.15f) {
                                 drawDestinationLabels(
                                     nc = nc,
                                     w = w,
                                     h = h,
                                     density = this.density,
-                                    markersAlpha = destAlpha,
+                                    markersAlpha = labelDestAlpha,
                                     labelTextArgb = labelTextColor.toArgb(),
                                     endpointCount = endpointCount,
                                     endpointsPool = endpointsPool,
@@ -873,6 +1155,10 @@ fun QzyriumGlobe(
                                     candidatesXBuf = candidatesXBuf,
                                     leaderPaint = leaderPaint,
                                     labelPaint = labelPaint,
+                                    clipMinX = 0f,
+                                    clipMinY = reservedTopPx,
+                                    clipMaxX = layout.availableW,
+                                    clipMaxY = (h - reservedBottomPx).coerceAtLeast(reservedTopPx + 48f * this.density),
                                 )
                             }
                         }

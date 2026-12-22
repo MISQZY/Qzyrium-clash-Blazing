@@ -68,7 +68,11 @@ import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.tonalControlBg
+import com.qzyrium.vpn.ui.theme.tonalThumbBg
+import com.qzyrium.vpn.ui.theme.tonalTrackBg
 import com.qzyrium.vpn.ui.theme.tr
 import kotlinx.coroutines.launch
 
@@ -91,7 +95,7 @@ fun QzyriumSegmentedControl(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(c.muted.copy(alpha = 0.72f))
+            .background(tonalTrackBg(c))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -100,9 +104,10 @@ fun QzyriumSegmentedControl(
             val selected = idx == selectedIndex
             var focused by remember { mutableStateOf(false) }
 
+            val thumbBg = tonalThumbBg(c)
             val bg = when {
                 selected && accentSelected -> if (focused) mixColor(c.foreground, 0.14f, c.primary) else c.primary
-                selected -> if (focused) mixColor(c.primary, 0.20f, c.card) else c.card
+                selected -> if (focused) mixColor(c.primary, 0.20f, thumbBg) else thumbBg
                 focused -> c.primary.copy(alpha = 0.16f)
                 else -> Color.Transparent
             }
@@ -164,8 +169,10 @@ fun QzyriumSearchBar(
             .height(46.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(c.card)
-            .then(
-                if (focused) Modifier.border(1.2.dp, c.primary.copy(alpha = 0.65f), RoundedCornerShape(12.dp)) else Modifier,
+            .border(
+                width = if (focused) 1.2.dp else 1.dp,
+                color = if (focused) c.primary.copy(alpha = 0.65f) else cardBorderColor(c),
+                shape = RoundedCornerShape(12.dp),
             )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -248,7 +255,7 @@ fun QzyriumModalDialog(
                 .heightIn(max = if (isTv) 480.dp else 640.dp),
             shape = RoundedCornerShape(20.dp),
             color = c.popover,
-            border = BorderStroke(0.5.dp, c.border.copy(alpha = 0.5f)),
+            border = BorderStroke(1.dp, cardBorderColor(c)),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Header: Title on left + borderless circular `✕` in top-right
@@ -377,7 +384,7 @@ fun DesktopRoutingToggle(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
-            .background(c.muted.copy(alpha = 0.72f))
+            .background(tonalTrackBg(c))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -406,14 +413,15 @@ private fun RoutingToggleIconButton(
 ) {
     val c = LocalQzyriumColors.current
     var focused by remember { mutableStateOf(false) }
+    val thumbBg = tonalThumbBg(c)
     Box(
         modifier = Modifier
             .size(width = 32.dp, height = 28.dp)
             .dpadFocusableSurface(
                 focused = focused,
                 shape = RoundedCornerShape(7.dp),
-                backgroundColor = if (active) c.card else Color.Transparent,
-                focusedBackgroundColor = if (active) c.card else Color.Transparent,
+                backgroundColor = if (active) thumbBg else Color.Transparent,
+                focusedBackgroundColor = if (active) thumbBg else Color.Transparent,
                 focusedBorderColor = c.primary,
                 focusedBorderWidth = 1.5.dp,
             )
@@ -462,7 +470,7 @@ fun DesktopSwitch(
             checkedTrackColor = c.primary,
             checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = c.mutedForeground,
-            uncheckedTrackColor = c.muted,
+            uncheckedTrackColor = tonalControlBg(c),
             uncheckedBorderColor = Color.Transparent,
         ),
     )
@@ -505,7 +513,7 @@ fun DesktopTextField(
         shape = RoundedCornerShape(10.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = c.primary,
-            unfocusedBorderColor = c.border.copy(alpha = 0.45f),
+            unfocusedBorderColor = cardBorderColor(c),
             focusedContainerColor = c.background,
             unfocusedContainerColor = c.background,
             cursorColor = c.primary,

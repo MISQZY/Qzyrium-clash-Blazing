@@ -64,7 +64,10 @@ import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.tonalTrackBg
+import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.tr
 import kotlin.math.roundToInt
 
@@ -134,7 +137,7 @@ internal fun SettingsInterfaceCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(c.muted.copy(alpha = 0.35f)),
+                .background(tonalWellBg(c)),
         ) {
             var headerFocused by remember { mutableStateOf(false) }
             Row(
@@ -251,9 +254,9 @@ internal fun SettingsInterfaceCard(
                                             .dpadFocusableSurface(
                                                 focused = rowFocused,
                                                 shape = rowShape,
-                                                backgroundColor = c.card,
+                                                backgroundColor = if (isActive) mixColor(c.primary, 0.10f, tonalWellBg(c)) else tonalWellBg(c),
                                                 focusedBackgroundColor = mixColor(c.primary, 0.14f, c.card),
-                                                borderColor = if (isActive) c.primary else c.border,
+                                                borderColor = if (isActive) c.primary.copy(alpha = 0.55f) else cardBorderColor(c),
                                                 focusedBorderColor = c.primary,
                                                 borderWidth = 1.dp,
                                                 focusedBorderWidth = 1.8.dp,
@@ -314,7 +317,7 @@ internal fun SettingsInterfaceCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(c.muted.copy(alpha = 0.35f))
+                .background(tonalWellBg(c))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -441,7 +444,7 @@ internal fun SettingsInterfaceCard(
                         colors = SliderDefaults.colors(
                             thumbColor = c.primary,
                             activeTrackColor = c.primary,
-                            inactiveTrackColor = c.border,
+                            inactiveTrackColor = tonalTrackBg(c),
                         ),
                         modifier = Modifier.weight(1f),
                     )
@@ -503,9 +506,9 @@ internal fun SettingsInterfaceCard(
                             .dpadFocusableSurface(
                                 focused = tileFocused,
                                 shape = tileShape,
-                                backgroundColor = if (selected) c.primarySoft else c.muted.copy(alpha = 0.42f),
-                                focusedBackgroundColor = mixColor(c.primary, 0.16f, c.muted),
-                                borderColor = if (selected) c.primary else c.border.copy(alpha = 0.45f),
+                                backgroundColor = if (selected) c.primarySoft else tonalWellBg(c),
+                                focusedBackgroundColor = mixColor(c.primary, 0.16f, tonalWellBg(c)),
+                                borderColor = if (selected) c.primary else cardBorderColor(c),
                                 focusedBorderColor = c.primary,
                                 borderWidth = if (selected) 1.8.dp else 1.dp,
                                 focusedBorderWidth = 1.8.dp,
@@ -528,7 +531,7 @@ internal fun SettingsInterfaceCard(
                                     .clip(RoundedCornerShape(11.dp))
                                     .border(
                                         width = 0.8.dp,
-                                        color = c.border.copy(alpha = 0.6f),
+                                        color = cardBorderColor(c),
                                         shape = RoundedCornerShape(11.dp),
                                     ),
                             )

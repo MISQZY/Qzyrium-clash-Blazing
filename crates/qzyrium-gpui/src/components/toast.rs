@@ -21,8 +21,8 @@ fn render_toast_countdown_canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
             let radii = Corners {
-                top_left: px(7.0),
-                top_right: px(7.0),
+                top_left: px(13.0),
+                top_right: px(13.0),
                 bottom_left: px(0.0),
                 bottom_right: px(0.0),
             };
@@ -88,17 +88,35 @@ pub fn render_toasts(
         return div().into_any_element();
     }
     let p = cx.palette().clone();
-    let toasts = state_entity.read(cx).toasts.clone();
+    let (toasts, sidebar_pos, sidebar_open) = {
+        let s = state_entity.read(cx);
+        (s.toasts.clone(), s.sidebar_position, s.sidebar_open)
+    };
+    let bottom_offset = if sidebar_pos == crate::state::SidebarPosition::Bottom {
+        64.0
+    } else {
+        16.0
+    };
+    let right_offset = if sidebar_pos == crate::state::SidebarPosition::Right {
+        if sidebar_open { 272.0 } else { 80.0 }
+    } else {
+        16.0
+    };
+    let max_stack_h = (f32::from(window.viewport_size().height) - 37.0 - bottom_offset - 16.0)
+        .max(180.0);
 
     div()
         .absolute()
-        .bottom(px(16.0))
-        .right(px(16.0))
+        .bottom(px(bottom_offset))
+        .right(px(right_offset))
+        .max_h(px(max_stack_h))
+        .overflow_hidden()
         .flex()
         .flex_col()
+        .justify_end()
         .gap(px(8.0))
         .w(px(384.0))
-        .max_w(window.viewport_size().width - px(32.0))
+        .max_w(window.viewport_size().width - px(right_offset + 16.0))
         .children(toasts.into_iter().map(|toast| {
             let (accent, icon_name) = match toast.kind {
                 ToastKind::Success => (p.success, "circle-check"),
@@ -189,20 +207,20 @@ pub fn render_toasts(
                 .flex_col()
                 .gap(px(8.0))
                 .p(px(14.0))
-                .rounded(px(8.0))
-                .bg(p.card)
+                .rounded(px(14.0))
+                .bg(p.popover)
                 .border_1()
                 .border_color(if matches!(toast.kind, ToastKind::Info) {
-                    p.border
+                    super::card_border_color(&p)
                 } else {
-                    accent.opacity(0.40)
+                    accent.opacity(0.30)
                 })
-                .shadow_xl()
+                .shadow_lg()
                 .on_hover(move |hovered, _, cx| {
                     entity_hover.update(cx, |s, cx| s.set_toast_hovered(tid, *hovered, cx));
                 })
                 .when(show_countdown, |card| {
-                    let card_bg = p.card;
+                    let card_bg = p.popover;
                     let bar_wrap = div()
                         .absolute()
                         .top(px(0.0))
@@ -246,14 +264,20 @@ pub fn render_toasts(
                         .items_center()
                         .gap(px(6.0))
                         .border_b_1()
-                        .border_color(p.border.opacity(0.4))
+                        .border_color(p.foreground.opacity(0.06))
                         .pb(px(6.0))
                         .pr(px(28.0))
                         .text_xs()
                         .font_semibold()
                         .text_color(accent)
                         .child(lucide_icon(icon_name, px(16.0), accent))
-                        .child(crate::components::flag_text(&title)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .child(crate::components::flag_text(&title)),
+                        ),
                 )
                 .child(
                     div()
@@ -261,10 +285,16 @@ pub fn render_toasts(
                         .absolute()
                         .top(px(10.0))
                         .right(px(10.0))
-                        .p(px(4.0))
-                        .rounded(px(6.0))
+                        .size(px(24.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.muted.opacity(0.6)))
+                        .hover({
+                            let hover_bg = super::ghost_hover_bg(&p);
+                            move |s| s.bg(hover_bg)
+                        })
                         .on_click(move |_, _, cx| {
                             entity_close.update(cx, |s, cx| s.dismiss_toast(tid, cx));
                         })
@@ -280,7 +310,7 @@ pub fn render_toasts(
                                 .line_height(px(19.5))
                                 .text_color(p.foreground)
                                 .when(long, |el| el.line_clamp(2).overflow_hidden())
-                                .child(crate::components::flag_text(&message)),
+                                .child(crate::components::flag_text_wrap(&message)),
                         )
                     },
                 )
@@ -293,16 +323,16 @@ pub fn render_toasts(
                             .max(1);
                         let content = div()
                             .w_full()
+                            .min_w(px(0.0))
+                            .overflow_x_hidden()
                             .p(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(p.muted.opacity(0.4))
-                            .border_1()
-                            .border_color(p.border.opacity(0.5))
+                            .rounded(px(8.0))
+                            .bg(super::tonal_well_bg(&p))
                             .text_size(px(11.0))
                             .line_height(px(17.875))
                             .font_family(crate::theme::mono_font(cx))
                             .text_color(p.foreground)
-                            .child(crate::components::flag_text(det));
+                            .child(crate::components::flag_text_wrap(det));
                         let det_box = maybe_scroll_box(
                             ("toast-details-wrap", tid as usize),
                             ("toast-details", tid as usize),

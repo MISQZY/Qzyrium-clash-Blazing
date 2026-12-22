@@ -286,6 +286,50 @@ fun mixColor(c1: Color, weight1: Float, c2: Color): Color {
     )
 }
 
+/**
+ * Subtle hairline border for cards/dialogs that never crushes already-translucent dark borders
+ * (mirrors `crates/qzyrium-gpui/src/components/mod.rs::card_border_color`).
+ */
+fun cardBorderColor(c: QzyriumColors): Color =
+    if (c.border.alpha < 0.5f) {
+        c.border
+    } else {
+        c.border.copy(alpha = if (c.isDark) 0.55f else 0.72f)
+    }
+
+/**
+ * Quiet hairline divider between rows and sections with consistent visibility across dark and light themes.
+ */
+fun dividerColor(c: QzyriumColors): Color =
+    c.foreground.copy(alpha = if (c.isDark) 0.09f else 0.08f)
+
+/**
+ * Interactive tonal surface fill (select triggers, action pills, secondary buttons, switches)
+ * guaranteed to separate clearly from `c.card` on dark, OLED, and light themes.
+ */
+fun tonalControlBg(c: QzyriumColors): Color {
+    val base = mixColor(c.secondary, 0.70f, c.card)
+    return mixColor(c.foreground, if (c.isDark) 0.075f else 0.055f, base)
+}
+
+/**
+ * Soft nested surface well inside cards/dialogs (details sections, service check rows, info banners).
+ */
+fun tonalWellBg(c: QzyriumColors): Color =
+    mixColor(c.foreground, if (c.isDark) 0.055f else 0.050f, c.card)
+
+/**
+ * Recessed track background for segmented controls that stays distinct on both `c.background` and `c.card`.
+ */
+fun tonalTrackBg(c: QzyriumColors): Color =
+    mixColor(c.foreground, if (c.isDark) 0.025f else 0.095f, c.card)
+
+/**
+ * Elevated active pill background inside segmented controls.
+ */
+fun tonalThumbBg(c: QzyriumColors): Color =
+    if (c.isDark) mixColor(c.foreground, 0.11f, c.card) else c.card
+
 private fun relativeLuminance(c: Color): Float {
     fun lin(ch: Float): Float =
         if (ch <= 0.03928f) ch / 12.92f else ((ch + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
@@ -295,7 +339,7 @@ private fun relativeLuminance(c: Color): Float {
 private val DEFAULT_DARK_BACKDROP = Color(0xFF14171A)
 private val DEFAULT_LIGHT_BACKDROP = Color(0xFFF6F7F9)
 
-private fun contrastRatio(
+internal fun contrastRatio(
     fg: Color,
     bg: Color,
     backdrop: Color = DEFAULT_DARK_BACKDROP,

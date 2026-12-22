@@ -67,6 +67,7 @@ import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
+import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 
@@ -256,12 +257,11 @@ internal fun DesktopSidebar(
                     .height(40.dp)
                     .dpadFocusableSurface(
                         focused = updFocused,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         backgroundColor = c.primary.copy(alpha = 0.14f),
                         focusedBackgroundColor = c.primary.copy(alpha = 0.24f),
-                        borderColor = c.primary.copy(alpha = 0.35f),
+                        borderColor = null,
                         focusedBorderColor = c.primary,
-                        borderWidth = 1.dp,
                         focusedBorderWidth = 2.dp,
                     )
                     .dpadClickable(
@@ -302,7 +302,7 @@ internal fun DesktopSidebar(
         )
 
         Spacer(Modifier.height(10.dp))
-        HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
+        HorizontalDivider(thickness = 0.5.dp, color = dividerColor(c))
         Spacer(Modifier.height(10.dp))
 
         Box(
