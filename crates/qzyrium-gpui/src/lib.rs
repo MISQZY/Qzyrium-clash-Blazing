@@ -259,7 +259,7 @@ impl Render for QzyriumRootView {
             .gap(px(12.))
             .bg(p.background)
             .border_b_1()
-            .border_color(p.border)
+            .border_color(p.foreground.opacity(0.06))
             .flex()
             .items_center()
             .justify_between()
@@ -353,17 +353,17 @@ impl Render for QzyriumRootView {
                             .id("ws-header-refresh-sub")
                             .size(px(28.))
                             .flex_shrink_0()
-                            .rounded(px(6.))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .tooltip(components::app_tooltip(
                                 cx.t("profiles", "updateSubscription"),
                             ))
-                            .when(refresh_id.is_none(), |el| el.opacity(0.5))
+                            .when(refresh_id.is_none(), |el| el.opacity(0.4))
                             .when_some(refresh_id, |el, id| {
                                 el.cursor_pointer()
-                                    .hover(move |st| st.bg(p.accent))
+                                    .hover(move |st| st.bg(p.muted.opacity(0.75)))
                                     .on_click(move |_, _, cx| {
                                         st_header_refresh
                                             .update(cx, |s, cx| s.update_profile(id.clone(), cx))

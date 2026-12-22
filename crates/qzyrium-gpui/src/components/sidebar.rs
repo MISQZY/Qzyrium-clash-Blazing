@@ -263,7 +263,7 @@ struct SidebarFrame {
 fn render_sidebar_toggle(frame: &SidebarFrame, _window: &mut Window, cx: &mut App) -> Div {
     let p = &frame.palette;
     let fg = p.sidebar_foreground;
-    let hover_bg = p.sidebar_accent;
+    let hover_bg = p.sidebar_accent.opacity(0.60);
     let hover_fg = p.foreground;
     let collapse_label = cx.t("common", if frame.open { "collapse" } else { "expand" });
     let collapse_tip = collapse_label.clone();
@@ -273,7 +273,7 @@ fn render_sidebar_toggle(frame: &SidebarFrame, _window: &mut Window, cx: &mut Ap
         .h(px(44.0))
         .flex_shrink_0()
         .border_b_1()
-        .border_color(p.border)
+        .border_color(p.foreground.opacity(0.06))
         .flex()
         .items_center()
         .child(
@@ -285,7 +285,7 @@ fn render_sidebar_toggle(frame: &SidebarFrame, _window: &mut Window, cx: &mut Ap
                 .items_center()
                 .gap(px(10.0))
                 .pl(px(10.0 + 5.5 * (256.0 - frame.width) / 192.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .text_xs()
                 .text_color(fg)
                 .cursor_pointer()
@@ -366,8 +366,8 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
                 .gap(px(2.0))
                 .justify_center()
         })
-        .rounded(px(8.0))
-        .bg(p.primary.opacity(0.12))
+        .rounded(px(10.0))
+        .bg(p.primary.opacity(0.14))
         .text_xs()
         .font_medium()
         .text_color(p.primary)
@@ -489,7 +489,7 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .border_color(p.border)
+        .border_color(p.foreground.opacity(0.06))
         .map(|f| {
             if frame.is_horizontal {
                 f.flex_row().border_l_1().pl(px(12.0)).gap(px(12.0))
@@ -527,17 +527,15 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                     )
                 }),
         )
-        // Routing mode toggle (Rule / Global)
+        // Routing mode toggle (borderless Android DesktopRoutingToggle)
         .child(
             div()
                 .relative()
                 .flex()
                 .gap(px(2.0))
                 .p(px(3.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(p.border)
-                .bg(p.background)
+                .rounded(px(9.0))
+                .bg(p.muted.opacity(0.72))
                 .when(frame.compact_vertical, |r| r.flex_col())
                 .relative()
                 .child(tour_target_probe("routing", frame.tour_open))
@@ -562,8 +560,8 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                             ))
                             .w(px(32.0))
                             .h(px(28.0))
-                            .rounded(px(6.0))
-                            .bg(p.sidebar_accent),
+                            .rounded(px(7.0))
+                            .bg(p.card),
                     )
                 })
                 .child(render_mode_btn(
@@ -657,16 +655,16 @@ pub fn render_sidebar(
         let tip_label = label.clone();
         let entity = state_entity.clone();
         let default_fg = if is_active {
-            p.sidebar_accent_foreground
+            p.foreground
         } else {
-            p.sidebar_foreground
+            p.muted_foreground
         };
-        let hover_bg = p.sidebar_accent;
+        let hover_bg = p.sidebar_accent.opacity(0.60);
         let hover_fg = p.foreground;
         let icon_color = if is_active {
             p.sidebar_primary
         } else {
-            default_fg
+            p.muted_foreground
         };
 
         div()
@@ -674,18 +672,18 @@ pub fn render_sidebar(
             .flex()
             .items_center()
             .gap(px(10.0))
+            .rounded(px(8.0))
             .when(is_horizontal, |el| {
-                el.size(px(36.0)).justify_center().rounded(px(8.0))
+                el.size(px(36.0)).justify_center()
             })
             .when(!is_horizontal, |el| {
                 el.w_full()
                     .h(px(36.0))
                     .py(px(8.0))
-                    .rounded(px(6.0))
                     .pl(px(10.0 + 5.5 * (256.0 - width) / 192.0))
             })
             .text_xs()
-            .when(is_active, |el| el.bg(p.sidebar_accent).font_medium())
+            .when(is_active, |el| el.bg(p.sidebar_accent).font_semibold())
             .when(!is_active, |el| {
                 el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
             })
