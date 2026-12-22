@@ -20,7 +20,7 @@ use crate::components::dialog::{
 use crate::components::diff_viewer::DiffCache;
 use crate::components::toolbar::icon_btn;
 use crate::components::{
-    app_tooltip, empty_state, lucide_icon, modal_backdrop, page_heading, page_spacing,
+    app_tooltip, card_frame, empty_state, lucide_icon, modal_backdrop, page_heading, page_spacing,
     tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
@@ -569,7 +569,7 @@ impl Render for ProfilesPageView {
             )
             // Profiles List (vertical scrollbar) or Cards (horizontal scrollbar carousel matching Electron)
             .child(if items.is_empty() {
-                div()
+                card_frame(&p)
                     .id(if is_cards {
                         "profiles-scroll-cards"
                     } else {
@@ -578,12 +578,6 @@ impl Render for ProfilesPageView {
                     .flex_1()
                     .min_h(px(0.0))
                     .when(is_cards, |col| col.h_full())
-                    .flex()
-                    .flex_col()
-                    .rounded(px(14.0))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.card.opacity(0.86))
                     .child(empty_state(
                         &p,
                         "globe",

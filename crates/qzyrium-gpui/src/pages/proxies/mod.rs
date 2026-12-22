@@ -539,13 +539,11 @@ impl ProxiesPageView {
                             .id("proxies-test-all-btn")
                             .h(px(32.0))
                             .px(px(11.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.90))
-                            .border_1()
-                            .border_color(if testing_all {
-                                p.primary.opacity(border_pulse)
+                            .rounded(px(10.0))
+                            .bg(if testing_all {
+                                p.primary.opacity(0.14 + 0.08 * border_pulse)
                             } else {
-                                p.border
+                                p.secondary.opacity(0.68)
                             })
                             .flex()
                             .items_center()
