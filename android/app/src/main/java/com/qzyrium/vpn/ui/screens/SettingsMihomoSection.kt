@@ -3,59 +3,39 @@ package com.qzyrium.vpn.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
-import android.content.Context
 import android.os.Build
-import android.os.PersistableBundle
 import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
-import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.ProfileAutoTestSummary
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.TunEngine
 import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
-import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatDuration
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.ui.components.DesktopTextField
@@ -63,16 +43,10 @@ import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumToggleRow
-import com.qzyrium.vpn.ui.components.tvFocusableListRow
-import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SettingsMihomoCoreCard(
@@ -400,213 +374,6 @@ internal fun SettingsMihomoCoreCard(
     }
 }
 
-@Composable
-private fun GeoDatabasesSection(
-    geoFileSizes: Map<GeoDatabaseKind, Long>,
-    geoUpdatingKinds: Set<GeoDatabaseKind>,
-    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalQzyriumColors.current
-    val isRu = LocalIsRussian.current
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = tr("Базы GeoIP / GeoSite", "GeoIP / GeoSite Databases"),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = c.mutedForeground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        for (kind in GeoDatabaseKind.entries) {
-            val sizeBytes = geoFileSizes[kind] ?: 0L
-            val updating = kind in geoUpdatingKinds
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(tonalWellBg(c))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = kind.displayName,
-                        fontSize = 14.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = c.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (sizeBytes > 0L) formatBytes(sizeBytes, isRu = isRu) else "—",
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = c.mutedForeground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                QzyriumFocusableChip(
-                    label = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Update"),
-                    icon = Icons.Rounded.Refresh,
-                    active = false,
-                    accentColor = if (updating) c.primary else null,
-                    loading = updating,
-                    onClick = { onUpdateGeoDatabase(kind) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun RenderedConfigPreviewDialog(
-    onLoadConfig: suspend () -> Result<String>,
-    onDismiss: () -> Unit,
-) {
-    val c = LocalQzyriumColors.current
-    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
-    val isRu = LocalIsRussian.current
-    val fallbackRenderError = tr("Не удалось собрать конфигурацию", "Failed to render configuration")
-    val context = LocalContext.current
-    var loading by remember { mutableStateOf(true) }
-    var yamlText by remember { mutableStateOf<String?>(null) }
-    var yamlChunks by remember { mutableStateOf<List<String>>(emptyList()) }
-    var lineCount by remember { mutableIntStateOf(0) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var copied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isTv, isRu) {
-        loading = true
-        onLoadConfig()
-            .onSuccess { yaml ->
-                val chunkSize = if (isTv) 10 else 20
-                val (count, chunks) = withContext(Dispatchers.Default) {
-                    val lines = yaml.lines()
-                    lines.size to lines.chunked(chunkSize).map { it.joinToString("\n") }
-                }
-                yamlText = yaml
-                lineCount = count
-                yamlChunks = chunks
-                errorText = null
-            }
-            .onFailure { err ->
-                yamlText = null
-                lineCount = 0
-                yamlChunks = emptyList()
-                val msg = err.message?.takeIf { it.isNotBlank() }
-                errorText = if (msg != null) {
-                    NativeCore.localizeCoreError(msg, isRu)
-                } else {
-                    fallbackRenderError
-                }
-            }
-        loading = false
-    }
-
-    QzyriumModalDialog(
-        title = tr("Итоговая конфигурация", "Rendered Config Preview"),
-        onDismiss = onDismiss,
-        maxWidth = 580.dp,
-        scrollable = false,
-    ) {
-        when {
-            loading -> {
-                Text(
-                    text = tr("Генерация конфигурации…", "Rendering active configuration…"),
-                    fontSize = 14.sp,
-                    color = c.mutedForeground,
-                )
-            }
-            errorText != null -> {
-                Text(
-                    text = errorText!!,
-                    fontSize = 14.sp,
-                    color = c.destructive,
-                )
-            }
-            else -> {
-                val rendered = yamlText.orEmpty()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = trCount(lineCount, "строка", "строки", "строк", "line", "lines"),
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = c.mutedForeground,
-                    )
-                    QzyriumFocusableChip(
-                        label = if (copied) tr("Скопировано", "Copied") else tr("Копировать YAML", "Copy YAML"),
-                        icon = Icons.Rounded.ContentCopy,
-                        active = copied,
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            if (cm != null) {
-                                val clip = ClipData.newPlainText("Mihomo config", rendered)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    clip.description.extras = PersistableBundle().apply {
-                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                                    }
-                                }
-                                cm.setPrimaryClip(clip)
-                                copied = true
-                            }
-                        },
-                    )
-                }
-                val previewList: @Composable () -> Unit = {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 160.dp, max = 380.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(tonalWellBg(c)),
-                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        itemsIndexed(
-                            items = yamlChunks,
-                            key = { idx, _ -> idx },
-                            contentType = { _, _ -> "yaml-chunk" },
-                        ) { _, chunk ->
-                            Text(
-                                text = chunk,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = c.foreground,
-                                modifier = Modifier
-                                    .tvFocusableListRow(
-                                        focusableWhenReadOnly = isTv,
-                                        cornerRadius = 6.dp,
-                                        surfaceColor = c.popover,
-                                        focusedBorderWidth = 1.5.dp,
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-                if (isTv) {
-                    previewList()
-                } else {
-                    SelectionContainer { previewList() }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun NetworkPortsFormFields(
@@ -746,180 +513,6 @@ internal fun TvPortsEditDialog(
             onAnyFieldChanged = { tvPortsError = null },
         )
         tvPortsError?.let { err ->
-            Text(text = err, fontSize = 14.sp, color = c.destructive)
-        }
-    }
-}
-
-@Composable
-internal fun SettingsResourcesBackupCard(
-    geoDownloadMirror: String,
-    geoMirrorText: String,
-    onGeoMirrorTextChange: (String) -> Unit,
-    onSaveGeoMirror: (String) -> Boolean,
-    onOpenTvGeoMirrorDialog: () -> Unit,
-    geoFileSizes: Map<GeoDatabaseKind, Long>,
-    geoUpdatingKinds: Set<GeoDatabaseKind>,
-    isTv: Boolean,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
-    onExportBackup: (String) -> Unit,
-    onImportBackup: (String) -> Unit,
-) {
-    var backupPassword by remember { mutableStateOf("") }
-    var showBackupPassword by remember { mutableStateOf(false) }
-    LaunchedEffect(expanded) {
-        if (!expanded) {
-            backupPassword = ""
-            showBackupPassword = false
-        }
-    }
-    CollapsibleSettingsGroupCard(
-        iconRes = R.drawable.ic_tabler_database,
-        title = tr("Ресурсы и резервные копии", "Resources & Backup"),
-        summary = if (isTv) "GeoIP · GeoSite" else tr("GeoIP / GeoSite · Бэкап", "GeoIP / GeoSite · Backup"),
-        expanded = expanded,
-        onToggle = onToggleExpanded,
-    ) {
-        GeoDatabasesSection(
-            geoFileSizes = geoFileSizes,
-            geoUpdatingKinds = geoUpdatingKinds,
-            onUpdateGeoDatabase = onUpdateGeoDatabase,
-        )
-        Spacer(Modifier.height(10.dp))
-        if (isTv) {
-            val mirrorSummary = geoDownloadMirror.ifBlank { tr("По умолчанию (GitHub)", "Default (GitHub)") }
-            QzyriumFocusableChip(
-                label = "${tr("Зеркало Geo", "Geo Mirror")}: $mirrorSummary",
-                active = geoDownloadMirror.isNotBlank(),
-                onClick = onOpenTvGeoMirrorDialog,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            DesktopTextField(
-                value = geoMirrorText,
-                onValueChange = onGeoMirrorTextChange,
-                label = tr("Зеркало Geo (необязательно, https://...)", "Geo Mirror URL (optional, https://...)"),
-                placeholder = "https://ghproxy.net/",
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item(key = "geo-mirror-save") {
-                    QzyriumFocusableChip(
-                        label = tr("Сохранить зеркало", "Save Mirror"),
-                        active = geoMirrorText.trim() != geoDownloadMirror,
-                        onClick = { onSaveGeoMirror(geoMirrorText) },
-                    )
-                }
-                if (geoDownloadMirror.isNotBlank() || geoMirrorText.isNotBlank()) {
-                    item(key = "geo-mirror-clear") {
-                        QzyriumFocusableChip(
-                            label = tr("Сбросить", "Clear"),
-                            active = false,
-                            onClick = {
-                                onGeoMirrorTextChange("")
-                                onSaveGeoMirror("")
-                            },
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            DesktopTextField(
-                value = backupPassword,
-                onValueChange = { backupPassword = it },
-                label = tr("Пароль шифрования копии (необязательно)", "Backup encryption password (optional)"),
-                placeholder = tr("Оставьте пустым для обычного JSON", "Leave empty for plain JSON"),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    autoCorrectEnabled = false,
-                ),
-                visualTransformation = if (showBackupPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item(key = "backup-export") {
-                    QzyriumFocusableChip(
-                        label = tr("Экспорт бэкапа", "Export Backup"),
-                        active = true,
-                        onClick = {
-                            val pw = backupPassword
-                            backupPassword = ""
-                            showBackupPassword = false
-                            onExportBackup(pw)
-                        },
-                    )
-                }
-                item(key = "backup-import") {
-                    QzyriumFocusableChip(
-                        label = tr("Восстановить", "Restore"),
-                        active = false,
-                        onClick = {
-                            val pw = backupPassword
-                            backupPassword = ""
-                            showBackupPassword = false
-                            onImportBackup(pw)
-                        },
-                    )
-                }
-                if (backupPassword.isNotEmpty()) {
-                    item(key = "backup-pw-vis") {
-                        QzyriumFocusableChip(
-                            label = if (showBackupPassword) tr("Скрыть", "Hide") else tr("Показать", "Show"),
-                            active = showBackupPassword,
-                            onClick = { showBackupPassword = !showBackupPassword },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun TvGeoMirrorDialog(
-    currentMirror: String,
-    geoMirrorText: String,
-    onGeoMirrorTextChange: (String) -> Unit,
-    onSaveGeoMirror: (String) -> Boolean,
-    onDismiss: () -> Unit,
-) {
-    val c = LocalQzyriumColors.current
-    var errorText by remember { mutableStateOf<String?>(null) }
-    val invalidMirrorMsg = tr(
-        "Укажите внешний https:// URL или оставьте пустым для сброса",
-        "Enter a valid external https:// URL or leave blank to reset",
-    )
-    QzyriumModalDialog(
-        title = tr("Зеркало GeoIP / GeoSite", "GeoIP / GeoSite Mirror"),
-        onDismiss = {
-            onGeoMirrorTextChange(currentMirror)
-            onDismiss()
-        },
-        primaryActionLabel = tr("Сохранить", "Save"),
-        onPrimaryAction = {
-            if (onSaveGeoMirror(geoMirrorText)) {
-                errorText = null
-                onDismiss()
-            } else {
-                errorText = invalidMirrorMsg
-            }
-        },
-    ) {
-        DesktopTextField(
-            value = geoMirrorText,
-            onValueChange = {
-                onGeoMirrorTextChange(it)
-                errorText = null
-            },
-            label = tr("Зеркало Geo (https://... или с {url})", "Geo Mirror (https://... or with {url})"),
-            placeholder = "https://ghproxy.net/",
-            modifier = Modifier.fillMaxWidth(),
-        )
-        errorText?.let { err ->
             Text(text = err, fontSize = 14.sp, color = c.destructive)
         }
     }

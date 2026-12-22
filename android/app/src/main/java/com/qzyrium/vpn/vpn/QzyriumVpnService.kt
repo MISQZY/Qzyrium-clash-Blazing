@@ -879,21 +879,17 @@ class QzyriumVpnService : VpnService() {
             teardownMediaLocked()
             return Result.failure(CancellationException("VPN startup cancelled"))
         }
-        val hasProtectHook = processManager.supportsProtectHook()
-        val candidateStacks = if (settings.tunStack != TunStack.GVISOR) {
-            if (hasProtectHook) {
-                listOf(settings.tunStack, TunStack.GVISOR)
-            } else {
+        val candidateStacks = resolveDirectTunCandidateStacks(
+            preferred = settings.tunStack,
+            hasProtectHook = processManager.supportsProtectHook(),
+            onMissingProtectHook = {
                 appendLog(
                     "warning",
                     "libmihomo.so lacks ${MihomoProcessManager.PROTECT_HOOK_MARKER} hook; using gvisor stack",
                     "app",
                 )
-                listOf(TunStack.GVISOR)
-            }
-        } else {
-            listOf(TunStack.GVISOR)
-        }
+            },
+        )
         var lastError: Throwable? = null
         for ((idx, stack) in candidateStacks.withIndex()) {
             if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
@@ -959,26 +955,23 @@ class QzyriumVpnService : VpnService() {
                 onTunStartError = { errLine -> tunStartError.compareAndSet(null, errLine) },
             )
             val verifiedErr = if (started.isSuccess) {
-                val tunState = awaitDirectTunActive(
-                    isCancelled = {
-                        isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen
-                    },
-                    isProcessRunning = { processManager.isRunning() },
-                    hasTunStartError = { tunStartError.get() != null },
-                    probeTunEnabled = { apiClient.isTunEnabled() },
-                )
-                when (tunState) {
-                    DirectTunReadyResult.ACTIVE -> {
-                        if (needProtect && server?.handshakeReceived?.get() != true) {
-                            "Direct TUN protect hook did not connect"
-                        } else {
-                            null
-                        }
-                    }
-                    DirectTunReadyResult.START_ERROR -> tunStartError.get() ?: "Start TUN listening error"
-                    DirectTunReadyResult.PROCESS_EXITED -> "VPN core exited while activating Direct TUN"
-                    DirectTunReadyResult.TIMED_OUT -> "Mihomo reported tun.enable=false after startup"
-                    DirectTunReadyResult.CANCELLED -> {
+                when (
+                    val verification = verifyDirectTunActivation(
+                        isCancelled = {
+                            isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen
+                        },
+                        isProcessRunning = { processManager.isRunning() },
+                        hasTunStartError = { tunStartError.get() != null },
+                        getTunStartError = { tunStartError.get() },
+                        probeTunEnabled = { apiClient.isTunEnabled() },
+                        needProtect = needProtect,
+                        isProtectHandshakeReceived = { server?.handshakeReceived?.get() == true },
+                        phaseLabel = "startup",
+                    )
+                ) {
+                    DirectTunVerification.Active -> null
+                    is DirectTunVerification.Failed -> verification.reason
+                    DirectTunVerification.Cancelled -> {
                         processManager.stop()
                         stopProtectServerLocked()
                         synchronized(tunLock) {
@@ -1345,36 +1338,29 @@ class QzyriumVpnService : VpnService() {
                                     onTunStartError = { errLine -> tunStartError.compareAndSet(null, errLine) },
                                 )
                                 if (restartDirect.isSuccess) {
-                                    val tunState = awaitDirectTunActive(
-                                        isCancelled = {
-                                            isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen
-                                        },
-                                        isProcessRunning = { processManager.isRunning() },
-                                        hasTunStartError = { tunStartError.get() != null },
-                                        probeTunEnabled = { apiClient.isTunEnabled() },
-                                    )
-                                    when {
-                                        tunState == DirectTunReadyResult.CANCELLED -> {
+                                    when (
+                                        val verification = verifyDirectTunActivation(
+                                            isCancelled = {
+                                                isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen
+                                            },
+                                            isProcessRunning = { processManager.isRunning() },
+                                            hasTunStartError = { tunStartError.get() != null },
+                                            getTunStartError = { tunStartError.get() },
+                                            probeTunEnabled = { apiClient.isTunEnabled() },
+                                            needProtect = needProtect,
+                                            isProtectHandshakeReceived = { srv?.handshakeReceived?.get() == true },
+                                            phaseLabel = "restart",
+                                        )
+                                    ) {
+                                        DirectTunVerification.Cancelled -> {
                                             processManager.stop()
                                             Result.failure(CancellationException("VPN startup cancelled"))
                                         }
-                                        tunState == DirectTunReadyResult.START_ERROR -> {
+                                        is DirectTunVerification.Failed -> {
                                             processManager.stop()
-                                            Result.failure(IllegalStateException(tunStartError.get() ?: "Start TUN listening error"))
+                                            Result.failure(IllegalStateException(verification.reason))
                                         }
-                                        tunState == DirectTunReadyResult.PROCESS_EXITED -> {
-                                            processManager.stop()
-                                            Result.failure(IllegalStateException("VPN core exited while activating Direct TUN"))
-                                        }
-                                        tunState == DirectTunReadyResult.TIMED_OUT -> {
-                                            processManager.stop()
-                                            Result.failure(IllegalStateException("Mihomo reported tun.enable=false after restart"))
-                                        }
-                                        needProtect && srv?.handshakeReceived?.get() != true -> {
-                                            processManager.stop()
-                                            Result.failure(IllegalStateException("Direct TUN protect hook did not connect after restart"))
-                                        }
-                                        else -> {
+                                        DirectTunVerification.Active -> {
                                             activeTunEngineName = "direct-tun (${activeDirectTunStack.wireValue})"
                                             restartDirect
                                         }
