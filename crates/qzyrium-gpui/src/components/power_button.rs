@@ -35,10 +35,7 @@ fn orbit_unit_dirs() -> &'static [(f32, f32, f32); ORBIT_DOT_COUNT] {
     })
 }
 
-#[inline]
-fn hsla_bits(c: Hsla) -> [u32; 4] {
-    [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()]
-}
+use crate::components::hsla_bits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RimArcKey {

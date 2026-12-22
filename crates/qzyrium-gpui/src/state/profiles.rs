@@ -30,22 +30,30 @@ impl AppState {
 
     pub(super) fn insert_logo_path(&mut self, url: String, path: PathBuf) {
         const MAX_LOGO_PATHS: usize = 128;
-        if !self.profiles_ui.logo_paths.contains_key(&url)
-            && self.profiles_ui.logo_paths.len() >= MAX_LOGO_PATHS
-        {
-            self.profiles_ui.logo_paths.clear();
+        if !self.profiles_ui.logo_paths.contains_key(&url) {
+            while self.profiles_ui.logo_paths.len() >= MAX_LOGO_PATHS {
+                let Some(oldest) = self.logo_paths_order.pop_front() else {
+                    self.profiles_ui.logo_paths.clear();
+                    break;
+                };
+                self.profiles_ui.logo_paths.remove(&oldest);
+            }
+            self.logo_paths_order.push_back(url.clone());
         }
         self.profiles_ui.logo_paths.insert(url, path);
     }
 
     fn insert_clipboard_dismissed(&mut self, url: String) {
         const MAX_CLIPBOARD_DISMISSED: usize = 64;
-        if !self.clipboard_dismissed.contains(&url)
-            && self.clipboard_dismissed.len() >= MAX_CLIPBOARD_DISMISSED
-        {
-            self.clipboard_dismissed.clear();
+        if self.clipboard_dismissed.insert(url.clone()) {
+            while self.clipboard_dismissed.len() > MAX_CLIPBOARD_DISMISSED {
+                let Some(oldest) = self.clipboard_dismissed_order.pop_front() else {
+                    break;
+                };
+                self.clipboard_dismissed.remove(&oldest);
+            }
+            self.clipboard_dismissed_order.push_back(url);
         }
-        self.clipboard_dismissed.insert(url);
     }
 
     pub(super) fn collect_pending_logo_urls<I, S>(&mut self, urls: I) -> Vec<String>

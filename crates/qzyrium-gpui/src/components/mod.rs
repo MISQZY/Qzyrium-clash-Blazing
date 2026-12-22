@@ -60,19 +60,27 @@ pub fn app_tooltip(
     }
 }
 
+#[inline]
+pub(crate) fn hsla_bits(c: Hsla) -> [u32; 4] {
+    [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()]
+}
+
 /// Render text with inline Twemoji SVG flag/emoji glyphs (matching Electron `EmojiText.tsx`).
 pub fn render_emoji_text(
     text: &str,
     emoji_paths: &HashMap<String, PathBuf>,
     icon_px: f32,
 ) -> impl IntoElement {
-    let parts = split_emoji_segments(text);
     let mut row = div()
         .flex()
         .items_center()
         .min_w(px(0.0))
         .overflow_hidden()
         .whitespace_nowrap();
+    if text.is_ascii() {
+        return row.child(div().min_w(px(0.0)).truncate().child(text.to_string()));
+    }
+    let parts = split_emoji_segments(text);
     for (is_emoji, seg) in parts {
         if is_emoji {
             if let Some(path) = crate::assets::bundled_flag(&seg) {

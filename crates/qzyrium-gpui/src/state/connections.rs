@@ -64,14 +64,20 @@ impl AppState {
                         s.connections_ui.download_total = snap.download_total;
                         s.connections_ui.upload_total = snap.upload_total;
                         if !s.view_suspended && s.active_tab == NavTab::Dashboard {
-                            s.globe_chains.clear();
                             if !s.lite_dashboard {
+                                let mut next_chains: std::collections::HashMap<Vec<String>, usize> =
+                                    std::collections::HashMap::with_capacity(rows.len());
                                 for row in rows {
-                                    *s.globe_chains
+                                    *next_chains
                                         .entry(row.chains.unwrap_or_default())
                                         .or_default() += 1;
                                 }
-                                s.recompute_globe_locations(cx);
+                                if next_chains != s.globe_chains {
+                                    s.globe_chains = next_chains;
+                                    s.recompute_globe_locations(cx);
+                                }
+                            } else if !s.globe_chains.is_empty() {
+                                s.globe_chains.clear();
                             }
                             cx.notify();
                         }

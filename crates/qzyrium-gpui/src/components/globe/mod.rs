@@ -93,10 +93,7 @@ struct DotProjectionCache {
     twinkle_visible: Vec<ProjectedTwinkleDot>,
 }
 
-#[inline]
-fn hsla_bits(c: Hsla) -> [u32; 4] {
-    [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()]
-}
+use crate::components::hsla_bits;
 
 #[inline]
 fn hash_route_palette(routes: &[Hsla]) -> u64 {
@@ -1055,10 +1052,13 @@ impl Render for GlobeView {
             .routes
             .iter()
             .map(|route| {
-                let rev = self
-                    .route_reveals
-                    .entry(route.id.clone())
-                    .or_insert_with(|| Reveal::new(now));
+                let rev = if let Some(existing) = self.route_reveals.get_mut(&route.id) {
+                    existing
+                } else {
+                    self.route_reveals
+                        .entry(route.id.clone())
+                        .or_insert_with(|| Reveal::new(now))
+                };
                 let age = rev.frame(now, running, animate);
                 (age, rev.position)
             })

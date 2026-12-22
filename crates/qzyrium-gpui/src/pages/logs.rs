@@ -133,7 +133,7 @@ impl Render for LogsPageView {
 
             if can_incremental {
                 let evicted_raw = self.last_raw_len.saturating_add(pushed).saturating_sub(raw_logs.len());
-                let mut prev = (*self.previous).clone();
+                let prev = Rc::make_mut(&mut self.previous);
                 if evicted_raw > 0 && !prev.is_empty() {
                     // Find how many leading filtered items were evicted from the front of `raw_logs`.
                     let keep_front = raw_logs.front().map(std::sync::Arc::as_ptr);
@@ -176,7 +176,6 @@ impl Render for LogsPageView {
                         self.rows.splice(end..end, added);
                     }
                 }
-                self.previous = Rc::new(prev);
             } else {
                 let filtered: Vec<std::sync::Arc<LogMessage>> = raw_logs
                     .iter()

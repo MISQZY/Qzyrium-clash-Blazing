@@ -38,10 +38,15 @@ impl AppState {
 
     fn insert_profile_background_path(&mut self, url: String, path: PathBuf) {
         const MAX_PROFILE_BG_PATHS: usize = 64;
-        if !self.profile_background_paths.contains_key(&url)
-            && self.profile_background_paths.len() >= MAX_PROFILE_BG_PATHS
-        {
-            self.profile_background_paths.clear();
+        if !self.profile_background_paths.contains_key(&url) {
+            while self.profile_background_paths.len() >= MAX_PROFILE_BG_PATHS {
+                let Some(oldest) = self.profile_background_paths_order.pop_front() else {
+                    self.profile_background_paths.clear();
+                    break;
+                };
+                self.profile_background_paths.remove(&oldest);
+            }
+            self.profile_background_paths_order.push_back(url.clone());
         }
         self.profile_background_paths.insert(url, path);
     }

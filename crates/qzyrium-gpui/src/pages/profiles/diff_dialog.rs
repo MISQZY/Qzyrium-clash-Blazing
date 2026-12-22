@@ -22,21 +22,18 @@ impl ProfilesPageView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let (raw, rendered) = {
+        {
             let s = self.state.read(cx);
-            (
-                s.profiles_ui.diff_raw.clone(),
-                s.profiles_ui.diff_rendered.clone(),
-            )
-        };
-        self.config_diff_cache.sync(&raw, &rendered);
+            self.config_diff_cache
+                .sync(&s.profiles_ui.diff_raw, &s.profiles_ui.diff_rendered);
+        }
         let side_by_side = self.config_diff_side_by_side;
         let st_close = self.state.clone();
         let st_copy = self.state.clone();
         let st_line_copy = self.state.clone();
         let view_sbs = cx.entity().clone();
         let copied_msg = cx.t("connections", "copied");
-        let rendered_copy = rendered.clone();
+        let rendered_copy = self.state.read(cx).profiles_ui.diff_rendered.clone();
 
         modal_backdrop(
             "diff-backdrop",

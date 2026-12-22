@@ -839,22 +839,25 @@ impl Render for ProxiesPageView {
         if !self.results.is_empty() {
             window.request_animation_frame();
         }
-        let result_opacity = self
-            .results
-            .iter()
-            .map(|(name, start)| {
-                (
-                    name.clone(),
-                    cubic_bezier(
-                        now.duration_since(*start).as_secs_f32() / 0.15,
-                        0.0,
-                        0.0,
-                        0.58,
-                        1.0,
-                    ),
-                )
-            })
-            .collect::<HashMap<_, _>>();
+        let result_opacity = if self.results.is_empty() {
+            HashMap::new()
+        } else {
+            self.results
+                .iter()
+                .map(|(name, start)| {
+                    (
+                        name.clone(),
+                        cubic_bezier(
+                            now.duration_since(*start).as_secs_f32() / 0.15,
+                            0.0,
+                            0.0,
+                            0.58,
+                            1.0,
+                        ),
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+        };
         let providers_open = s.proxies_ui.providers_open;
         let service_check_node = s.proxies_ui.service_check_node.clone();
         let any_testing = testing_all

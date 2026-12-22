@@ -140,8 +140,15 @@ impl AppState {
     fn insert_emoji_path(&mut self, em: String, path: PathBuf) {
         const MAX_EMOJI_PATHS: usize = 512;
         let map = Arc::make_mut(&mut self.emoji_paths);
-        if !map.contains_key(&em) && map.len() >= MAX_EMOJI_PATHS {
-            map.clear();
+        if !map.contains_key(&em) {
+            while map.len() >= MAX_EMOJI_PATHS {
+                let Some(oldest) = self.emoji_paths_order.pop_front() else {
+                    map.clear();
+                    break;
+                };
+                map.remove(&oldest);
+            }
+            self.emoji_paths_order.push_back(em.clone());
         }
         map.insert(em, path);
     }
