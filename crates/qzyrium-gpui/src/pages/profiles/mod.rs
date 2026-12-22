@@ -85,8 +85,11 @@ pub struct ProfilesPageView {
     add_prefill_applied: String,
     // ProfileFileEditorDialog state
     file_editor_input: Entity<EditorState>,
+    file_editor_input_sub: Subscription,
     file_editor_loaded_id: Option<String>,
     file_editor_snapshot: String,
+    file_editor_dirty_rev: u64,
+    file_editor_synced_rev: u64,
     file_editor_discard_confirm: bool,
     // ProfileInfoDialog (Settings) state
     info_loaded_id: Option<String>,
@@ -149,6 +152,12 @@ impl ProfilesPageView {
         let add_url_input = cx.new(|cx| InputState::new(window, cx).placeholder(url_ph));
         let add_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
         let file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let file_editor_input_sub =
+            cx.subscribe(&file_editor_input, |this, _, event: &InputEvent, _cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.file_editor_dirty_rev = this.file_editor_dirty_rev.wrapping_add(1);
+                }
+            });
         let info_name_input = cx.new(|cx| InputState::new(window, cx));
         let info_url_input = cx.new(|cx| InputState::new(window, cx));
         let info_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("1440"));
@@ -235,8 +244,11 @@ impl ProfilesPageView {
             add_update_via_proxy: false,
             add_prefill_applied: String::new(),
             file_editor_input,
+            file_editor_input_sub,
             file_editor_loaded_id: None,
             file_editor_snapshot: String::new(),
+            file_editor_dirty_rev: 0,
+            file_editor_synced_rev: 0,
             file_editor_discard_confirm: false,
             info_loaded_id: None,
             info_name_input,
@@ -426,6 +438,8 @@ impl Render for ProfilesPageView {
         if editor_id != self.file_editor_loaded_id {
             self.file_editor_loaded_id = editor_id.clone();
             self.file_editor_discard_confirm = false;
+            self.file_editor_dirty_rev = self.file_editor_dirty_rev.wrapping_add(1);
+            self.file_editor_synced_rev = self.file_editor_dirty_rev.wrapping_sub(1);
             if editor_id.is_some() {
                 let content = self.state.read(cx).profiles_ui.editor_original.clone();
                 self.file_editor_input.update(cx, |inp, cx| inp.set_value(content, window, cx));
@@ -433,6 +447,12 @@ impl Render for ProfilesPageView {
             } else {
                 // Drop the closed document, including its undo history.
                 self.file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+                self.file_editor_input_sub =
+                    cx.subscribe(&self.file_editor_input, |this, _, event: &InputEvent, _cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.file_editor_dirty_rev = this.file_editor_dirty_rev.wrapping_add(1);
+                        }
+                    });
                 self.file_editor_snapshot.clear();
                 self.file_diff_cache.clear();
             }

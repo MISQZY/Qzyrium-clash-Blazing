@@ -18,6 +18,9 @@ use qzyrium_core::ProfileItem;
 
 impl ProfilesPageView {
     pub(super) fn submit_profile_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).profiles_ui.info_saving {
+            return;
+        }
         let Some(prof) = self
             .state
             .read(cx)
@@ -91,6 +94,7 @@ impl ProfilesPageView {
         let via_proxy = self.info_update_via_proxy;
         let hide_proto = self.info_protocols_hidden;
         let adv = self.info_advanced_open;
+        let info_saving = self.state.read(cx).profiles_ui.info_saving;
         let st_close = self.state.clone();
         let st_cancel = self.state.clone();
 
@@ -291,6 +295,7 @@ impl ProfilesPageView {
                                     this.submit_profile_settings(window, cx);
                                 }),
                             )
+                            .when(info_saving, |b| b.opacity(0.6))
                             .into_any_element(),
                         ],
                     )

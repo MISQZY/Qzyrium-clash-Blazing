@@ -21,6 +21,7 @@ impl ProfilesPageView {
         let s = self.state.read(cx);
         let show_diff = s.profiles_ui.editor_show_diff;
         let side_by_side = s.profiles_ui.editor_side_by_side;
+        let saving = s.profiles_ui.editor_saving;
         let orig = &s.profiles_ui.editor_original;
         let custom_rules_count = s
             .profiles_ui
@@ -99,8 +100,11 @@ impl ProfilesPageView {
                                 c.child(Editor::new(&self.file_editor_input).h_full())
                             })
                             .when(show_diff, |c| {
-                                let current = self.file_editor_input.read(cx).value().to_string();
-                                self.file_diff_cache.sync(orig, &current);
+                                if self.file_editor_synced_rev != self.file_editor_dirty_rev {
+                                    let current = self.file_editor_input.read(cx).value().to_string();
+                                    self.file_diff_cache.sync(orig, &current);
+                                    self.file_editor_synced_rev = self.file_editor_dirty_rev;
+                                }
                                 c.child(
                                     diff_pane_frame(&p, 8.0, 8.0)
                                         .size_full()
@@ -169,6 +173,9 @@ impl ProfilesPageView {
                         cx.t("profiles", "saveAndApply"),
                         DialogBtnTone::Primary,
                         cx.listener(move |this, _, _, cx| {
+                            if this.state.read(cx).profiles_ui.editor_saving {
+                                return;
+                            }
                             this.file_editor_discard_confirm = false;
                             let yaml = this.file_editor_input.read(cx).value().to_string();
                             this.state.update(cx, |s, cx| {
@@ -176,6 +183,7 @@ impl ProfilesPageView {
                             });
                         }),
                     )
+                    .when(saving, |b| b.opacity(0.6))
                     .into_any_element(),
                 );
                 dialog_footer(

@@ -865,11 +865,16 @@ impl AppState {
     }
 
     pub fn save_profile_item(&mut self, updated: ProfileItem, cx: &mut Context<Self>) {
+        if self.profiles_ui.info_saving {
+            return;
+        }
+        self.profiles_ui.info_saving = true;
         let updated_id = updated.id.clone();
         self.spawn_tokio_ok(
             cx,
             move |services| async move { services.profiles.update_profile_item(updated).await },
             move |res, s, cx| {
+                s.profiles_ui.info_saving = false;
                 if let Some(item) = res {
                     s.upsert_profile_item(item);
                     if s.profiles_ui.info_dialog_id.as_deref() == Some(updated_id.as_str()) {
@@ -915,6 +920,10 @@ impl AppState {
     }
 
     pub fn save_profile_editor(&mut self, id: String, content: String, cx: &mut Context<Self>) {
+        if self.profiles_ui.editor_saving {
+            return;
+        }
+        self.profiles_ui.editor_saving = true;
         let is_active = self.profiles_ui.active_id.as_deref() == Some(id.as_str());
         let content_c = content.clone();
         self.spawn_tokio_ok(
@@ -933,6 +942,7 @@ impl AppState {
                 services.profiles.save_profile_content(&id, &content_c).await
             },
             move |res, s, cx| {
+                s.profiles_ui.editor_saving = false;
                 if res.is_some() {
                     s.finish_close("file-editor-backdrop");
                     if is_active {

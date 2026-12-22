@@ -77,6 +77,7 @@ pub struct ProxiesPageView {
     last_cycle_len: usize,
     expansion_gen: u64,
     anim_start: Instant,
+    anim_timer_active: bool,
     expansion: HashMap<String, (bool, Instant)>,
     testing: HashSet<String>,
     results: HashMap<String, Instant>,
@@ -112,6 +113,7 @@ impl ProxiesPageView {
             last_cycle_len: 0,
             expansion_gen: 0,
             anim_start: Instant::now(),
+            anim_timer_active: false,
             expansion: HashMap::new(),
             testing: HashSet::new(),
             results: HashMap::new(),
@@ -866,10 +868,37 @@ impl Render for ProxiesPageView {
             || !s.proxies_ui.testing_groups.is_empty()
             || !s.proxies_ui.testing_nodes.is_empty();
         let (spin_phase, border_pulse) = if any_testing && animate {
-            let entity = cx.entity().clone();
-            window.on_next_frame(move |_, cx| {
-                entity.update(cx, |_, cx| cx.notify());
-            });
+            // Pace delay-test spinner/pulse redraws to ~30 FPS instead of 144Hz full-grid frames.
+            if !self.anim_timer_active {
+                self.anim_timer_active = true;
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(33))
+                            .await;
+                        let keep_going = this
+                            .update(cx, |this, cx| {
+                                let s = this.state.read(cx);
+                                let still_testing = s.proxies_ui.testing_all
+                                    || !s.proxies_ui.testing_groups.is_empty()
+                                    || !s.proxies_ui.testing_nodes.is_empty();
+                                if still_testing && !reduced_motion() {
+                                    cx.notify();
+                                    true
+                                } else {
+                                    this.anim_timer_active = false;
+                                    cx.notify();
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
             let t = self.anim_start.elapsed().as_secs_f32();
             let phase = (t / 0.8) * std::f32::consts::TAU;
             let pulse = 0.65 * pulse_alpha(t, 1.6);
