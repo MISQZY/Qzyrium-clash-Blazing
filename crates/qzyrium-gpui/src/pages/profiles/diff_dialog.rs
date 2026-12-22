@@ -1,6 +1,6 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    dialog_close_btn, dialog_footer, dialog_header, dialog_title_block, large_dialog_card,
+    dialog_close_btn, dialog_footer, dialog_header, dialog_title_block, large_dialog_card_for,
 };
 use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
@@ -38,10 +38,11 @@ impl ProfilesPageView {
         let copied_msg = cx.t("connections", "copied");
         let rendered_copy = rendered.clone();
 
+        let content_size = crate::components::content_viewport_size(self.state.read(cx), window);
         modal_backdrop(
             "diff-backdrop",
             self.state.read(cx).closing_dialog,
-            large_dialog_card(&p, window)
+            large_dialog_card_for(&p, content_size)
             .child(
                 dialog_header(
                     dialog_title_block(&p, cx.t("networksettings", "configPreviewDiff"), None),

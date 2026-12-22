@@ -81,7 +81,7 @@ impl ProfilesPageView {
     pub(super) fn render_profile_settings_dialog(
         &mut self,
         prof: ProfileItem,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
@@ -102,7 +102,7 @@ impl ProfilesPageView {
             "prof-settings-backdrop",
             self.state.read(cx).closing_dialog,
             dialog_card(&p, px(576.0), 12.0, px(22.0), px(12.0))
-                .max_h((window.viewport_size().height - px(32.0)).min(px(620.0)))
+                .max_h_full()
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "profileSettings"), None),
                     dialog_close_btn(&p, "prof-set-x", move |cx| {
@@ -115,8 +115,13 @@ impl ProfilesPageView {
                     div()
                         .id("prof-settings-scroll")
                         .flex_1()
+                        .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .pr(px(crate::components::SCROLLBAR_GUTTER))
+                        .pr(px(if adv {
+                            crate::components::SCROLLBAR_GUTTER
+                        } else {
+                            8.0
+                        }))
                         .flex()
                         .flex_col()
                         .gap(px(12.0))

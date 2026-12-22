@@ -185,7 +185,9 @@ pub(super) fn render_inline_edit_row(
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
+                                .justify_end()
                                 .gap(px(6.0))
                                 .child(
                                     div()
@@ -228,6 +230,8 @@ pub(super) fn render_inline_edit_row(
                                         crate::theme::mix_hsla(p_c.muted, 0.85, p_c.background);
                                     div()
                                         .id(("re-ed-cancel", orig_idx))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .rounded(px(6.0))
@@ -254,6 +258,8 @@ pub(super) fn render_inline_edit_row(
                                     let save_active_bg = p_c.primary.opacity(0.78);
                                     div()
                                         .id(("re-ed-save", orig_idx))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .h(px(26.0))
                                         .px(px(12.0))
                                         .rounded(px(6.0))

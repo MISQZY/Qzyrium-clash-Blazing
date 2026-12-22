@@ -1,7 +1,7 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_close_btn, dialog_footer, dialog_header,
-    dialog_title_block, discard_confirm_footer_controls, large_dialog_card,
+    dialog_title_block, discard_confirm_footer_controls, large_dialog_card_for,
 };
 use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
@@ -36,10 +36,11 @@ impl ProfilesPageView {
         let st_line_copy = self.state.clone();
         let copied_msg = cx.t("connections", "copied");
 
+        let content_size = crate::components::content_viewport_size(self.state.read(cx), window);
         modal_backdrop(
             "file-editor-backdrop",
             self.state.read(cx).closing_dialog,
-            large_dialog_card(&p, window)
+            large_dialog_card_for(&p, content_size)
             .child(
                 dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "editProfileFile"), None),
@@ -66,6 +67,7 @@ impl ProfilesPageView {
                         let cnt_s = custom_rules_count.to_string();
                         dlg.child(
                             div()
+                                .flex_shrink_0()
                                 .px(px(10.0))
                                 .py(px(6.0))
                                 .rounded(px(7.0))
@@ -78,7 +80,7 @@ impl ProfilesPageView {
                                 .text_xs()
                                 .text_color(p.foreground)
                                 .child(lucide_icon("info", px(14.0), p.primary))
-                                .child(cx.t_args("profiles", "customRulesOverlayHint", &[("count", &cnt_s)])),
+                                .child(div().flex_1().min_w(px(0.0)).child(cx.t_args("profiles", "customRulesOverlayHint", &[("count", &cnt_s)]))),
                         )
                     })
                     .when(show_diff && side_by_side, |dlg| {
@@ -91,6 +93,7 @@ impl ProfilesPageView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .min_h(px(0.0))
                             .when(!show_diff, |c| {
                                 c.child(Editor::new(&self.file_editor_input).h_full())

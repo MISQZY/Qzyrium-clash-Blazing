@@ -27,10 +27,13 @@ impl ProfilesPageView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let vw = window.viewport_size().width;
-        let vh = window.viewport_size().height;
-        let is_narrow = vw < px(860.0);
-        let left_panel_w = if vw < px(1040.0) { px(264.0) } else { px(304.0) };
+        let content_size = crate::components::content_viewport_size(self.state.read(cx), window);
+        let is_narrow = content_size.width < px(820.0);
+        let left_panel_w = if content_size.width < px(1040.0) {
+            px(268.0)
+        } else {
+            px(304.0)
+        };
         let dialog_pad = if is_narrow { px(12.0) } else { px(18.0) };
 
         let s = self.state.read(cx);
@@ -99,15 +102,11 @@ impl ProfilesPageView {
         modal_backdrop(
             "prof-rule-ed-backdrop",
             self.state.read(cx).closing_dialog,
-            dialog_card(
-                &p,
-                (vw - px(16.0)).max(px(280.0)).min(px(1152.0)),
-                12.0,
-                dialog_pad,
-                px(10.0),
-            )
-            .h((vh - px(16.0)).max(px(300.0)).min(vh * 0.94))
-            .max_h_full()
+            dialog_card(&p, px(1152.0), 12.0, dialog_pad, px(10.0))
+                .w_full()
+                .max_w(px(1152.0))
+                .h_full()
+                .max_h(px(900.0))
             // Header + Visual / YAML mode switcher (wraps cleanly on narrow screens)
             .child(
                 dialog_header(
@@ -121,8 +120,7 @@ impl ProfilesPageView {
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .truncate()
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(p.foreground)
@@ -259,6 +257,7 @@ impl ProfilesPageView {
             .when_some(rule_editor_error, |dlg, err_msg| {
                 dlg.child(
                     div()
+                        .flex_shrink_0()
                         .px(px(12.0))
                         .py(px(8.0))
                         .rounded(px(8.0))
@@ -297,12 +296,15 @@ impl ProfilesPageView {
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.0))
                     .min_h(px(0.0))
                     .flex()
                     .when(yaml_mode, |body| {
                         body.child(
                             div()
                                 .flex_1()
+                                .min_w(px(0.0))
+                                .min_h(px(0.0))
                                 .h_full()
                                 .child(Editor::new(&self.rule_yaml_input).h_full()),
                         )
