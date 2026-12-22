@@ -38,6 +38,32 @@ internal object BackupCryptoFallback {
 
     private val json get() = JsonFormats.Default
 
+    internal fun utf8ByteLength(s: String): Long {
+        var bytes = 0L
+        var i = 0
+        val len = s.length
+        while (i < len) {
+            val ch = s[i]
+            when {
+                ch.code < 0x80 -> bytes += 1L
+                ch.code < 0x800 -> bytes += 2L
+                Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(s[i + 1]) -> {
+                    bytes += 4L
+                    i++
+                }
+                else -> bytes += 3L
+            }
+            i++
+        }
+        return bytes
+    }
+
+    internal fun maxEncryptedPlaintextBytes(maxTotalBytes: Int = MAX_BACKUP_BYTES): Int {
+        val overhead = 512
+        val maxCiphertext = ((maxTotalBytes - overhead).coerceAtLeast(0).toLong() * 3L / 4L).toInt()
+        return (maxCiphertext - 16).coerceAtLeast(0)
+    }
+
     /**
      * Pure-JVM RFC 2898 / RFC 6070 PBKDF2-HMAC-SHA256 using `HmacSHA256` (available since API 1),
      * avoiding `SecretKeyFactory("PBKDF2WithHmacSHA256")` which is missing on Android 7.0–7.1 (API 24–25)
@@ -58,30 +84,33 @@ internal object BackupCryptoFallback {
         val blockCount = (keyLenBytes + hashLen - 1) / hashLen
         val derived = ByteArray(keyLenBytes)
         val intBlock = ByteArray(4)
+        val u = ByteArray(hashLen)
+        val t = ByteArray(hashLen)
         var offset = 0
-        for (blockIndex in 1..blockCount) {
-            intBlock[0] = ((blockIndex ushr 24) and 0xFF).toByte()
-            intBlock[1] = ((blockIndex ushr 16) and 0xFF).toByte()
-            intBlock[2] = ((blockIndex ushr 8) and 0xFF).toByte()
-            intBlock[3] = (blockIndex and 0xFF).toByte()
-            mac.update(salt)
-            mac.update(intBlock)
-            var u = mac.doFinal()
-            val t = u.copyOf()
-            try {
+        try {
+            for (blockIndex in 1..blockCount) {
+                intBlock[0] = ((blockIndex ushr 24) and 0xFF).toByte()
+                intBlock[1] = ((blockIndex ushr 16) and 0xFF).toByte()
+                intBlock[2] = ((blockIndex ushr 8) and 0xFF).toByte()
+                intBlock[3] = (blockIndex and 0xFF).toByte()
+                mac.update(salt)
+                mac.update(intBlock)
+                mac.doFinal(u, 0)
+                System.arraycopy(u, 0, t, 0, hashLen)
                 for (iter in 2..iterations) {
-                    u = mac.doFinal(u)
-                    for (i in t.indices) {
+                    mac.update(u)
+                    mac.doFinal(u, 0)
+                    for (i in 0 until hashLen) {
                         t[i] = (t[i].toInt() xor u[i].toInt()).toByte()
                     }
                 }
                 val toCopy = minOf(hashLen, keyLenBytes - offset)
                 System.arraycopy(t, 0, derived, offset, toCopy)
                 offset += toCopy
-            } finally {
-                u.fill(0)
-                t.fill(0)
             }
+        } finally {
+            u.fill(0)
+            t.fill(0)
         }
         return derived
     }
@@ -109,8 +138,13 @@ internal object BackupCryptoFallback {
     }
 
     internal fun encryptBackupJson(plaintextJson: String, password: String): String {
+        require(password.isNotEmpty()) { "Backup encryption password must not be empty" }
+        val maxPlain = maxEncryptedPlaintextBytes(MAX_BACKUP_BYTES)
+        if (utf8ByteLength(plaintextJson) > maxPlain.toLong()) {
+            error("Backup JSON exceeds 100 MiB size limit")
+        }
         val plaintextBytes = plaintextJson.toByteArray(Charsets.UTF_8)
-        if (plaintextBytes.size > MAX_BACKUP_BYTES) {
+        if (plaintextBytes.size > maxPlain) {
             error("Backup JSON exceeds 100 MiB size limit")
         }
         val rng = SecureRandom()
@@ -120,7 +154,11 @@ internal object BackupCryptoFallback {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce))
         cipher.updateAAD(BACKUP_ENC_AAD.toByteArray(Charsets.UTF_8))
-        val sealed = cipher.doFinal(plaintextBytes)
+        val sealed = try {
+            cipher.doFinal(plaintextBytes)
+        } finally {
+            plaintextBytes.fill(0)
+        }
         return json.encodeToString(
             EncryptedBackupEnvelope(
                 format = BACKUP_ENC_FORMAT,
@@ -136,7 +174,7 @@ internal object BackupCryptoFallback {
     }
 
     internal fun decryptBackupJson(rawJson: String, password: String): String {
-        if (rawJson.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_BYTES) {
+        if (utf8ByteLength(rawJson) > MAX_BACKUP_BYTES.toLong()) {
             error("Backup JSON exceeds 100 MiB size limit")
         }
         val env = runCatching { json.decodeFromString<EncryptedBackupEnvelope>(rawJson) }
@@ -167,6 +205,10 @@ internal object BackupCryptoFallback {
         cipher.updateAAD(BACKUP_ENC_AAD.toByteArray(Charsets.UTF_8))
         val plain = runCatching { cipher.doFinal(sealed) }
             .getOrElse { error("Incorrect backup password or corrupted encrypted backup") }
-        return decodeUtf8Strict(plain)
+        return try {
+            decodeUtf8Strict(plain)
+        } finally {
+            plain.fill(0)
+        }
     }
 }

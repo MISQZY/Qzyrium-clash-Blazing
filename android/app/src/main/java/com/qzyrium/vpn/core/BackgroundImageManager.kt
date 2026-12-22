@@ -52,6 +52,9 @@ object BackgroundImageManager {
     private const val MAX_INPUT_BYTES = 15 * 1024 * 1024 // 15 MiB
     private const val MAX_REMOTE_BYTES = 10 * 1024 * 1024 // 10 MiB
     private const val MAX_IMAGE_DIM_PX = 8192
+    private const val MAX_IMAGE_PIXELS = 32_000_000L
+    private const val MAX_REMOTE_CACHE_FILES = 16
+    private const val MAX_REMOTE_CACHE_BYTES = 32L * 1024L * 1024L
     private const val MAX_OUTPUT_EDGE_PX = 1280
     private const val PREVIEW_MAX_EDGE_PX = 960
     private const val SOFTWARE_BLUR_EDGE_PX = 320
@@ -176,13 +179,18 @@ object BackgroundImageManager {
                 "custom_bg_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext",
             )
             // Write the new wallpaper atomically FIRST so an I/O error never leaves the user with no wallpaper.
-            FileIoUtils.writeAtomic(dest, allowCopyFallback = true) { out ->
-                val ok = if (keepAlpha) {
-                    cropped.compress(Bitmap.CompressFormat.PNG, 92, out)
-                } else {
-                    cropped.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            try {
+                FileIoUtils.writeAtomic(dest, allowCopyFallback = true) { out ->
+                    val ok = if (keepAlpha) {
+                        cropped.compress(Bitmap.CompressFormat.PNG, 92, out)
+                    } else {
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    }
+                    if (!ok) error("Failed to encode background image")
                 }
-                if (!ok) error("Failed to encode background image")
+            } catch (t: Throwable) {
+                cropped.recycle()
+                throw t
             }
             // Only remove older custom wallpaper files after the new file is safely persisted.
             dir.listFiles()?.forEach { f ->
@@ -364,6 +372,7 @@ object BackgroundImageManager {
             FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
             }
+            pruneRemoteCache(backgroundsDir(appContext), keep = cacheFile)
         }
         val img = bmp.asImageBitmap()
         synchronized(cacheLock) {
@@ -400,7 +409,27 @@ object BackgroundImageManager {
             file = file,
             maxEdgePx = maxEdge,
             maxSourceDimPx = MAX_IMAGE_DIM_PX,
+            maxSourcePixels = MAX_IMAGE_PIXELS,
         )
+    }
+
+    private fun pruneRemoteCache(dir: File, keep: File? = null) {
+        val remoteFiles = dir.listFiles { f ->
+            f.isFile && f.name.startsWith("remote_") && f.name.endsWith(".png")
+        }?.sortedByDescending { it.lastModified() } ?: return
+        var keptCount = 0
+        var keptBytes = 0L
+        val keepPath = keep?.let { runCatching { it.canonicalPath }.getOrNull() }
+        for (file in remoteFiles) {
+            val isKeep = keepPath != null && runCatching { file.canonicalPath }.getOrNull() == keepPath
+            val size = file.length().coerceAtLeast(0L)
+            if (isKeep || (keptCount < MAX_REMOTE_CACHE_FILES && keptBytes + size <= MAX_REMOTE_CACHE_BYTES)) {
+                keptCount++
+                keptBytes += size
+            } else {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     internal fun backgroundsDir(appContext: Context): File =
@@ -463,8 +492,13 @@ object BackgroundImageManager {
         }
         val head = appContext.contentResolver.openInputStream(uri)?.use { input ->
             val buf = ByteArray(512)
-            val n = input.read(buf)
-            if (n > 0) buf.copyOf(n) else ByteArray(0)
+            var total = 0
+            while (total < buf.size) {
+                val n = input.read(buf, total, buf.size - total)
+                if (n < 0) break
+                total += n
+            }
+            if (total > 0) buf.copyOf(total) else ByteArray(0)
         } ?: error("Unable to open selected image")
         rejectMarkupPayload(head)
 
@@ -475,6 +509,40 @@ object BackgroundImageManager {
                 onSourceSize = onSourceSize,
             )
             if (decoded != null) return decoded
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && declaredLen < 0L) {
+            val tmpDir = File(appContext.cacheDir, "bg_stage").apply { mkdirs() }
+            val tmpFile = File.createTempFile("bg-", ".img", tmpDir)
+            try {
+                val stream = appContext.contentResolver.openInputStream(uri)
+                    ?: error("Unable to open selected image")
+                stream.use { input ->
+                    tmpFile.outputStream().use { out ->
+                        FileIoUtils.copyBounded(
+                            input = input,
+                            output = out,
+                            maxBytes = MAX_INPUT_BYTES.toLong(),
+                            limitErrorMessage = { "Image exceeds 15 MiB size limit" },
+                        )
+                        out.flush()
+                    }
+                }
+                val decoded = decodeWithImageDecoder(
+                    source = ImageDecoder.createSource(tmpFile),
+                    maxEdge = maxEdge,
+                    onSourceSize = onSourceSize,
+                )
+                if (decoded != null) return decoded
+                return SafeImageLoader.decodeBoundedFileBitmap(
+                    file = tmpFile,
+                    maxEdgePx = maxEdge,
+                    maxSourceDimPx = MAX_IMAGE_DIM_PX,
+                    maxSourcePixels = MAX_IMAGE_PIXELS,
+                )
+            } finally {
+                runCatching { tmpFile.delete() }
+            }
         }
 
         val rawBytes = readBoundedUriBytes(appContext, uri)
@@ -508,7 +576,9 @@ object BackgroundImageManager {
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val w = info.size.width
                 val h = info.size.height
-                if (w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX) {
+                if (w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX ||
+                    w.toLong() * h.toLong() > MAX_IMAGE_PIXELS
+                ) {
                     dimensionsExceeded = true
                     error("Image dimensions exceed limit")
                 }
@@ -536,6 +606,7 @@ object BackgroundImageManager {
             bytes = bytes,
             maxEdgePx = maxEdge,
             maxSourceDimPx = MAX_IMAGE_DIM_PX,
+            maxSourcePixels = MAX_IMAGE_PIXELS,
         )
 
     private suspend fun fetchRemoteBytes(src: String, proxyPort: Int?): ByteArray? {

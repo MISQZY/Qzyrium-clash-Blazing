@@ -561,7 +561,9 @@ class NativeCore {
 
         fun safeEncryptBackupJson(plaintextJson: String, password: String): Result<String> = runCatching {
             require(password.isNotEmpty()) { "Backup encryption password must not be empty" }
-            if (plaintextJson.toByteArray(Charsets.UTF_8).size > BackupCryptoFallback.MAX_BACKUP_BYTES) {
+            if (BackupCryptoFallback.utf8ByteLength(plaintextJson) >
+                BackupCryptoFallback.maxEncryptedPlaintextBytes(BackupCryptoFallback.MAX_BACKUP_BYTES).toLong()
+            ) {
                 error("Backup JSON exceeds 100 MiB size limit")
             }
             if (isLoaded) {
@@ -586,7 +588,7 @@ class NativeCore {
         }
 
         fun safeDecryptBackupJson(rawJson: String, password: String): Result<String> = runCatching {
-            if (rawJson.toByteArray(Charsets.UTF_8).size > BackupCryptoFallback.MAX_BACKUP_BYTES) {
+            if (BackupCryptoFallback.utf8ByteLength(rawJson) > BackupCryptoFallback.MAX_BACKUP_BYTES.toLong()) {
                 error("Backup JSON exceeds 100 MiB size limit")
             }
             if (password.isEmpty()) error("Encrypted backup requires a password")

@@ -186,6 +186,7 @@ class TvWebImportServerTest {
             ),
         )
         assertTrue(okHeaders.contains("Cache-Control: no-store\r\n"))
+        assertTrue(okHeaders.contains("X-Content-Type-Options: nosniff\r\n"))
         assertTrue(okHeaders.contains("Referrer-Policy: no-referrer\r\n"))
         assertTrue(okHeaders.contains("X-Frame-Options: DENY\r\n"))
         assertTrue(okHeaders.endsWith("\r\n\r\n"))
@@ -193,5 +194,8 @@ class TvWebImportServerTest {
         val badReqHeaders = server.buildHtmlResponseHeaders(400, 10)
         assertTrue(badReqHeaders.startsWith("HTTP/1.1 400 Bad Request\r\n"))
         assertTrue(badReqHeaders.contains("Content-Security-Policy: ${TvWebImportServer.CSP_HEADER_VALUE}\r\n"))
+
+        val methodNotAllowed = server.buildHtmlResponseHeaders(405, 10)
+        assertTrue(methodNotAllowed.startsWith("HTTP/1.1 405 Method Not Allowed\r\n"))
     }
 }

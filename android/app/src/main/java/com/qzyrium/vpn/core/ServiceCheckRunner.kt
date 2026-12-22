@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -18,6 +20,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -75,21 +78,63 @@ data class ServiceCheckTarget(
  */
 object ServiceCheckRunner {
     private const val MAX_SNIPPET_BYTES = 512 * 1024L
+    private const val MAX_REDIRECTS = 5
     private const val NETFLIX_ORIGINALS_PROBE_URL = "https://www.netflix.com/title/80197526"
+    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
     private val checkBaseClient by lazy {
         NetworkClients.sharedHttpClient.newBuilder()
             .connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(7, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
-    private val checkNoRedirectClient by lazy {
-        checkBaseClient.newBuilder()
-            .followRedirects(false)
-            .build()
+    private val checkNoRedirectClient get() = checkBaseClient
+
+    private suspend fun executeWithSafeRedirects(
+        client: OkHttpClient,
+        initialUrl: String,
+        followRedirects: Boolean,
+        maxRedirects: Int = MAX_REDIRECTS,
+    ): Response {
+        var currentUrl = initialUrl
+        val hops = if (followRedirects) maxRedirects else 0
+        for (hop in 0..hops) {
+            currentCoroutineContext().ensureActive()
+            if (!SafeImageLoader.isValidHttpsExternalUrl(currentUrl)) {
+                throw SsrfBlockedException("Blocked URL: $currentUrl")
+            }
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", UA)
+                .build()
+            val resp = client.newCall(req).awaitResponse()
+            if (!followRedirects || resp.code !in REDIRECT_CODES) {
+                return resp
+            }
+            val location = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+            if (location == null) {
+                return resp
+            }
+            val resolved = resp.request.url.resolve(location)
+            resp.close()
+            if (resolved == null) {
+                throw SsrfBlockedException("Invalid redirect URL")
+            }
+            if (!resolved.scheme.equals("https", ignoreCase = true) ||
+                !SafeImageLoader.isValidHttpsExternalUrl(resolved.toString())
+            ) {
+                throw SsrfBlockedException("Blocked redirect target: ${resolved.host}")
+            }
+            if (hop == hops) {
+                throw ProtocolException("Too many redirects")
+            }
+            currentUrl = resolved.toString()
+        }
+        throw ProtocolException("Too many redirects")
     }
 
     private const val UA =
@@ -234,14 +279,12 @@ object ServiceCheckRunner {
                 }
             }
 
-            val followClient = NetworkClients.withLocalProxy(checkBaseClient, mixedPort)
-            val noRedirectClient = NetworkClients.withLocalProxy(checkNoRedirectClient, mixedPort)
+            val proxyClient = NetworkClients.withLocalProxy(checkBaseClient, mixedPort)
 
             coroutineScope {
-                val ipDeferred = async { fetchExitIp(followClient) }
+                val ipDeferred = async { fetchExitIp(proxyClient) }
                 val checksDeferred = targets.map { target ->
-                    val client = if (target.kind == "http") noRedirectClient else followClient
-                    async { checkTarget(client, followClient, target) }
+                    async { checkTarget(proxyClient, target) }
                 }
                 val ipInfo = ipDeferred.await()
                 val fallbackRegion = ipInfo?.countryCode?.trim()?.uppercase(Locale.US).orEmpty()
@@ -257,11 +300,11 @@ object ServiceCheckRunner {
         }
 
     private suspend fun fetchExitIp(client: OkHttpClient): ExitIpInfo? = try {
-        val req = Request.Builder()
-            .url(AppConstants.DEFAULT_GEOIP_LOOKUP_URL)
-            .header("User-Agent", UA)
-            .build()
-        client.newCall(req).awaitResponse().use { resp ->
+        executeWithSafeRedirects(
+            client = client,
+            initialUrl = AppConstants.DEFAULT_GEOIP_LOOKUP_URL,
+            followRedirects = true,
+        ).use { resp ->
             if (!resp.isSuccessful) return@use null
             val body = resp.peekBody(MAX_SNIPPET_BYTES).string()
             val obj = JsonFormats.Default.decodeFromString<JsonObject>(body)
@@ -332,11 +375,11 @@ object ServiceCheckRunner {
         }
 
     private suspend fun probeNetflixOriginals(followClient: OkHttpClient): Boolean = try {
-        val origReq = Request.Builder()
-            .url(NETFLIX_ORIGINALS_PROBE_URL)
-            .header("User-Agent", UA)
-            .build()
-        followClient.newCall(origReq).awaitResponse().use { it.code == 200 }
+        executeWithSafeRedirects(
+            client = followClient,
+            initialUrl = NETFLIX_ORIGINALS_PROBE_URL,
+            followRedirects = true,
+        ).use { it.code == 200 }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Throwable) {
@@ -392,17 +435,16 @@ object ServiceCheckRunner {
     }
 
     private suspend fun checkTarget(
-        client: OkHttpClient,
-        followClient: OkHttpClient,
+        proxyClient: OkHttpClient,
         target: ServiceCheckTarget,
     ): ServiceCheckResultItem {
         val start = System.currentTimeMillis()
         return try {
-            val req = Request.Builder()
-                .url(target.url)
-                .header("User-Agent", UA)
-                .build()
-            client.newCall(req).awaitResponse().use { resp ->
+            executeWithSafeRedirects(
+                client = proxyClient,
+                initialUrl = target.url,
+                followRedirects = target.kind != "http",
+            ).use { resp ->
                 val elapsed = System.currentTimeMillis() - start
                 val code = resp.code
                 val finalUrl = resp.request.url.toString()
@@ -415,7 +457,7 @@ object ServiceCheckRunner {
                 }
                 val detectedRegion = detectRegionFromResponse(target, snippet, finalUrl)
                 val (classified, region) = classifyResponse(
-                    followClient = followClient,
+                    followClient = proxyClient,
                     target = target,
                     code = code,
                     snippet = snippet,

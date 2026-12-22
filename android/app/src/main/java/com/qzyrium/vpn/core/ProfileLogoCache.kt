@@ -138,8 +138,12 @@ object ProfileLogoCache {
     ): ImageBitmap? {
         val cacheFile = cacheFileFor(appContext, src)
         if (!forceRefresh && cacheFile.isFile && cacheFile.length() in 1L..MAX_DOWNLOAD_BYTES.toLong()) {
-            val cachedBytes = runCatching { cacheFile.readBytes() }.getOrNull()
-            cachedBytes?.let { decodeScaledBitmap(it) }?.let { bmp ->
+            SafeImageLoader.decodeBoundedFileBitmap(
+                file = cacheFile,
+                maxEdgePx = MAX_DIM_PX,
+                maxSourceDimPx = MAX_IMAGE_DIM_PX,
+                maxSourcePixels = MAX_IMAGE_PIXELS,
+            )?.let { bmp ->
                 val img = bmp.asImageBitmap()
                 synchronized(cacheLock) {
                     failedKeys.remove("direct:$src")

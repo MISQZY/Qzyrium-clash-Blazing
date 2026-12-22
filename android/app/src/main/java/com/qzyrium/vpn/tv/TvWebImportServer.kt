@@ -121,8 +121,11 @@ class TvWebImportServer(
     @Volatile
     private var sessionToken: String = ""
 
+    private val sessionLock = Any()
     private val lastActivityMs = AtomicLong(0L)
     private val invalidTokenAttempts = AtomicInteger(0)
+    private val invalidTokenAttemptsByIp = HashMap<String, Int>()
+    private var sessionAccepted: Boolean = false
 
     @Volatile
     var boundUrl: String? = null
@@ -144,8 +147,28 @@ class TvWebImportServer(
     internal fun recordInvalidTokenAttempt(): Boolean =
         invalidTokenAttempts.incrementAndGet() >= MAX_INVALID_TOKEN_ATTEMPTS
 
+    private fun recordInvalidTokenAttemptForIp(remoteIp: String?): Pair<Int, Boolean> {
+        val ipAttempts = synchronized(sessionLock) {
+            if (!remoteIp.isNullOrBlank()) {
+                if (invalidTokenAttemptsByIp.size >= 256 && remoteIp !in invalidTokenAttemptsByIp) {
+                    invalidTokenAttemptsByIp.clear()
+                }
+                val next = (invalidTokenAttemptsByIp[remoteIp] ?: 0) + 1
+                invalidTokenAttemptsByIp[remoteIp] = next
+                next
+            } else {
+                1
+            }
+        }
+        val globalTrip = recordInvalidTokenAttempt()
+        return ipAttempts to globalTrip
+    }
+
     internal fun resetInvalidTokenAttempts() {
         invalidTokenAttempts.set(0)
+        synchronized(sessionLock) {
+            invalidTokenAttemptsByIp.clear()
+        }
     }
 
     internal fun currentInvalidTokenAttempts(): Int = invalidTokenAttempts.get()
@@ -161,13 +184,17 @@ class TvWebImportServer(
             Thread(r, "qzyrium-tv-import-worker").apply { isDaemon = true }
         }
 
-        serverSocket = socket
-        workerPool = pool
-        sessionToken = token
-        lastActivityMs.set(clockMs())
-        invalidTokenAttempts.set(0)
-        val url = "http://$lanIp:${socket.localPort}/?token=$token"
-        boundUrl = url
+        synchronized(sessionLock) {
+            serverSocket = socket
+            workerPool = pool
+            sessionToken = token
+            sessionAccepted = false
+            lastActivityMs.set(clockMs())
+            invalidTokenAttempts.set(0)
+            invalidTokenAttemptsByIp.clear()
+            boundUrl = "http://$lanIp:${socket.localPort}/?token=$token"
+        }
+        val url = boundUrl
 
         thread(isDaemon = true, name = "qzyrium-tv-web-import") {
             while (!socket.isClosed) {
@@ -198,15 +225,22 @@ class TvWebImportServer(
     }
 
     private fun stopInternal(notify: Boolean) {
-        val wasActive = boundUrl != null || sessionToken.isNotEmpty() || serverSocket != null
-        boundUrl = null
-        sessionToken = ""
-        lastActivityMs.set(0L)
-        invalidTokenAttempts.set(0)
-        runCatching { serverSocket?.close() }
-        serverSocket = null
-        runCatching { workerPool?.shutdownNow() }
-        workerPool = null
+        val (wasActive, sockToClose, poolToStop) = synchronized(sessionLock) {
+            val active = boundUrl != null || sessionToken.isNotEmpty() || serverSocket != null
+            boundUrl = null
+            sessionToken = ""
+            sessionAccepted = false
+            lastActivityMs.set(0L)
+            invalidTokenAttempts.set(0)
+            invalidTokenAttemptsByIp.clear()
+            val s = serverSocket
+            serverSocket = null
+            val p = workerPool
+            workerPool = null
+            Triple(active, s, p)
+        }
+        runCatching { sockToClose?.close() }
+        runCatching { poolToStop?.shutdownNow() }
         if (notify && wasActive) {
             runCatching { onSessionEnded?.invoke() }
         }
@@ -216,32 +250,15 @@ class TvWebImportServer(
 
     private fun handleClient(socket: Socket) {
         var shouldStopSession = false
+        val remoteIp = runCatching { socket.inetAddress?.hostAddress }.getOrNull()
         runCatching {
             socket.use { sock ->
-                val deadlineNanos = System.nanoTime() + REQUEST_DEADLINE_MS * 1_000_000L
-                applyRemainingTimeout(sock, deadlineNanos)
-                val input = BufferedInputStream(sock.getInputStream(), 8192)
-                val requestLine = try {
-                    readAsciiLine(sock, input, deadlineNanos) ?: return
-                } catch (_: HeaderLineTooLongException) {
-                    writeHtmlResponse(
-                        sock,
-                        431,
-                        renderFormHtml(null, t("Заголовок запроса слишком большой.", "Request header is too large.")),
-                    )
-                    return
-                }
-                val parts = requestLine.split(" ")
-                val method = parts.getOrNull(0).orEmpty()
-                val target = parts.getOrNull(1).orEmpty()
-                val queryToken = extractQueryParam(target, "token")
-
-                var contentLength = 0
-                var headerCount = 0
-                var sawHeadersEnd = false
-                while (headerCount < MAX_HEADERS) {
-                    val header = try {
-                        readAsciiLine(sock, input, deadlineNanos) ?: break
+                try {
+                    val deadlineNanos = System.nanoTime() + REQUEST_DEADLINE_MS * 1_000_000L
+                    applyRemainingTimeout(sock, deadlineNanos)
+                    val input = BufferedInputStream(sock.getInputStream(), 8192)
+                    val requestLine = try {
+                        readAsciiLine(sock, input, deadlineNanos) ?: return
                     } catch (_: HeaderLineTooLongException) {
                         writeHtmlResponse(
                             sock,
@@ -250,197 +267,295 @@ class TvWebImportServer(
                         )
                         return
                     }
-                    if (header.isEmpty()) {
-                        sawHeadersEnd = true
-                        break
+                    val parts = requestLine.split(" ")
+                    val method = parts.getOrNull(0).orEmpty()
+                    val target = parts.getOrNull(1).orEmpty()
+                    val queryToken = extractQueryParam(target, "token")
+
+                    var contentLength = 0
+                    var sawContentLength = false
+                    var sawTransferEncoding = false
+                    var headerCount = 0
+                    var sawHeadersEnd = false
+                    while (headerCount < MAX_HEADERS) {
+                        val header = try {
+                            readAsciiLine(sock, input, deadlineNanos) ?: break
+                        } catch (_: HeaderLineTooLongException) {
+                            writeHtmlResponse(
+                                sock,
+                                431,
+                                renderFormHtml(null, t("Заголовок запроса слишком большой.", "Request header is too large.")),
+                            )
+                            return
+                        }
+                        if (header.isEmpty()) {
+                            sawHeadersEnd = true
+                            break
+                        }
+                        headerCount++
+                        if (header.startsWith("Transfer-Encoding:", ignoreCase = true)) {
+                            sawTransferEncoding = true
+                        } else if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                            if (sawContentLength) {
+                                writeHtmlResponse(
+                                    sock,
+                                    400,
+                                    renderFormHtml(null, t("Дублирующийся заголовок Content-Length.", "Duplicate Content-Length header.")),
+                                )
+                                return
+                            }
+                            sawContentLength = true
+                            contentLength = header.substringAfter(":").trim().toIntOrNull() ?: -1
+                        }
                     }
-                    headerCount++
-                    if (header.startsWith("Content-Length:", ignoreCase = true)) {
-                        contentLength = header.substringAfter(":").trim().toIntOrNull() ?: -1
-                    }
-                }
-                if (!sawHeadersEnd) {
-                    writeHtmlResponse(
-                        sock,
-                        431,
-                        renderFormHtml(null, t("Слишком много заголовков запроса.", "Too many request headers.")),
-                    )
-                    return
-                }
-
-                val expectedToken = sessionToken
-                if (expectedToken.isBlank()) return
-
-                if (isSessionExpired()) {
-                    writeHtmlResponse(
-                        sock,
-                        403,
-                        renderFormHtml(
-                            null,
-                            t(
-                                "Сессия импорта истекла. Откройте импорт на ТВ заново.",
-                                "Import session has expired. Re-open TV import to generate a new QR code.",
-                            ),
-                        ),
-                    )
-                    shouldStopSession = true
-                    return
-                }
-
-                if (method.equals("POST", ignoreCase = true)) {
-                    if (queryToken != null && !constantTimeEquals(queryToken, expectedToken)) {
-                        val limitReached = recordInvalidTokenAttempt()
+                    if (!sawHeadersEnd) {
                         writeHtmlResponse(
                             sock,
-                            403,
-                            renderFormHtml(
-                                null,
-                                if (limitReached) {
-                                    t(
-                                        "Слишком много неверных попыток. Сессия закрыта — откройте импорт на ТВ заново.",
-                                        "Too many invalid attempts. Session closed — re-open TV import to generate a new QR code.",
-                                    )
-                                } else {
-                                    t(
-                                        "Сессия импорта недействительна или истекла. Отсканируйте QR-код на ТВ повторно.",
-                                        "Invalid or expired import session. Re-scan the QR code on your TV.",
-                                    )
-                                },
-                            ),
-                        )
-                        if (limitReached) shouldStopSession = true
-                        return
-                    }
-                    if (contentLength !in 1..MAX_BODY_BYTES) {
-                        writeHtmlResponse(
-                            sock,
-                            413,
-                            renderFormHtml(
-                                null,
-                                t(
-                                    "Данные пусты или превышают лимит 2 МБ.",
-                                    "Payload is empty or exceeds 2 MB limit.",
-                                ),
-                            ),
+                            431,
+                            renderFormHtml(null, t("Слишком много заголовков запроса.", "Too many request headers.")),
                         )
                         return
                     }
-                    val bodyBytes = readExactBytes(sock, input, contentLength, deadlineNanos)
-                    if (bodyBytes == null) {
+                    if (sawTransferEncoding) {
                         writeHtmlResponse(
                             sock,
                             400,
-                            renderFormHtml(null, t("Неполное тело запроса.", "Incomplete request payload.")),
+                            renderFormHtml(null, t("Transfer-Encoding не поддерживается.", "Transfer-Encoding is not supported.")),
                         )
                         return
                     }
-                    val form = parseForm(String(bodyBytes, Charsets.UTF_8))
-                    val suppliedToken = form["token"] ?: queryToken
-                    if (!constantTimeEquals(suppliedToken, expectedToken)) {
-                        val limitReached = recordInvalidTokenAttempt()
+
+                    val expectedToken = sessionToken
+                    if (expectedToken.isBlank()) return
+
+                    if (isSessionExpired()) {
                         writeHtmlResponse(
                             sock,
                             403,
                             renderFormHtml(
                                 null,
-                                if (limitReached) {
-                                    t(
-                                        "Слишком много неверных попыток. Сессия закрыта — откройте импорт на ТВ заново.",
-                                        "Too many invalid attempts. Session closed — re-open TV import to generate a new QR code.",
-                                    )
-                                } else {
-                                    t(
-                                        "Сессия импорта недействительна или истекла. Отсканируйте QR-код на ТВ повторно.",
-                                        "Invalid or expired import session. Re-scan the QR code on your TV.",
-                                    )
-                                },
+                                t(
+                                    "Сессия импорта истекла. Откройте импорт на ТВ заново.",
+                                    "Import session has expired. Re-open TV import to generate a new QR code.",
+                                ),
                             ),
                         )
-                        if (limitReached) shouldStopSession = true
+                        shouldStopSession = true
                         return
                     }
 
-                    touchSession()
-                    resetInvalidTokenAttempts()
-
-                    val name = form["name"]?.trim()?.takeIf { it.isNotBlank() }
-                    val subUrl = form["url"]?.trim()?.takeIf { it.isNotBlank() }
-                    val yaml = form["yaml"]?.trim()?.takeIf { it.isNotBlank() }
-
-                    when {
-                        subUrl != null -> {
-                            if (!isValidImportUrl(subUrl)) {
-                                writeHtmlResponse(
-                                    sock,
-                                    400,
-                                    renderFormHtml(
-                                        expectedToken,
-                                        t(
-                                            "Некорректный URL подписки. Введите внешний адрес https:// или ссылку узла (vless://, vmess://, trojan://, ss:// и др.).",
-                                            "Invalid subscription URL. Please enter a valid external https:// URL or a supported share link (vless://, vmess://, trojan://, ss://, etc.).",
-                                        ),
-                                    ),
-                                )
-                            } else {
-                                onImportUrl(subUrl, name)
-                                writeHtmlResponse(sock, 200, renderSuccessHtml())
+                    if (method.equals("POST", ignoreCase = true)) {
+                        if (queryToken != null && !constantTimeEquals(queryToken, expectedToken)) {
+                            val (ipAttempts, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
+                            if (ipAttempts >= 3 && !limitReached) {
+                                runCatching { Thread.sleep(minOf(ipAttempts * 250L, 1500L)) }
                             }
-                        }
-                        yaml != null -> {
-                            if (!isValidImportYaml(yaml)) {
-                                writeHtmlResponse(
-                                    sock,
-                                    400,
-                                    renderFormHtml(
-                                        expectedToken,
+                            writeHtmlResponse(
+                                sock,
+                                403,
+                                renderFormHtml(
+                                    null,
+                                    if (limitReached) {
                                         t(
-                                            "Некорректный YAML или список узлов. Проверьте формат и размер.",
-                                            "Invalid YAML or share links. Please check the format and size.",
-                                        ),
-                                    ),
-                                )
-                            } else {
-                                onImportYaml(name ?: t("Импорт с ТВ", "TV Import"), yaml)
-                                writeHtmlResponse(sock, 200, renderSuccessHtml())
-                            }
+                                            "Слишком много неверных попыток. Сессия закрыта — откройте импорт на ТВ заново.",
+                                            "Too many invalid attempts. Session closed — re-open TV import to generate a new QR code.",
+                                        )
+                                    } else {
+                                        t(
+                                            "Сессия импорта недействительна или истекла. Отсканируйте QR-код на ТВ повторно.",
+                                            "Invalid or expired import session. Re-scan the QR code on your TV.",
+                                        )
+                                    },
+                                ),
+                            )
+                            if (limitReached) shouldStopSession = true
+                            return
                         }
-                        else -> {
+                        if (contentLength !in 1..MAX_BODY_BYTES) {
+                            writeHtmlResponse(
+                                sock,
+                                413,
+                                renderFormHtml(
+                                    null,
+                                    t(
+                                        "Данные пусты или превышают лимит 2 МБ.",
+                                        "Payload is empty or exceeds 2 MB limit.",
+                                    ),
+                                ),
+                            )
+                            return
+                        }
+                        val bodyBytes = readExactBytes(sock, input, contentLength, deadlineNanos)
+                        if (bodyBytes == null) {
                             writeHtmlResponse(
                                 sock,
                                 400,
+                                renderFormHtml(null, t("Неполное тело запроса.", "Incomplete request payload.")),
+                            )
+                            return
+                        }
+                        val form = parseForm(String(bodyBytes, Charsets.UTF_8))
+                        val suppliedToken = form["token"] ?: queryToken
+                        if (!constantTimeEquals(suppliedToken, expectedToken)) {
+                            val (ipAttempts, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
+                            if (ipAttempts >= 3 && !limitReached) {
+                                runCatching { Thread.sleep(minOf(ipAttempts * 250L, 1500L)) }
+                            }
+                            writeHtmlResponse(
+                                sock,
+                                403,
                                 renderFormHtml(
-                                    expectedToken,
-                                    t("Введите URL подписки или YAML.", "Enter a subscription URL or YAML."),
+                                    null,
+                                    if (limitReached) {
+                                        t(
+                                            "Слишком много неверных попыток. Сессия закрыта — откройте импорт на ТВ заново.",
+                                            "Too many invalid attempts. Session closed — re-open TV import to generate a new QR code.",
+                                        )
+                                    } else {
+                                        t(
+                                            "Сессия импорта недействительна или истекла. Отсканируйте QR-код на ТВ повторно.",
+                                            "Invalid or expired import session. Re-scan the QR code on your TV.",
+                                        )
+                                    },
                                 ),
                             )
+                            if (limitReached) shouldStopSession = true
+                            return
                         }
-                    }
-                } else {
-                    if (!constantTimeEquals(queryToken, expectedToken)) {
-                        val limitReached = recordInvalidTokenAttempt()
-                        writeHtmlResponse(
-                            sock,
-                            403,
-                            renderFormHtml(
-                                null,
-                                if (limitReached) {
-                                    t(
-                                        "Слишком много неверных попыток. Сессия закрыта — откройте импорт на ТВ заново.",
-                                        "Too many invalid attempts. Session closed — re-open TV import to generate a new QR code.",
-                                    )
-                                } else {
-                                    t(
-                                        "Откройте эту страницу, отсканировав QR-код на вашем ТВ.",
-                                        "Please open this page by scanning the QR code on your TV.",
-                                    )
-                                },
-                            ),
-                        )
-                        if (limitReached) shouldStopSession = true
-                    } else {
+
                         touchSession()
                         resetInvalidTokenAttempts()
-                        writeHtmlResponse(sock, 200, renderFormHtml(expectedToken, null))
+
+                        val name = form["name"]?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+                        val subUrl = form["url"]?.trim()?.takeIf { it.isNotBlank() }
+                        val yaml = form["yaml"]?.trim()?.takeIf { it.isNotBlank() }
+
+                        when {
+                            subUrl != null -> {
+                                if (!isValidImportUrl(subUrl)) {
+                                    writeHtmlResponse(
+                                        sock,
+                                        400,
+                                        renderFormHtml(
+                                            expectedToken,
+                                            t(
+                                                "Некорректный URL подписки. Введите внешний адрес https:// или ссылку узла (vless://, vmess://, trojan://, ss:// и др.).",
+                                                "Invalid subscription URL. Please enter a valid external https:// URL or a supported share link (vless://, vmess://, trojan://, ss://, etc.).",
+                                            ),
+                                        ),
+                                    )
+                                } else {
+                                    val claimed = synchronized(sessionLock) {
+                                        val active = serverSocket != null &&
+                                            !sessionAccepted &&
+                                            !isSessionExpired() &&
+                                            constantTimeEquals(sessionToken, expectedToken)
+                                        if (active) sessionAccepted = true
+                                        active
+                                    }
+                                    if (!claimed) {
+                                        writeHtmlResponse(
+                                            sock,
+                                            403,
+                                            renderFormHtml(null, t("Сессия импорта уже использована или закрыта.", "Import session is already used or closed.")),
+                                        )
+                                        return
+                                    }
+                                    onImportUrl(subUrl, name)
+                                    writeHtmlResponse(sock, 200, renderSuccessHtml())
+                                    shouldStopSession = true
+                                }
+                            }
+                            yaml != null -> {
+                                if (!isValidImportYaml(yaml)) {
+                                    writeHtmlResponse(
+                                        sock,
+                                        400,
+                                        renderFormHtml(
+                                            expectedToken,
+                                            t(
+                                                "Некорректный YAML или список узлов. Проверьте формат и размер.",
+                                                "Invalid YAML or share links. Please check the format and size.",
+                                            ),
+                                        ),
+                                    )
+                                } else {
+                                    val claimed = synchronized(sessionLock) {
+                                        val active = serverSocket != null &&
+                                            !sessionAccepted &&
+                                            !isSessionExpired() &&
+                                            constantTimeEquals(sessionToken, expectedToken)
+                                        if (active) sessionAccepted = true
+                                        active
+                                    }
+                                    if (!claimed) {
+                                        writeHtmlResponse(
+                                            sock,
+                                            403,
+                                            renderFormHtml(null, t("Сессия импорта уже использована или закрыта.", "Import session is already used or closed.")),
+                                        )
+                                        return
+                                    }
+                                    onImportYaml(name ?: t("Импорт с ТВ", "TV Import"), yaml)
+                                    writeHtmlResponse(sock, 200, renderSuccessHtml())
+                                    shouldStopSession = true
+                                }
+                            }
+                            else -> {
+                                writeHtmlResponse(
+                                    sock,
+                                    400,
+                                    renderFormHtml(
+                                        expectedToken,
+                                        t("Введите URL подписки или YAML.", "Enter a subscription URL or YAML."),
+                                    ),
+                                )
+                            }
+                        }
+                    } else if (method.equals("GET", ignoreCase = true)) {
+                        if (!constantTimeEquals(queryToken, expectedToken)) {
+                            val (ipAttempts, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
+                            if (ipAttempts >= 3 && !limitReached) {
+                                runCatching { Thread.sleep(minOf(ipAttempts * 250L, 1500L)) }
+                            }
+                            writeHtmlResponse(
+                                sock,
+                                403,
+                                renderFormHtml(
+                                    null,
+                                    if (limitReached) {
+                                        t(
+                                            "Слишком много неверных попыток. Сессия закрыта — откройте импорт на ТВ заново.",
+                                            "Too many invalid attempts. Session closed — re-open TV import to generate a new QR code.",
+                                        )
+                                    } else {
+                                        t(
+                                            "Откройте эту страницу, отсканировав QR-код на вашем ТВ.",
+                                            "Please open this page by scanning the QR code on your TV.",
+                                        )
+                                    },
+                                ),
+                            )
+                            if (limitReached) shouldStopSession = true
+                        } else {
+                            touchSession()
+                            resetInvalidTokenAttempts()
+                            writeHtmlResponse(sock, 200, renderFormHtml(expectedToken, null))
+                        }
+                    } else {
+                        writeHtmlResponse(
+                            sock,
+                            405,
+                            renderFormHtml(null, t("Метод запроса не поддерживается.", "Method not allowed.")),
+                        )
+                    }
+                } catch (_: RequestDeadlineExceededException) {
+                    runCatching {
+                        writeHtmlResponse(
+                            sock,
+                            408,
+                            renderFormHtml(null, t("Превышено время ожидания запроса.", "Request timed out.")),
+                        )
                     }
                 }
             }
@@ -541,6 +656,7 @@ class TvWebImportServer(
             200 -> "OK"
             400 -> "Bad Request"
             403 -> "Forbidden"
+            405 -> "Method Not Allowed"
             408 -> "Request Timeout"
             413 -> "Payload Too Large"
             431 -> "Request Header Fields Too Large"
@@ -551,6 +667,7 @@ class TvWebImportServer(
             append("Content-Type: text/html; charset=utf-8\r\n")
             append("Content-Length: $contentLength\r\n")
             append("Content-Security-Policy: $CSP_HEADER_VALUE\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
             append("Cache-Control: no-store\r\n")
             append("Referrer-Policy: no-referrer\r\n")
             append("X-Frame-Options: DENY\r\n")

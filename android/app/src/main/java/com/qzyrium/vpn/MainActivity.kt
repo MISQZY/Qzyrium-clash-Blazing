@@ -38,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_INTERNAL_AUTO_CONNECT_TOKEN = "com.qzyrium.vpn.INTERNAL_AUTO_CONNECT_TOKEN"
         private const val STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION = "pending_backup_require_encryption"
+        private const val STATE_PENDING_BACKUP_IMPORT_PASSWORD_EXPECTED = "pending_backup_import_password_expected"
         private const val STATE_PENDING_ENABLE_TUN_SWITCH = "pending_enable_tun_switch"
         private const val STATE_PENDING_INSTALL_APK_PATH = "pending_install_apk_path"
         private val pendingAutoConnectToken = AtomicReference<String?>(null)
@@ -63,10 +65,20 @@ class MainActivity : ComponentActivity() {
     private var pendingAutoConnectJob: Job? = null
     private var pendingEnableTunSwitch: Boolean = false
     private var restoredPendingBackupRequireEncryption: Boolean = false
+    private var restoredPendingBackupImportPasswordExpected: Boolean = false
 
     private fun clearPendingBackupState() {
         restoredPendingBackupRequireEncryption = false
+        restoredPendingBackupImportPasswordExpected = false
         viewModel.clearPendingBackup()
+    }
+
+    private fun resolveConfinedUpdateApk(rawPath: String?): File? {
+        val trimmed = rawPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val updatesDir = runCatching { File(cacheDir, "updates").canonicalFile }.getOrNull() ?: return null
+        val candidate = runCatching { File(trimmed).canonicalFile }.getOrNull() ?: return null
+        val prefix = updatesDir.path.trimEnd(File.separatorChar) + File.separatorChar
+        return candidate.takeIf { it.path.startsWith(prefix) && it.isFile }
     }
 
     private fun localizedMsg(ru: String, en: String): String {
@@ -133,7 +145,10 @@ class MainActivity : ComponentActivity() {
                 val out = contentResolver.openOutputStream(uri)
                     ?: throw java.io.IOException(localizedMsg("Не удалось открыть файл для записи", "Could not open destination file"))
                 out.use { stream ->
-                    stream.write(payload.toByteArray(Charsets.UTF_8))
+                    OutputStreamWriter(stream, Charsets.UTF_8).buffered().use { writer ->
+                        writer.write(payload)
+                        writer.flush()
+                    }
                 }
                 viewModel.showToast(localizedMsg(successRu, successEn))
             }.onFailure { err ->
@@ -209,9 +224,19 @@ class MainActivity : ComponentActivity() {
         failErrEn = "Import failed",
         onCancel = { clearPendingBackupState() },
         onImport = {
+            val passwordExpected = restoredPendingBackupImportPasswordExpected
             val pw = viewModel.pendingBackupPassword
             clearPendingBackupState()
-            viewModel.importBackupJson(it, pw)
+            if (passwordExpected && pw.isNullOrEmpty()) {
+                viewModel.showToast(
+                    localizedMsg(
+                        "Пароль резервной копии был сброшен системой. Повторите импорт.",
+                        "Backup password was cleared by the system. Please retry import.",
+                    ),
+                )
+            } else {
+                viewModel.importBackupJson(it, pw)
+            }
         },
     )
 
@@ -325,13 +350,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         restoredPendingBackupRequireEncryption =
             savedInstanceState?.getBoolean(STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION, false) ?: false
+        restoredPendingBackupImportPasswordExpected =
+            savedInstanceState?.getBoolean(STATE_PENDING_BACKUP_IMPORT_PASSWORD_EXPECTED, false) ?: false
         pendingEnableTunSwitch =
             savedInstanceState?.getBoolean(STATE_PENDING_ENABLE_TUN_SWITCH, false) ?: false
-        pendingInstallApk = savedInstanceState
-            ?.getString(STATE_PENDING_INSTALL_APK_PATH)
-            ?.takeIf { it.isNotBlank() }
-            ?.let { File(it) }
-            ?.takeIf { it.isFile }
+        pendingInstallApk = resolveConfinedUpdateApk(
+            savedInstanceState?.getString(STATE_PENDING_INSTALL_APK_PATH),
+        )
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         if (savedInstanceState == null) {
@@ -354,6 +379,7 @@ class MainActivity : ComponentActivity() {
                     onExportBackup = { password ->
                         viewModel.prepareBackupExport(password)
                         restoredPendingBackupRequireEncryption = password.isNotEmpty()
+                        restoredPendingBackupImportPasswordExpected = false
                         val filename = if (password.isNotEmpty()) {
                             "qzyrium-android-backup-encrypted.json"
                         } else {
@@ -366,6 +392,7 @@ class MainActivity : ComponentActivity() {
                     onImportBackup = { password ->
                         viewModel.prepareBackupImport(password)
                         restoredPendingBackupRequireEncryption = false
+                        restoredPendingBackupImportPasswordExpected = password.isNotEmpty()
                         launchDocumentAction(onFailure = ::clearPendingBackupState) {
                             importBackupLauncher.launch(arrayOf("application/json", "*/*"))
                         }
@@ -395,6 +422,10 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(
             STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION,
             viewModel.pendingBackupRequireEncryption || restoredPendingBackupRequireEncryption,
+        )
+        outState.putBoolean(
+            STATE_PENDING_BACKUP_IMPORT_PASSWORD_EXPECTED,
+            restoredPendingBackupImportPasswordExpected,
         )
         outState.putBoolean(STATE_PENDING_ENABLE_TUN_SWITCH, pendingEnableTunSwitch)
         pendingInstallApk?.absolutePath?.let { path ->

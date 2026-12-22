@@ -329,35 +329,32 @@ object SafeImageLoader {
                 return onBlocked("Blocked host: $host")
             }
 
-            // Always check local DNS when direct, and also check local DNS on redirect hops during
-            // proxied fallback (blocking private/loopback targets while tolerating UnknownHostException).
-            val shouldCheckDns = checkDnsLocally || hop > 0
-            if (shouldCheckDns) {
-                val cleaned = normalizeHost(host).removePrefix("[").removeSuffix("]")
-                val addrs = try {
-                    resolver(cleaned)
-                } catch (e: SsrfBlockedException) {
-                    return onBlocked(e.message ?: "Blocked resolved address for $host")
-                } catch (e: UnknownHostException) {
-                    if (checkDnsLocally) {
-                        return onNetworkError(e.message ?: "DNS lookup failed")
-                    }
-                    null
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    if (checkDnsLocally) {
-                        return onNetworkError(e.message)
-                    }
-                    null
+            // Always perform local DNS SSRF check on every hop (including hop 0 during proxied
+            // fallback, blocking private/loopback targets while tolerating UnknownHostException).
+            val cleaned = normalizeHost(host).removePrefix("[").removeSuffix("]")
+            val addrs = try {
+                resolver(cleaned)
+            } catch (e: SsrfBlockedException) {
+                return onBlocked(e.message ?: "Blocked resolved address for $host")
+            } catch (e: UnknownHostException) {
+                if (checkDnsLocally) {
+                    return onNetworkError(e.message ?: "DNS lookup failed")
                 }
-                if (addrs != null) {
-                    if (addrs.isEmpty()) {
-                        if (checkDnsLocally) {
-                            return onNetworkError("Empty DNS response for $host")
-                        }
-                    } else if (addrs.any { isBlockedAddress(it) }) {
-                        return onBlocked("Blocked resolved address for $host")
+                null
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (checkDnsLocally) {
+                    return onNetworkError(e.message)
+                }
+                null
+            }
+            if (addrs != null) {
+                if (addrs.isEmpty()) {
+                    if (checkDnsLocally) {
+                        return onNetworkError("Empty DNS response for $host")
                     }
+                } else if (addrs.any { isBlockedAddress(it) }) {
+                    return onBlocked("Blocked resolved address for $host")
                 }
             }
 

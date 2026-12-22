@@ -569,7 +569,7 @@ class AppRepository(private val context: Context) {
     }
 
     fun importBackupJson(rawJson: String, password: String? = null): Result<Int> = runCatching {
-        require(rawJson.toByteArray(Charsets.UTF_8).size.toLong() <= MAX_BACKUP_IMPORT_BYTES) {
+        require(com.qzyrium.vpn.BackupCryptoFallback.utf8ByteLength(rawJson) <= MAX_BACKUP_IMPORT_BYTES) {
             "Backup file exceeds 100 MiB limit"
         }
         val plainJson = if (NativeCore.isEncryptedBackupJson(rawJson)) {
