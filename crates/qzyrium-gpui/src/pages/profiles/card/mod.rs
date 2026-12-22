@@ -41,6 +41,7 @@ impl ProfilesPageView {
         is_cards: bool,
         compact: bool,
         animate: bool,
+        open_menu_up: bool,
         runtime_delta: u64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -55,10 +56,11 @@ impl ProfilesPageView {
             .when(is_cards, |c| {
                 c.w(px(if compact { 320.0 } else { 352.0 }))
                     .h_full()
+                    .max_h(px(480.0))
                     .flex_shrink_0()
                     .justify_between()
             })
-            .when(!is_cards, |c| c.w_full())
+            .when(!is_cards, |c| c.w_full().flex_shrink_0())
             .p(px(if compact { 16.0 } else { 20.0 }))
             .rounded(px(16.0))
             .bg(if is_active {
@@ -105,7 +107,7 @@ impl ProfilesPageView {
             .flex()
             .flex_col()
             .gap(px(if is_cards { 14.0 } else { 16.0 }))
-            .child(self.render_card_header(&p, prof, is_updating, animate, cx))
+            .child(self.render_card_header(&p, prof, is_updating, animate, open_menu_up, cx))
             .child(if is_cards {
                 self.render_card_body_cards(&p, prof, summary, cx)
                     .into_any_element()
@@ -230,6 +232,7 @@ impl ProfilesPageView {
         let announce_banner = if announce_open {
             prof.announce.clone().map(|ann| {
                 let banner = div()
+                    .flex_shrink_0()
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(10.0))

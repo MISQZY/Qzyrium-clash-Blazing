@@ -80,6 +80,7 @@ impl ProfilesPageView {
             .child(if is_remote {
                 // Single-layer Android CleanProfileCard metrics (no nested box, no internal stripes)
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
@@ -177,6 +178,7 @@ impl ProfilesPageView {
                             .child(
                                 div()
                                     .size(px(32.0))
+                                    .flex_shrink_0()
                                     .rounded_full()
                                     .bg(p.warning.opacity(0.14))
                                     .flex()
@@ -218,12 +220,13 @@ impl ProfilesPageView {
             // Quiet single-line metadata summary
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(px(11.0))
                     .text_color(p.muted_foreground.opacity(0.85))
                     .whitespace_normal()
                     .child(meta_line),
             )
-            .pr(px(crate::components::SCROLLBAR_GUTTER))
+            .pr(px(8.0))
             .overflow_y_scrollbar()
     }
 
@@ -300,12 +303,16 @@ fn stat_cell(p: &QzyriumPalette, label: String, value: String, value_color: Hsla
         .gap(px(2.0))
         .child(
             div()
+                .min_w(px(0.0))
+                .truncate()
                 .text_size(px(10.5))
                 .text_color(p.muted_foreground)
                 .child(label),
         )
         .child(
             div()
+                .min_w(px(0.0))
+                .truncate()
                 .text_xs()
                 .font_medium()
                 .text_color(value_color)

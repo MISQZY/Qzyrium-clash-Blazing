@@ -2,7 +2,6 @@ use super::super::ProfilesPageView;
 use crate::components::form::popover_menu_item;
 use crate::components::toolbar::icon_btn;
 use crate::components::{app_tooltip, lucide_icon, render_emoji_text, spinning_icon};
-use crate::format::format_unix_timestamp;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -20,6 +19,7 @@ impl ProfilesPageView {
         prof: &ProfileItem,
         is_updating: bool,
         animate: bool,
+        open_menu_up: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = p.clone();
@@ -29,28 +29,16 @@ impl ProfilesPageView {
             .as_deref()
             .and_then(|u| self.state.read(cx).profiles_ui.logo_paths.get(u).cloned());
         let emoji_paths = self.state.read(cx).emoji_paths.clone();
-        let subtitle_label = if is_remote {
-            cx.t("profiles", "remoteSubscription")
-        } else {
-            cx.t("profiles", "localYAML")
-        };
-        let upd_secs = if prof.updated_at > 10_000_000_000 {
-            prof.updated_at / 1000
-        } else {
-            prof.updated_at
-        };
-        let upd_date = format_unix_timestamp(upd_secs);
-        let subtitle_text = format!("{subtitle_label} · {upd_date}");
         let menu_open = self.open_menu_id.as_deref() == Some(prof.id.as_str());
         let pid_ann = prof.id.clone();
         let pid_menu = prof.id.clone();
         let id_upd = prof.id.clone();
         let st_upd = self.state.clone();
 
-        // Top Row: Icon + Name + Host + Clean Refresh & `...` Overflow Menu
+        // Top Row: Icon + Name + Clean Refresh & `...` Overflow Menu
         div()
             .flex()
-            .items_start()
+            .items_center()
             .justify_between()
             .gap(px(10.0))
             .child(
@@ -87,33 +75,23 @@ impl ProfilesPageView {
                         div()
                             .flex_1()
                             .min_w(px(0.0))
+                            .h(px(38.0))
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(render_emoji_text(&prof.name, &emoji_paths, 14.0)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(p.muted_foreground)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(subtitle_text),
-                            ),
+                            .items_center()
+                            .text_base()
+                            .line_height(px(22.0))
+                            .font_semibold()
+                            .text_color(p.foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(render_emoji_text(&prof.name, &emoji_paths, 16.0)),
                     ),
             )
             // Top-right 28x28 outline utility buttons: Announce + Refresh + Vertical Overflow Menu (exact Electron)
             .child(
                 div()
                     .relative()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -123,6 +101,7 @@ impl ProfilesPageView {
                             div()
                                 .id(SharedString::from(format!("prof-ann-{}", pid_ann)))
                                 .size(px(28.0))
+                                .flex_shrink_0()
                                 .rounded_full()
                                 .bg(p.primary.opacity(0.14))
                                 .flex()
@@ -155,6 +134,7 @@ impl ProfilesPageView {
                             div()
                                 .id(SharedString::from(format!("prof-refresh-{}", id_upd)))
                                 .size(px(28.0))
+                                .flex_shrink_0()
                                 .rounded_full()
                                 .when(is_just_updated && !is_updating, |b| {
                                     b.bg(p.success.opacity(0.14))
@@ -207,7 +187,7 @@ impl ProfilesPageView {
                     )
                     // Overflow Menu Popover (deferred so it always paints above sibling cards & never clips)
                     .when(menu_open, |bar| {
-                        bar.child(self.render_overflow_menu(&p, prof, cx))
+                        bar.child(self.render_overflow_menu(&p, prof, open_menu_up, cx))
                     }),
             )
     }
@@ -216,6 +196,7 @@ impl ProfilesPageView {
         &self,
         p: &QzyriumPalette,
         prof: &ProfileItem,
+        open_menu_up: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let pid = prof.id.clone();
@@ -243,7 +224,8 @@ impl ProfilesPageView {
         let menu = div()
             .id(SharedString::from(format!("prof-menu-{}", pid)))
             .absolute()
-            .top(px(34.0))
+            .when(open_menu_up, |m| m.bottom(px(34.0)))
+            .when(!open_menu_up, |m| m.top(px(34.0)))
             .right_0()
             .min_w(px(236.0))
             .p(px(5.0))
@@ -374,7 +356,14 @@ impl ProfilesPageView {
                 SharedString::from(format!("prof-menu-in-{}", pid)),
                 gpui::Animation::new(std::time::Duration::from_millis(110))
                     .with_easing(crate::components::ease_ui),
-                |el, t| el.top(px(34.0 - 5.0 * (1.0 - t))),
+                move |el, t| {
+                    let off = 34.0 - 5.0 * (1.0 - t);
+                    if open_menu_up {
+                        el.bottom(px(off))
+                    } else {
+                        el.top(px(off))
+                    }
+                },
             )
             .into_any_element()
         };

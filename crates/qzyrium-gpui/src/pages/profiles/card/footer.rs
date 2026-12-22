@@ -1,6 +1,7 @@
 use super::super::ProfilesPageView;
 use crate::components::toolbar::icon_btn;
 use crate::components::{app_tooltip, stable_slot};
+use crate::format::format_unix_timestamp;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -25,25 +26,21 @@ impl ProfilesPageView {
         let st_sel = self.state.clone();
         let st_rules = self.state.clone();
 
-        let status_or_action = if is_active && !is_activating {
-            div()
-                .id(SharedString::from(format!("prof-select-{}", id_sel)))
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .text_xs()
-                .font_semibold()
-                .text_color(p.primary)
-                .child(
-                    div()
-                        .size(px(7.0))
-                        .rounded_full()
-                        .bg(p.primary)
-                        .flex_shrink_0(),
-                )
-                .child(cx.t("profiles", "active"))
-                .into_any_element()
+        let is_remote = prof.profile_type == "remote";
+        let subtitle_label = if is_remote {
+            cx.t("profiles", "remoteSubscription")
         } else {
+            cx.t("profiles", "localYAML")
+        };
+        let upd_secs = if prof.updated_at > 10_000_000_000 {
+            prof.updated_at / 1000
+        } else {
+            prof.updated_at
+        };
+        let upd_date = format_unix_timestamp(upd_secs);
+        let subtitle_text = format!("{subtitle_label} · {upd_date}");
+
+        let select_btn = (!is_active || is_activating).then(|| {
             let select_lbl_txt = cx.t("profiles", "select");
             let activating_lbl = cx.t("profiles", "activating");
             let current_lbl = if is_activating {
@@ -58,7 +55,7 @@ impl ProfilesPageView {
             div()
                 .id(SharedString::from(format!("prof-select-{}", id_sel)))
                 .h(px(30.0))
-                .px(px(16.0))
+                .px(px(14.0))
                 .rounded_full()
                 .bg(bg)
                 .flex()
@@ -82,12 +79,12 @@ impl ProfilesPageView {
                         activating_lbl.into_any_element(),
                     ],
                 ))
-                .into_any_element()
-        };
+        });
 
         div()
             .when(is_cards, |d| d.mt_auto())
             .pt(px(10.0))
+            .min_h(px(30.0))
             .border_t_1()
             .border_color(crate::components::divider_color(p))
             .flex_shrink_0()
@@ -95,20 +92,40 @@ impl ProfilesPageView {
             .items_center()
             .justify_between()
             .gap(px(10.0))
-            .child(status_or_action)
             .child(
-                icon_btn(
-                    p,
-                    SharedString::from(format!("prof-edit-rules-{}", id_rules)),
-                    "route",
-                    30.0,
-                )
-                .tooltip(app_tooltip(cx.t("profiles", "editRules")))
-                .on_click(move |_, _, cx| {
-                    st_rules.update(cx, |s, cx| {
-                        s.open_profile_rule_editor(id_rules.clone(), cx);
-                    });
-                }),
+                div()
+                    .id(SharedString::from(format!("prof-subtitle-{}", prof.id)))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .text_color(p.muted_foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .tooltip(app_tooltip(subtitle_text.clone()))
+                    .child(subtitle_text),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when_some(select_btn, |actions, btn| actions.child(btn))
+                    .child(
+                        icon_btn(
+                            p,
+                            SharedString::from(format!("prof-edit-rules-{}", id_rules)),
+                            "route",
+                            30.0,
+                        )
+                        .tooltip(app_tooltip(cx.t("profiles", "editRules")))
+                        .on_click(move |_, _, cx| {
+                            st_rules.update(cx, |s, cx| {
+                                s.open_profile_rule_editor(id_rules.clone(), cx);
+                            });
+                        }),
+                    ),
             )
     }
 }
