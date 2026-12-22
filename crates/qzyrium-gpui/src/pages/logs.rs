@@ -12,8 +12,8 @@ use crate::components::toolbar::{
     icon_btn, icon_btn_disabled, search_toolbar, segmented_tabs, toolbar_checkbox_pill,
 };
 use crate::components::{
-    app_tooltip, card_frame, copy_with_feedback, empty_state, lucide_icon, page_heading,
-    page_spacing,
+    app_tooltip, card_frame, content_viewport_size, copy_with_feedback, empty_state, lucide_icon,
+    page_heading, page_spacing_for,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -229,12 +229,13 @@ impl Render for LogsPageView {
             .map(|lvl| (lvl.to_string(), cx.t("common", lvl)))
             .collect();
 
+        let (padding, gap) = page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
         div()
             .size_full()
             .flex()
             .flex_col()
-            .p(page_spacing(window).0)
-            .gap(page_spacing(window).1)
+            .p(padding)
+            .gap(gap)
             // Header: h1 + Segmented source switcher left | [Copy -> Clear] actions right
             .child(
                 div()
@@ -450,7 +451,7 @@ impl Render for LogsPageView {
                         level_items,
                         SelectConfig {
                             min_width: Some(px(120.0)),
-                            menu_min_w: px(148.0),
+                            menu_min_w: px(176.0),
                             scrollable: false,
                             ..Default::default()
                         },
@@ -487,6 +488,7 @@ impl Render for LogsPageView {
             .child(
                 card_frame(&p)
                     .flex_1()
+                    .min_w(px(0.0))
                     .min_h(px(0.0))
                     .font_family(crate::theme::mono_font(cx))
                     .overflow_hidden()
@@ -509,6 +511,7 @@ impl Render for LogsPageView {
                             div()
                                 .relative()
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .min_h(px(0.0))
                                 .w_full()
                                 .py(px(6.0))
@@ -547,7 +550,7 @@ impl Render for LogsPageView {
                                             .font_family(crate::theme::mono_font(cx))
                                             .text_size(px(12.0))
                                             .flex()
-                                            .items_center()
+                                            .items_start()
                                             .gap(px(12.0))
                                             .cursor_pointer()
                                             .hover(move |st| {
@@ -580,14 +583,14 @@ impl Render for LogsPageView {
                                                 div()
                                                     .w(px(lvl_col_w))
                                                     .flex_shrink_0()
+                                                    .overflow_hidden()
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
                                                     .text_size(px(10.5))
                                                     .font_semibold()
-                                                    .whitespace_nowrap()
                                                     .text_color(lvl_color)
-                                                    .child(lvl_text),
+                                                    .child(div().min_w(px(0.0)).truncate().child(lvl_text)),
                                             )
                                             .child(render_highlighted_payload(
                                                 &p_c,
@@ -690,16 +693,27 @@ fn render_highlighted_payload(
         }
     }
 
-    let row = div().flex_1().min_w(px(0.0));
+    let row = div().flex_1().min_w(px(0.0)).overflow_hidden();
     if crate::components::has_flag(&text) {
-        let mut row = row.flex().flex_wrap().items_center();
+        let mut row = row.flex().flex_wrap().items_start();
         for (range, style) in spans {
             let color = style.color.unwrap_or(default_color);
             for (emoji, segment) in qzyrium_core::split_emoji_segments(&text[range]) {
                 if emoji {
-                    row = row.child(crate::components::flag_text(&segment));
+                    row = row.child(
+                        div()
+                            .max_w_full()
+                            .min_w(px(0.0))
+                            .child(crate::components::flag_text(&segment)),
+                    );
                 } else if !segment.is_empty() {
-                    row = row.child(div().min_w(px(0.)).text_color(color).child(segment));
+                    row = row.child(
+                        div()
+                            .min_w(px(0.))
+                            .max_w_full()
+                            .text_color(color)
+                            .child(segment),
+                    );
                 }
             }
         }

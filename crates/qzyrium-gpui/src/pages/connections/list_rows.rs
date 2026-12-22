@@ -511,7 +511,8 @@ pub(super) fn render_flat_connection_row(
                                 .when(!in_process_drilldown, |row| {
                                     row.child(
                                         div()
-                                            .max_w(px(220.0))
+                                            .min_w(px(64.0))
+                                            .max_w(px(360.0))
                                             .truncate()
                                             .text_xs()
                                             .font_semibold()
@@ -552,6 +553,10 @@ pub(super) fn render_flat_connection_row(
                                             BadgeTone::Muted,
                                             false,
                                         )
+                                        .flex_shrink_1()
+                                        .min_w(px(0.0))
+                                        .max_w(px(160.0))
+                                        .overflow_hidden()
                                         .px(px(6.0))
                                         .py(px(1.0))
                                         .text_color(p_c.muted_foreground),
@@ -565,13 +570,14 @@ pub(super) fn render_flat_connection_row(
                                             proxy_target_colors(&p_c, final_target).into(),
                                             false,
                                         )
+                                        .flex_shrink_1()
                                         .px(px(7.0))
                                         .py(px(2.0))
                                         .rounded(px(6.0))
                                         .text_size(px(10.5))
                                         .font_medium()
-                                        .min_w(px(0.0))
-                                        .max_w(px(260.0))
+                                        .min_w(px(40.0))
+                                        .max_w(px(420.0))
                                         .overflow_hidden(),
                                     )
                                 }),

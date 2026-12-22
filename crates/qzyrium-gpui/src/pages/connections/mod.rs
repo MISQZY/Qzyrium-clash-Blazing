@@ -8,7 +8,7 @@ mod list_rows;
 mod quick_rule_dialog;
 mod traffic_value;
 
-use crate::components::page_spacing;
+use crate::components::{content_viewport_size, page_spacing_for};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ConnectionSortMode};
 use crate::theme::ActiveQzyriumPalette;
@@ -387,13 +387,14 @@ impl Render for ConnectionsPageView {
             .as_ref()
             .map(|proc_name| format!("hero:{proc_name}:{query}:{proto}"));
 
+        let (padding, gap) = page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .p(page_spacing(window).0)
-            .gap(page_spacing(window).1)
+            .p(padding)
+            .gap(gap)
             // Header: [Back?] + h1 + Segmented view switcher + Count badge left | Destructive action right
             .child(self.render_header(
                 &p,
