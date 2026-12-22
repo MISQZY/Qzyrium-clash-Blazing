@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -18,6 +19,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 internal data class DelayProbeKey(
@@ -114,6 +116,7 @@ internal class BoundedProxyDelayRunner(
     private class InFlightProbe(
         val deferred: Deferred<Int>,
         val waiters: AtomicInteger = AtomicInteger(1),
+        val waiterJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet(),
     )
 
     private val gate = Semaphore(maxConcurrency.coerceIn(1, 32))
@@ -174,11 +177,12 @@ internal class BoundedProxyDelayRunner(
             }
         }
 
+        val scopeJob = coroutineContext[Job]
         try {
             uniqueProbes.map { key ->
                 async {
                     if (!isStillConnected()) return@async
-                    val delayValue = runDeduplicated(key, probe)
+                    val delayValue = runDeduplicated(key, scopeJob, probe)
                     if (!isStillConnected()) return@async
 
                     var shouldFlushNow = false
@@ -238,11 +242,13 @@ internal class BoundedProxyDelayRunner(
 
     private suspend fun runDeduplicated(
         key: DelayProbeKey,
+        scopeJob: Job?,
         probe: suspend (DelayProbeKey) -> Int?,
     ): Int {
         var createdEntry: InFlightProbe? = null
         val entry = inFlight.compute(key) { _, existing ->
             if (existing != null && existing.deferred.isActive) {
+                scopeJob?.let { existing.waiterJobs.add(it) }
                 existing.waiters.incrementAndGet()
                 existing
             } else {
@@ -250,6 +256,11 @@ internal class BoundedProxyDelayRunner(
                 val deferred = sharedScope.async(start = CoroutineStart.LAZY) {
                     try {
                         gate.withPermit {
+                            if (holder.waiters.get() <= 0 ||
+                                (holder.waiterJobs.isNotEmpty() && holder.waiterJobs.none { it.isActive })
+                            ) {
+                                throw CancellationException("All delay probe waiters cancelled")
+                            }
                             probe(key) ?: 0
                         }
                     } finally {
@@ -257,22 +268,35 @@ internal class BoundedProxyDelayRunner(
                     }
                 }
                 holder = InFlightProbe(deferred)
+                scopeJob?.let { holder.waiterJobs.add(it) }
                 createdEntry = holder
                 holder
             }
         }!!
-        if (entry === createdEntry) {
+        val released = AtomicBoolean(false)
+        fun releaseWaiter() {
+            if (released.compareAndSet(false, true)) {
+                scopeJob?.let { entry.waiterJobs.remove(it) }
+                if (entry.waiters.decrementAndGet() <= 0) {
+                    if (inFlight.remove(key, entry)) {
+                        entry.deferred.cancel()
+                    }
+                }
+            }
+        }
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                releaseWaiter()
+            }
+        }
+        if (entry === createdEntry && !released.get()) {
             entry.deferred.start()
         }
         return try {
             entry.deferred.await()
-        } catch (e: CancellationException) {
-            if (entry.waiters.decrementAndGet() <= 0) {
-                if (inFlight.remove(key, entry)) {
-                    entry.deferred.cancel()
-                }
-            }
-            throw e
+        } finally {
+            cancelHandle?.dispose()
+            releaseWaiter()
         }
     }
 }

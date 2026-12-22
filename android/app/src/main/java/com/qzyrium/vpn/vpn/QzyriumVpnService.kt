@@ -1310,7 +1310,7 @@ class QzyriumVpnService : VpnService() {
                     } else {
                         null
                     }
-                    val (restartResult, usedDirectTun): Pair<Result<Unit>, Boolean> = if (wantDirectTun) {
+                    val (restartResult, usedDirectTun) = if (wantDirectTun) {
                         val directRes = if (existingDirectPfd != null) {
                             val needProtect = activeDirectTunStack != TunStack.GVISOR
                             val serverRes: Result<VpnProtectServer?> = if (needProtect) {

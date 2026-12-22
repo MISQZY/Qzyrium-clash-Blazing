@@ -20,7 +20,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -104,8 +103,9 @@ fun QzyriumGlobe(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
 
     var points by remember { mutableStateOf(GlobeLandCache.peek() ?: FloatArray(0)) }
-    val dotLayers by produceState<GlobeDotLayers?>(initialValue = null, points) {
-        value = if (points.isNotEmpty()) {
+    val dotLayersState = remember { mutableStateOf<GlobeDotLayers?>(null) }
+    LaunchedEffect(points) {
+        dotLayersState.value = if (points.isNotEmpty()) {
             withContext(Dispatchers.Default) {
                 GlobeLandCache.getOrBuildDotLayers(points)
             }
@@ -113,6 +113,7 @@ fun QzyriumGlobe(
             null
         }
     }
+    val dotLayers = dotLayersState.value
     LaunchedEffect(context) {
         if (points.isEmpty()) {
             val loaded = withContext(Dispatchers.Default) {
@@ -486,13 +487,8 @@ fun QzyriumGlobe(
                         displayedHighlightIdRef[0] = null
                     }
 
-<<<<<<< HEAD
-                    // 5. Gentle dash motion along active tunnels while animating (skip during idle twinkle)
-                    if (connectedRef[0] && hasRoutesRef[0] && (cameraMoving || revealing || activePulse)) {
-=======
                     // 5. Gentle dash motion along active tunnels while animating or highlighting
-                    if (connectedRef[0] && hasRoutesRef[0]) {
->>>>>>> main
+                    if (connectedRef[0] && hasRoutesRef[0] && (cameraMoving || revealing || activePulse || highlightAnimating)) {
                         dashPhaseState.floatValue = (dashPhaseState.floatValue + dt * 16f) % 20f
                         if (highlightedRouteIdRef[0] != null) {
                             highlightTickState.floatValue = ((System.nanoTime() - highlightSinceNanosRef[0]) / 1_000_000_000f)

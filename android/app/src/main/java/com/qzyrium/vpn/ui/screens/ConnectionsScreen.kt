@@ -29,8 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
@@ -174,9 +174,10 @@ private fun ConnectionsScreenContent(
         else -> "all"
     }
 
-    val filtered by produceState(initialValue = emptyList<ConnectionEntry>(), slice.connections, query, protoFilter) {
+    val filteredState = remember { mutableStateOf(emptyList<ConnectionEntry>()) }
+    LaunchedEffect(slice.connections, query, protoFilter) {
         val list = slice.connections
-        value = if (list.size <= 64) {
+        filteredState.value = if (list.size <= 64) {
             filterConnections(list, query, protoFilter)
         } else {
             withContext(Dispatchers.Default) {
@@ -184,6 +185,7 @@ private fun ConnectionsScreenContent(
             }
         }
     }
+    val filtered = filteredState.value
 
     Column(
         modifier = Modifier

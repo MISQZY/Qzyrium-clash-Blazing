@@ -28,7 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -387,13 +388,10 @@ private fun <T> SearchableRulesList(
     rowContent: @Composable (T) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val filterResult by produceState(
-        initialValue = items.take(RULES_DISPLAY_LIMIT) to items.size,
-        items,
-        searchQuery,
-    ) {
+    val filterResultState = remember { mutableStateOf(items.take(RULES_DISPLAY_LIMIT) to items.size) }
+    LaunchedEffect(items, searchQuery) {
         val q = searchQuery.trim().lowercase()
-        value = if (q.isEmpty()) {
+        filterResultState.value = if (q.isEmpty()) {
             items.take(RULES_DISPLAY_LIMIT) to items.size
         } else if (items.size <= 64) {
             val matched = ArrayList<T>(minOf(items.size, RULES_DISPLAY_LIMIT))
@@ -419,7 +417,7 @@ private fun <T> SearchableRulesList(
             }
         }
     }
-    val (filtered, totalMatching) = filterResult
+    val (filtered, totalMatching) = filterResultState.value
 
     if (!isTv && (showSearchWhenEmpty || items.isNotEmpty())) {
         QzyriumSearchBar(
