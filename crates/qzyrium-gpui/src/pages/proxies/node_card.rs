@@ -105,6 +105,7 @@ pub(super) fn render_proxy_node_card(
         .w_full()
         .min_w(px(0.0))
         .h(px(56.0))
+        .overflow_hidden()
         .px(px(12.0))
         .rounded(px(12.0))
         .bg(if is_selected { selected_bg } else { p_c.card })
@@ -182,6 +183,8 @@ pub(super) fn render_proxy_node_card(
                         .when(!protocols_hidden && !node_type.is_empty(), |col| {
                             col.child(
                                 div()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_size(px(10.5))
                                     .font_family(mono.clone())
                                     .text_color(p_c.muted_foreground.opacity(0.85))
@@ -323,11 +326,12 @@ fn render_delay_badge(
     opacity: f32,
     on_click: impl Fn(&mut App) + 'static,
 ) -> gpui::AnyElement {
+    const DELAY_BADGE_MIN_W: f32 = 48.0;
     let mono = crate::theme::mono_font(cx);
     if testing {
         return div()
             .id(SharedString::from(format!("delay-badge-{}", id)))
-            .min_w(px(40.0))
+            .min_w(px(DELAY_BADGE_MIN_W))
             .h(px(22.0))
             .px(px(4.0))
             .flex()
@@ -344,12 +348,12 @@ fn render_delay_badge(
         let hover_fg = p.foreground;
         return div()
             .id(SharedString::from(format!("delay-badge-{}", id)))
-            .min_w(px(32.0))
+            .min_w(px(DELAY_BADGE_MIN_W))
             .h(px(22.0))
             .px(px(4.0))
             .flex()
             .items_center()
-            .justify_end()
+            .justify_center()
             .text_size(px(11.0))
             .font_family(mono)
             .font_medium()
@@ -369,7 +373,7 @@ fn render_delay_badge(
     } else if d < 200 {
         (
             cx.t_args("proxies", "latency", &[("delay", &d.to_string())]),
-            p.primary,
+            p.success,
         )
     } else if d < 500 {
         (
@@ -385,12 +389,12 @@ fn render_delay_badge(
 
     div()
         .id(SharedString::from(format!("delay-badge-{}", id)))
-        .min_w(px(40.0))
+        .min_w(px(DELAY_BADGE_MIN_W))
         .h(px(22.0))
         .px(px(4.0))
         .flex()
         .items_center()
-        .justify_end()
+        .justify_center()
         .text_size(px(11.0))
         .font_family(mono)
         .font_medium()
