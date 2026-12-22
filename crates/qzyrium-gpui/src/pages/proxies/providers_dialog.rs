@@ -93,7 +93,7 @@ pub fn render_providers_dialog(
                     .overflow_y_scrollbar()
                     .when(list.is_empty(), |col| {
                         let empty_msg = if is_loading {
-                            "...".to_string()
+                            cx.t("common", "loading")
                         } else if let Some(err) = load_error {
                             err
                         } else {
@@ -201,7 +201,7 @@ pub fn render_providers_dialog(
                                             })
                                         })
                                         .child(if is_upd {
-                                            "...".to_string()
+                                            cx.t("common", "loading")
                                         } else {
                                             update_lbl.clone()
                                         }),

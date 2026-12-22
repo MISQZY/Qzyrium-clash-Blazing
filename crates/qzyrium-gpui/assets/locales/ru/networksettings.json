@@ -183,6 +183,8 @@
   "dohPresets": "Пресеты DoH DNS",
   "dohPresetsHint": "Быстрое добавление популярных DNS-over-HTTPS провайдеров в список DNS",
   "coreChannelTitle": "Источник ядра",
+  "coreLocalPersistFailed": "не удалось сохранить канал ядра «local»",
+  "coreChannelPersistFailed": "Канал ядра переключён, но не удалось сохранить настройку канала",
   "coreTypeTitle": "Тип ядра",
   "coreVariantTitle": "Вариант сборки",
   "coreTypeMihomo": "Mihomo",

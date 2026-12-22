@@ -58,6 +58,7 @@
     "many": "{count} соединений",
     "other": "{count} соединения"
   },
+  "closeProcessFailed": "{process}: не удалось закрыть соединений: {failed}",
   "pause": "Пауза",
   "paused": "На паузе",
   "createRule": "Создать правило",

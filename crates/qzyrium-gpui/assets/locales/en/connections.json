@@ -54,6 +54,7 @@
     "one": "{count} session",
     "other": "{count} sessions"
   },
+  "closeProcessFailed": "{process}: failed to close {failed} connection(s)",
   "pause": "Pause",
   "paused": "Paused",
   "createRule": "Create rule",

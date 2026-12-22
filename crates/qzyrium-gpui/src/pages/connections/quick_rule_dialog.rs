@@ -24,6 +24,7 @@ impl ConnectionsPageView {
         &mut self,
         available_groups: Vec<String>,
         target: QuickRuleTarget,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
@@ -101,6 +102,7 @@ impl ConnectionsPageView {
         let view_action = cx.entity().clone();
         let view_pos = cx.entity().clone();
         let payload_input = self.quick_payload_input.clone();
+        let target_window = window.window_handle();
         let emoji_paths = self.state.read(cx).emoji_paths.clone();
 
         modal_backdrop(
@@ -224,17 +226,13 @@ impl ConnectionsPageView {
                                             cx.notify();
                                         });
                                         let inp = payload_input.clone();
+                                        let win = target_window;
                                         cx.defer(move |cx| {
-                                            if let Some(win) = cx
-                                                .active_window()
-                                                .or_else(|| cx.windows().into_iter().next())
-                                            {
-                                                let _ = win.update(cx, |_, window, cx| {
-                                                    inp.update(cx, |i, cx| {
-                                                        i.set_value(pl_next, window, cx)
-                                                    });
+                                            let _ = win.update(cx, |_, window, cx| {
+                                                inp.update(cx, |i, cx| {
+                                                    i.set_value(pl_next, window, cx)
                                                 });
-                                            }
+                                            });
                                         });
                                     },
                                 )),

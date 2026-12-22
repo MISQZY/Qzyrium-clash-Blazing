@@ -63,5 +63,6 @@
   "trayRoutingOff": "Off",
   "trayRoutingType": "Routing type",
   "trayRoutingProxy": "Proxy",
-  "trayOpenApp": "Open App"
+  "trayOpenApp": "Open App",
+  "loading": "Loading..."
 }

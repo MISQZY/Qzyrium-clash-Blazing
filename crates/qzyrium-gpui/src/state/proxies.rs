@@ -204,10 +204,12 @@ impl AppState {
         let (hit_tx, hit_rx) = tokio::sync::oneshot::channel();
         let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel::<(Option<(String, PathBuf)>, Option<(String, PathBuf)>, Option<String>, Option<String>)>(64);
 
+        let pending_icons_cleanup = pending_icons.clone();
+        let pending_emojis_cleanup = pending_emojis.clone();
         tokio.spawn(async move {
             use futures_util::stream::{self, StreamExt};
-            let (cached_icons, icons_to_dl, cached_emojis, emojis_to_dl) =
-                tokio::task::spawn_blocking({
+            let (cached_icons, icons_to_dl, cached_emojis, emojis_to_dl, failed_icons, failed_emojis) =
+                match tokio::task::spawn_blocking({
                     let logos_dir = logos_dir.clone();
                     let emoji_dir = emoji_dir.clone();
                     move || {
@@ -243,10 +245,20 @@ impl AppState {
                     }
                 })
                 .await
-                .unwrap_or_default();
+                {
+                    Ok((hi, mi, he, me)) => (hi, mi, he, me, Vec::new(), Vec::new()),
+                    Err(_) => (
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        pending_icons_cleanup,
+                        pending_emojis_cleanup,
+                    ),
+                };
 
             // Phase 1: publish local disk hits immediately before any network I/O begins.
-            let _ = hit_tx.send((cached_icons, cached_emojis));
+            let _ = hit_tx.send((cached_icons, cached_emojis, failed_icons, failed_emojis));
 
             if icons_to_dl.is_empty() && emojis_to_dl.is_empty() {
                 return;
@@ -283,9 +295,15 @@ impl AppState {
         });
 
         cx.spawn(async move |this, cx| {
-            if let Ok((hit_i, hit_e)) = hit_rx.await {
+            if let Ok((hit_i, hit_e, fail_i, fail_e)) = hit_rx.await {
                 let _ = this.update(cx, |s, cx| {
                     let changed = !hit_i.is_empty() || !hit_e.is_empty();
+                    for url in fail_i {
+                        s.logo_cache_inflight.remove(&url);
+                    }
+                    for em in fail_e {
+                        s.emoji_cache_inflight.remove(&em);
+                    }
                     for (url, path) in hit_i {
                         s.logo_cache_inflight.remove(&url);
                         s.insert_logo_path(url, path);
@@ -1018,7 +1036,7 @@ impl AppState {
                     }
                     Err(err) => {
                         s.proxies_ui.providers_list.clear();
-                        s.proxies_ui.providers_error = Some(err.to_string());
+                        s.proxies_ui.providers_error = Some(Self::localize_error(&err, cx));
                     }
                 }
                 cx.notify();

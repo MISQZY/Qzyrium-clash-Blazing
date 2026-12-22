@@ -173,6 +173,7 @@ pub struct AppState {
     pub config_preview_side_by_side: bool,
     pub split_tunnel_open: bool,
     pub split_tunnel_saving: bool,
+    pub quick_rule_saving: bool,
     pub rule_matcher_open: bool,
 
     // Overlays, themes & localizations
@@ -362,6 +363,7 @@ impl AppState {
             config_preview_side_by_side: true,
             split_tunnel_open: false,
             split_tunnel_saving: false,
+            quick_rule_saving: false,
             rule_matcher_open: false,
             toasts: Vec::new(),
             next_toast_id: 1,

@@ -22,6 +22,20 @@ use quick_rule_dialog::quick_rule_candidates;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+/// Format a Mihomo proxy chain from origin -> exit using consistent directional arrows.
+pub(super) fn format_chain(chains: &[String]) -> String {
+    let total_len: usize = chains.iter().map(|s| s.len()).sum::<usize>()
+        + chains.len().saturating_sub(1) * " → ".len();
+    let mut out = String::with_capacity(total_len);
+    for (i, item) in chains.iter().rev().enumerate() {
+        if i > 0 {
+            out.push_str(" → ");
+        }
+        out.push_str(item);
+    }
+    out
+}
+
 #[derive(PartialEq, Eq)]
 struct ConnectionsCacheKey {
     connections_version: u64,
@@ -462,7 +476,7 @@ impl Render for ConnectionsPageView {
             })
             // QuickRuleDialog with editable payload & real proxy groups
             .when_some(quick_target, |el, qt| {
-                el.child(self.render_quick_rule_dialog(available_groups, qt, cx))
+                el.child(self.render_quick_rule_dialog(available_groups, qt, window, cx))
             })
     }
 }

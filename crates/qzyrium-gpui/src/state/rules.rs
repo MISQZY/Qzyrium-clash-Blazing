@@ -256,6 +256,9 @@ impl AppState {
         position: String,
         cx: &mut Context<Self>,
     ) {
+        if self.quick_rule_saving {
+            return;
+        }
         let Some(active_id) = self.profiles_ui.active_id.clone() else {
             let msg = cx.t("connections", "noActiveProfile");
             self.push_toast(msg, ToastKind::Warning, cx);
@@ -265,6 +268,8 @@ impl AppState {
             self.push_toast(err, ToastKind::Error, cx);
             return;
         }
+        self.quick_rule_saving = true;
+        cx.notify();
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
@@ -303,6 +308,7 @@ impl AppState {
                     .await
             },
             |res, s, cx| {
+                s.quick_rule_saving = false;
                 if let Some(updated) = res {
                     s.upsert_profile_item(updated);
                     let msg = cx.t("connections", "ruleCreated");

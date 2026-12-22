@@ -97,8 +97,9 @@ impl AppState {
                         s.push_toast(msg, ToastKind::Success, cx);
                     }
                     Err(e) => {
+                        let localized = Self::localize_error(&e, cx);
                         let msg =
-                            format!("{} ({})", cx.t("networksettings", "geoUpdateFailed"), e);
+                            format!("{} ({})", cx.t("networksettings", "geoUpdateFailed"), localized);
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
                 }
@@ -227,7 +228,7 @@ impl AppState {
                                                 "coreUpdated",
                                                 &[("version", &new_ver)],
                                             ),
-                                            "failed to persist kernel channel 'local'"
+                                            cx.t("networksettings", "coreLocalPersistFailed")
                                         );
                                         s.push_toast(msg, ToastKind::Warning, cx);
                                     }
@@ -351,8 +352,7 @@ impl AppState {
                                 s.core_installing = false;
                                 if !saved {
                                     s.push_toast(
-                                        "Core channel switched, but failed to persist channel setting"
-                                            .to_string(),
+                                        cx.t("networksettings", "coreChannelPersistFailed"),
                                         ToastKind::Warning,
                                         cx,
                                     );

@@ -86,14 +86,16 @@ impl AppState {
         let (hit_tx, hit_rx) = tokio::sync::oneshot::channel();
         let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel::<(String, Option<PathBuf>)>(32);
 
+        let pending_cleanup = pending.clone();
         tokio.spawn(async move {
             use futures_util::stream::{self, StreamExt};
-            let (cached_hits, to_download) = tokio::task::spawn_blocking({
+            let (cached_hits, to_download, failed_lookup) = match tokio::task::spawn_blocking({
                 let logos_dir = logos_dir.clone();
+                let pending_for_task = pending_cleanup.clone();
                 move || {
                     let mut hits: Vec<(String, PathBuf)> = Vec::new();
                     let mut missing: Vec<String> = Vec::new();
-                    for url in pending {
+                    for url in pending_for_task {
                         let cached = logo_cache_path(&url, &logos_dir);
                         if cached.exists()
                             && std::fs::metadata(&cached)
@@ -109,10 +111,13 @@ impl AppState {
                 }
             })
             .await
-            .unwrap_or_default();
+            {
+                Ok((hits, missing)) => (hits, missing, Vec::new()),
+                Err(_) => (Vec::new(), Vec::new(), pending_cleanup),
+            };
 
             // Phase 1: publish disk hits immediately before downloading missing logos.
-            let _ = hit_tx.send(cached_hits);
+            let _ = hit_tx.send((cached_hits, failed_lookup));
 
             if to_download.is_empty() {
                 return;
@@ -131,9 +136,12 @@ impl AppState {
         });
 
         cx.spawn(async move |this, cx| {
-            if let Ok(hits) = hit_rx.await {
+            if let Ok((hits, failed_lookup)) = hit_rx.await {
                 let _ = this.update(cx, |s, cx| {
                     let changed = !hits.is_empty();
+                    for url in failed_lookup {
+                        s.logo_cache_inflight.remove(&url);
+                    }
                     for (url, path) in hits {
                         s.logo_cache_inflight.remove(&url);
                         s.insert_logo_path(url, path);
@@ -788,7 +796,9 @@ impl AppState {
                 Ok((active, active_yaml, persisted_res))
             },
             move |res, s, cx| {
-                s.profiles_ui.delete_confirm_id = None;
+                if s.profiles_ui.delete_confirm_id.as_deref() == Some(id.as_str()) {
+                    s.profiles_ui.delete_confirm_id = None;
+                }
                 if let Some((active, active_yaml, persisted_res)) = res {
                     let save_err = match persisted_res {
                         Ok((seq, val)) => {
@@ -829,10 +839,11 @@ impl AppState {
                         }
                     }
                     if let Some(err) = save_err {
+                        let localized_err = Self::localize_error(&err, cx);
                         let msg = cx.t_args(
                             "profiles",
                             "activeProfileSaveFailed",
-                            &[("error", &err.to_string())],
+                            &[("error", &localized_err)],
                         );
                         s.push_toast(msg, ToastKind::Warning, cx);
                     } else {
@@ -846,13 +857,16 @@ impl AppState {
     }
 
     pub fn save_profile_item(&mut self, updated: ProfileItem, cx: &mut Context<Self>) {
+        let updated_id = updated.id.clone();
         self.spawn_tokio_ok(
             cx,
             move |services| async move { services.profiles.update_profile_item(updated).await },
-            |res, s, cx| {
+            move |res, s, cx| {
                 if let Some(item) = res {
                     s.upsert_profile_item(item);
-                    s.profiles_ui.info_dialog_id = None;
+                    if s.profiles_ui.info_dialog_id.as_deref() == Some(updated_id.as_str()) {
+                        s.profiles_ui.info_dialog_id = None;
+                    }
                     let msg = cx.t("profiles", "profileSettingsSaved");
                     s.push_toast(msg, ToastKind::Success, cx);
                 }

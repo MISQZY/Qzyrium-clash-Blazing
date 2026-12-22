@@ -114,6 +114,7 @@ fn hash_route_palette(routes: &[Hsla]) -> u64 {
 pub(super) struct StaticOverlayKey {
     proj_bits: [u32; 8],
     globe_version: u64,
+    locale: String,
     highlight_id: Option<String>,
     is_dark: bool,
     origin_color_bits: [u32; 4],
@@ -131,6 +132,7 @@ impl StaticOverlayKey {
         h: f32,
         viewport_w: Pixels,
         globe_version: u64,
+        locale: &str,
         highlight_id: Option<&str>,
         is_dark: bool,
         origin_color: Hsla,
@@ -149,6 +151,7 @@ impl StaticOverlayKey {
                 f32::from(viewport_w).to_bits(),
             ],
             globe_version,
+            locale: locale.to_string(),
             highlight_id: highlight_id.map(str::to_owned),
             is_dark,
             origin_color_bits: hsla_bits(origin_color),
@@ -627,6 +630,7 @@ pub struct GlobeView {
     twinkle_shared: Rc<RefCell<TwinkleSharedState>>,
     twinkle_layer: Entity<GlobeTwinkleLayer>,
     last_globe_version: u64,
+    last_locale: String,
     globe_reveal: Reveal,
     origin_reveal: Reveal,
     route_reveals: HashMap<String, Reveal>,
@@ -744,12 +748,14 @@ impl GlobeView {
             }
 
             let version_changed = this.last_globe_version != next_ver;
+            let locale_changed = this.last_locale != cx.locale();
             let running_changed = this.running != next_running;
             let highlight_changed = this.highlight_route_id.as_deref() != next_highlight;
 
             if !unsuspended
                 && !running_changed
                 && !twinkle_cfg_changed
+                && !locale_changed
                 && (!next_running || (!version_changed && !highlight_changed))
             {
                 return;
@@ -777,7 +783,7 @@ impl GlobeView {
                 return;
             }
 
-            if unsuspended || version_changed || running_changed {
+            if unsuspended || version_changed || running_changed || locale_changed {
                 let next_geom = Arc::new(CachedGlobeGeometry::from_locations(
                     &s.globe_locations,
                     cx.locale(),
@@ -792,6 +798,7 @@ impl GlobeView {
                     now,
                 );
                 this.last_globe_version = next_ver;
+                this.last_locale = cx.locale().to_string();
                 this.geom = next_geom;
             }
             if highlight_changed {
@@ -841,6 +848,7 @@ impl GlobeView {
             twinkle_shared,
             twinkle_layer,
             last_globe_version: globe_version,
+            last_locale: cx.locale().to_string(),
             globe_reveal: Reveal::new(now),
             origin_reveal: Reveal::new(now),
             route_reveals,
@@ -1137,6 +1145,7 @@ impl Render for GlobeView {
         let twinkle_shared = Rc::clone(&self.twinkle_shared);
         let overlay_cache = Rc::clone(&self.overlay_cache);
         let globe_version = self.last_globe_version;
+        let last_locale = self.last_locale.clone();
         let viewport_w = window.viewport_size().width;
 
         let base_canvas = canvas(
@@ -1428,6 +1437,7 @@ impl Render for GlobeView {
                             h,
                             viewport_w,
                             globe_version,
+                            &last_locale,
                             highlight_id.as_deref(),
                             is_dark,
                             origin_color,
@@ -2172,6 +2182,7 @@ mod tests {
             600.0,
             px(1200.0),
             1,
+            "en",
             Some("r1"),
             true,
             origin,
@@ -2186,6 +2197,7 @@ mod tests {
             600.0,
             px(1200.0),
             1,
+            "en",
             Some("r1"),
             true,
             origin,
@@ -2200,6 +2212,7 @@ mod tests {
             600.0,
             px(1200.0),
             2,
+            "en",
             Some("r1"),
             true,
             origin,
@@ -2214,6 +2227,7 @@ mod tests {
             600.0,
             px(1200.0),
             1,
+            "en",
             None,
             true,
             origin,

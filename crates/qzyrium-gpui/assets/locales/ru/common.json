@@ -63,5 +63,6 @@
   "trayRoutingOff": "Выкл",
   "trayRoutingType": "Тип маршрутизации",
   "trayRoutingProxy": "Прокси",
-  "trayOpenApp": "Открыть приложение"
+  "trayOpenApp": "Открыть приложение",
+  "loading": "Загрузка..."
 }

@@ -397,13 +397,7 @@ pub(super) fn render_flat_connection_row(
     } else {
         conn.display_host().to_string()
     };
-    let chain_str = conn
-        .chains
-        .iter()
-        .rev()
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" → ");
+    let chain_str = super::format_chain(&conn.chains);
     let final_target = conn
         .chains
         .first()

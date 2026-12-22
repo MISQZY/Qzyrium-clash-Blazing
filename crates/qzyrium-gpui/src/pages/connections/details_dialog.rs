@@ -345,7 +345,7 @@ pub(super) fn render_connection_details_dialog(
                             ),
                             (
                                 cx.t("connections", "chains"),
-                                conn.chains.join(" <- "),
+                                super::format_chain(&conn.chains),
                                 "chains".into(),
                             ),
                             (
@@ -410,6 +410,7 @@ pub(super) fn render_connection_details_dialog(
                         move |_, _, cx| {
                             st_qr.update(cx, |s, cx| {
                                 s.connections_ui.selected_id = None;
+                                s.connections_ui.selected_snapshot = None;
                                 s.connections_ui.quick_rule_target = Some(qt.clone());
                                 cx.notify();
                             });

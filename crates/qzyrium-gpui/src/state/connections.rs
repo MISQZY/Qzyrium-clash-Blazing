@@ -1,6 +1,7 @@
 //! Live connection snapshots and closing individual, process, or all connections.
 
 use super::{AppState, CoreState, NavTab};
+use crate::i18n::ActiveI18n;
 use gpui::Context;
 use std::sync::Arc;
 
@@ -124,17 +125,28 @@ impl AppState {
 
     pub fn close_connection(&mut self, id: String, cx: &mut Context<Self>) {
         let id_c = id.clone();
-        self.spawn_tokio_default(
+        let session_gen = self.session_gen;
+        self.spawn_tokio(
             cx,
-            move |services| async move {
-                let _ = services.api_client.close_connection(&id_c).await;
-            },
-            move |(), s, cx| {
-                Arc::make_mut(&mut s.connections_ui.items).retain(|c| c.id != id);
-                s.connections_version = s.connections_version.wrapping_add(1);
-                if s.connections_ui.selected_id.as_deref() == Some(&id) {
-                    s.connections_ui.selected_id = None;
-                    s.connections_ui.selected_snapshot = None;
+            move |services| async move { services.api_client.close_connection(&id_c).await },
+            move |res, s, cx| {
+                if s.session_gen != session_gen {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        Arc::make_mut(&mut s.connections_ui.items).retain(|c| c.id != id);
+                        s.connections_version = s.connections_version.wrapping_add(1);
+                        if s.connections_ui.selected_id.as_deref() == Some(&id) {
+                            s.connections_ui.selected_id = None;
+                            s.connections_ui.selected_snapshot = None;
+                        }
+                    }
+                    Err(err) => {
+                        let msg = Self::localize_error(&err, cx);
+                        s.push_toast(msg, super::ToastKind::Error, cx);
+                        s.fetch_connections(cx);
+                    }
                 }
                 cx.notify();
             },
@@ -200,11 +212,12 @@ impl AppState {
                     }
                 }
                 if failed > 0 {
-                    s.push_toast(
-                        format!("{process}: failed to close {failed} connection(s)"),
-                        super::ToastKind::Warning,
-                        cx,
+                    let msg = cx.t_args(
+                        "connections",
+                        "closeProcessFailed",
+                        &[("process", &process), ("failed", &failed.to_string())],
                     );
+                    s.push_toast(msg, super::ToastKind::Warning, cx);
                     s.fetch_connections(cx);
                 }
                 cx.notify();
@@ -213,16 +226,27 @@ impl AppState {
     }
 
     pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
-        self.spawn_tokio_default(
+        let session_gen = self.session_gen;
+        self.spawn_tokio(
             cx,
-            |services| async move {
-                let _ = services.api_client.close_all_connections().await;
-            },
-            |(), s, cx| {
-                s.connections_ui.items = Arc::default();
-                s.connections_ui.selected_id = None;
-                s.connections_ui.selected_snapshot = None;
-                s.connections_version = s.connections_version.wrapping_add(1);
+            |services| async move { services.api_client.close_all_connections().await },
+            move |res, s, cx| {
+                if s.session_gen != session_gen {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        s.connections_ui.items = Arc::default();
+                        s.connections_ui.selected_id = None;
+                        s.connections_ui.selected_snapshot = None;
+                        s.connections_version = s.connections_version.wrapping_add(1);
+                    }
+                    Err(err) => {
+                        let msg = Self::localize_error(&err, cx);
+                        s.push_toast(msg, super::ToastKind::Error, cx);
+                        s.fetch_connections(cx);
+                    }
+                }
                 cx.notify();
             },
         );

@@ -327,12 +327,13 @@ impl AppState {
             .clamp(1, 10) as u32;
         if auto_restart && self.core_restart_attempts < max_attempts {
             self.core_restart_attempts += 1;
+            let session_gen = self.session_gen;
             let delay_secs = self.settings["general"]["coreRestartDelaySeconds"]
                 .as_u64()
                 .unwrap_or(5)
                 .clamp(1, 60);
-            self.spawn_after(cx, std::time::Duration::from_secs(delay_secs), |s, cx| {
-                if s.core_status == CoreState::Error && !s.busy {
+            self.spawn_after(cx, std::time::Duration::from_secs(delay_secs), move |s, cx| {
+                if s.session_gen == session_gen && s.core_status == CoreState::Error && !s.busy {
                     s.restart_kernel(cx);
                 }
             });
@@ -343,8 +344,9 @@ impl AppState {
         if self.core_restart_attempts == 0 {
             return;
         }
-        self.spawn_after(cx, std::time::Duration::from_secs(60), |s, _| {
-            if s.core_status == CoreState::Running {
+        let session_gen = self.session_gen;
+        self.spawn_after(cx, std::time::Duration::from_secs(60), move |s, _| {
+            if s.session_gen == session_gen && s.core_status == CoreState::Running {
                 s.core_restart_attempts = 0;
             }
         });
@@ -526,39 +528,46 @@ impl AppState {
             cx,
             move |services| async move {
                 let mut persisted: Option<(u64, Value)> = None;
+                let mut persist_err: Option<String> = None;
                 if auto_enable_proxy {
-                    persisted = super::settings::write_settings_via_queue(
+                    match super::settings::write_settings_via_queue(
                         &write_tx,
                         json!({ "sysProxy": { "enable": true } }),
                     )
                     .await
-                    .ok();
+                    {
+                        Ok(p) => persisted = Some(p),
+                        Err(e) => persist_err = Some(e.to_string()),
+                    }
                 }
                 if starting {
                     let start_res = services.hooks.start_core().await;
-                    if start_res.is_err() && auto_enable_proxy {
+                    if start_res.is_err() && auto_enable_proxy && persisted.is_some() {
                         let _ = super::settings::write_settings_via_queue(
                             &write_tx,
                             json!({ "sysProxy": { "enable": false } }),
                         )
                         .await;
                     }
-                    start_res.map(|()| persisted)
+                    start_res.map(|()| (persisted, persist_err))
                 } else {
-                    services.hooks.stop_core().await.map(|()| None)
+                    services.hooks.stop_core().await.map(|()| (None, None))
                 }
             },
             move |res, s, cx| {
                 s.busy = false;
                 match res {
-                    Ok(persisted) => {
+                    Ok((persisted, persist_err)) => {
                         if starting {
                             if let Some((seq, val)) = persisted {
                                 s.apply_persisted_settings(seq, val);
-                            }
-                            if auto_enable_proxy {
-                                s.sys_proxy_enabled = true;
-                                s.settings["sysProxy"]["enable"] = json!(true);
+                                if auto_enable_proxy {
+                                    s.sys_proxy_enabled = true;
+                                    s.settings["sysProxy"]["enable"] = json!(true);
+                                }
+                            } else if let Some(err) = persist_err {
+                                let localized = Self::localize_error(&anyhow::anyhow!(err), cx);
+                                s.push_toast(localized, ToastKind::Warning, cx);
                             }
                             s.on_core_started(cx);
                         } else {
@@ -683,7 +692,8 @@ impl AppState {
                         s.recompute_globe_locations(cx);
                     }
                     Err(e) => {
-                        let msg = cx.t_args("app", "reloadFailed", &[("error", &e.to_string())]);
+                        let localized = Self::localize_error(&e, cx);
+                        let msg = cx.t_args("app", "reloadFailed", &[("error", &localized)]);
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
                 }
