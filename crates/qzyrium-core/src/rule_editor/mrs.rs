@@ -5,10 +5,11 @@
 use super::matcher::{eval_rule_with_providers, NormalizedQuery};
 use super::parser::{split_rule_fields, split_rule_line};
 use serde_yaml::Value as YamlValue;
+use crate::atomic::resolve_safe_provider_path;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 const MRS_MAGIC: &[u8; 4] = b"MRS\x01";
 const MRS_BEHAVIOR_DOMAIN: u8 = 0;
@@ -668,40 +669,6 @@ fn build_text_provider(behavior: &str, items: Vec<String>) -> RuleProviderSet {
             RuleProviderSet::Classical(parsed)
         }
     }
-}
-
-fn resolve_safe_provider_path(base_dir: &Path, raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let p = Path::new(trimmed);
-    if p.is_absolute() {
-        return None;
-    }
-    let mut clean = PathBuf::new();
-    for comp in p.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(part) => clean.push(part),
-            _ => return None,
-        }
-    }
-    if clean.as_os_str().is_empty() {
-        return None;
-    }
-    let candidate = base_dir.join(clean);
-    // Reject symlinks/reparse points and verify canonical confinement inside base_dir.
-    let link_meta = std::fs::symlink_metadata(&candidate).ok()?;
-    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
-        return None;
-    }
-    let canon_base = std::fs::canonicalize(base_dir).ok()?;
-    let canon_target = std::fs::canonicalize(&candidate).ok()?;
-    if !canon_target.starts_with(&canon_base) {
-        return None;
-    }
-    Some(canon_target)
 }
 
 fn match_domain_pattern(domain: &str, raw_pattern: &str) -> bool {

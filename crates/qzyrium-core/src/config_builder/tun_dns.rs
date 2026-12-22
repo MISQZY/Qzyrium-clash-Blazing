@@ -383,7 +383,7 @@ fn apply_resilient_dns(doc: &mut Json, tun: &Json) {
                 .collect()
         })
         .filter(|v: &Vec<String>| !v.is_empty())
-        .unwrap_or_else(|| vec!["77.88.8.8".to_string()]);
+        .unwrap_or_else(|| vec![crate::constants::DEFAULT_FALLBACK_DNS.to_string()]);
     if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
         for key in ["nameserver", "default-nameserver", "proxy-server-nameserver"] {
             let ns = dns_map.entry(key.to_string()).or_insert_with(|| json!([]));

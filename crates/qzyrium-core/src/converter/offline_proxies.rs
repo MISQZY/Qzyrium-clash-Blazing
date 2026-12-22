@@ -62,40 +62,21 @@ fn insert_proxy_node(
 }
 
 fn load_confined_provider_proxies(mihomo_run_dir: &Path, rel_path: &str) -> Vec<Value> {
-    if mihomo_run_dir.as_os_str().is_empty() {
-        return Vec::new();
-    }
-    let rel = Path::new(rel_path);
-    let has_traversal = rel.is_absolute()
-        || rel.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        });
-    if has_traversal {
-        return Vec::new();
-    }
-    let candidate = mihomo_run_dir.join(rel);
-    let confined = match (
-        std::fs::canonicalize(mihomo_run_dir),
-        std::fs::canonicalize(&candidate),
-    ) {
-        (Ok(base), Ok(target)) => target.starts_with(&base),
-        _ => false,
-    };
-    if !confined {
-        return Vec::new();
-    }
-    let Ok(meta) = std::fs::metadata(&candidate) else {
+    let Some(canon_target) = crate::atomic::resolve_safe_provider_path(mihomo_run_dir, rel_path)
+    else {
         return Vec::new();
     };
-    if meta.len() > 8 * 1024 * 1024 {
+    let Ok(file) = std::fs::File::open(&canon_target) else {
+        return Vec::new();
+    };
+    let max_bytes = crate::constants::MAX_OFFLINE_PROVIDER_BYTES;
+    let mut buf = Vec::new();
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, max_bytes + 1), &mut buf).is_err()
+        || (buf.len() as u64) > max_bytes
+    {
         return Vec::new();
     }
-    let Ok(raw) = std::fs::read_to_string(&candidate) else {
+    let Ok(raw) = String::from_utf8(buf) else {
         return Vec::new();
     };
     let Ok(mut parsed) = crate::config_builder::parse_yaml_to_json(&raw) else {

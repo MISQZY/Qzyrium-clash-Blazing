@@ -35,6 +35,7 @@ flate2 = "1.1"
 maxminddb = "0.24"
 rfd = "0.15"
 open = "5"
+windows = "0.58"
 qzyrium-core = { path = "crates/qzyrium-core", default-features = false }
 qzyrium-service = { path = "crates/qzyrium-service" }
 qzyrium-gpui = { path = "crates/qzyrium-gpui" }

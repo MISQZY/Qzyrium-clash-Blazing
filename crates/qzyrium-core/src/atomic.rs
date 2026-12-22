@@ -2,8 +2,46 @@ use anyhow::{bail, Context, Result};
 use ring::digest::{digest, Context as DigestContext, SHA256};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tempfile::NamedTempFile;
+
+/// Resolve a relative provider file path strictly confined inside `base_dir`,
+/// rejecting absolute paths, `..` traversal, symlinks/reparse points, and non-regular files.
+pub fn resolve_safe_provider_path(base_dir: &Path, raw: &str) -> Option<PathBuf> {
+    if base_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return None;
+    }
+    let mut clean = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(part) => clean.push(part),
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return None;
+    }
+    let candidate = base_dir.join(clean);
+    let link_meta = fs::symlink_metadata(&candidate).ok()?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return None;
+    }
+    let canon_base = fs::canonicalize(base_dir).ok()?;
+    let canon_target = fs::canonicalize(&candidate).ok()?;
+    if !canon_target.starts_with(&canon_base) {
+        return None;
+    }
+    Some(canon_target)
+}
 
 /// Compute lowercase hex-encoded SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {

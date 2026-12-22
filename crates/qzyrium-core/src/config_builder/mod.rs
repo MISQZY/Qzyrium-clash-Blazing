@@ -220,7 +220,7 @@ impl ActiveConfigBuilder {
                         "strictRoute": true,
                         "dnsHijack": ["any:53", "tcp://any:53"],
                         "resilientDns": false,
-                        "fallbackDns": ["77.88.8.8"],
+                        "fallbackDns": [crate::constants::DEFAULT_FALLBACK_DNS],
                         "ipv6": false,
                         "mtu": 9000
                     }
@@ -464,7 +464,7 @@ impl ActiveConfigBuilder {
         if kernel["mirrorRuleProviders"].as_bool().unwrap_or(false) {
             let raw_mirror = kernel["coreDownloadMirror"].as_str().unwrap_or("").trim();
             let mirror_opt = if raw_mirror.is_empty() {
-                Some("https://ghfast.top")
+                Some(crate::constants::DEFAULT_GH_MIRROR)
             } else if crate::settings::validate_mirror_url(raw_mirror).is_ok() {
                 Some(raw_mirror)
             } else {
