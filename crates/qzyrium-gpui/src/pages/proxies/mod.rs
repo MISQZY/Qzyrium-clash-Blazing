@@ -14,8 +14,8 @@ use crate::components::toolbar::{
     search_toolbar, toolbar_btn, toolbar_btn_el, toolbar_checkbox_pill,
 };
 use crate::components::{
-    app_tooltip, card_frame, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing,
-    pulse_alpha, reduced_motion, stable_label, tour_target_probe,
+    app_tooltip, card_frame, content_viewport_size, cubic_bezier, empty_state, lucide_icon,
+    page_heading, page_spacing_for, pulse_alpha, reduced_motion, stable_label, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, ProxySortMode};
@@ -775,16 +775,19 @@ impl ProxiesPageView {
 
 impl Render for ProxiesPageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (padding, gap) = page_spacing(window);
+        let content_w = content_viewport_size(self.state.read(cx), window).width;
+        let (padding, gap) = page_spacing_for(content_w);
         let p = cx.palette().clone();
 
-        // Adaptive column count for small, standard, and large screens (1..4 columns).
-        let vp_w = window.viewport_size().width;
-        let columns: usize = if vp_w >= px(1620.0) {
+        // Adaptive column count from actual available list width (1..5 columns).
+        let list_w = f32::from(content_w) - 2.0 * f32::from(padding) - crate::components::SCROLLBAR_GUTTER;
+        let columns: usize = if list_w >= 1520.0 {
+            5
+        } else if list_w >= 1140.0 {
             4
-        } else if vp_w >= px(1180.0) {
+        } else if list_w >= 780.0 {
             3
-        } else if vp_w >= px(640.0) {
+        } else if list_w >= 480.0 {
             2
         } else {
             1
@@ -895,6 +898,7 @@ impl Render for ProxiesPageView {
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.0))
                     .min_h(px(0.0))
                     .flex()
                     .flex_col()
@@ -922,6 +926,7 @@ impl Render for ProxiesPageView {
                             div()
                                 .relative()
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .min_h(px(0.0))
                                 .w_full()
                                 .overflow_hidden()

@@ -49,9 +49,10 @@ pub(super) fn render_service_check_dialog(
         "service-check-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(540.0), 14.0, px(20.0), px(14.0))
-            .max_h((window.viewport_size().height - px(32.0)).min(px(600.0)))
+            .max_h_full()
             .child(dialog_header(
                 div()
+                    .min_w(px(0.0))
                     .flex()
                     .flex_col()
                     .gap(px(3.0))
@@ -60,14 +61,15 @@ pub(super) fn render_service_check_dialog(
                             .text_base()
                             .font_semibold()
                             .text_color(p.foreground)
+                            .truncate()
                             .child(cx.t("proxies", "checkServices")),
                     )
                     .child(
                         div()
+                            .min_w(px(0.0))
                             .text_xs()
                             .text_color(p.primary)
                             .overflow_hidden()
-                            .whitespace_nowrap()
                             .child(render_emoji_text(&node, &emoji_paths, 13.0)),
                     ),
                 dialog_close_btn(&p, "svc-check-close", move |cx| {
@@ -165,6 +167,8 @@ pub(super) fn render_service_check_dialog(
                                 )
                                 .child(
                                     div()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
                                         .text_size(px(11.0))
                                         .text_color(p.muted_foreground)
                                         .child(render_emoji_text(&loc, &emoji_paths, 13.0)),
@@ -222,8 +226,8 @@ pub(super) fn render_service_check_dialog(
                 div()
                     .id("svc-results-scroll")
                     .flex_1()
-                    .min_h(px(160.0))
-                    .max_h(px(340.0))
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
                     .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()
@@ -271,6 +275,7 @@ pub(super) fn render_service_check_dialog(
                             });
 
                             div()
+                                .flex_shrink_0()
                                 .w_full()
                                 .overflow_hidden()
                                 .px(px(12.0))
@@ -360,6 +365,8 @@ pub(super) fn render_service_check_dialog(
                 let recheck_lbl = cx.t("rules", "refresh");
                 let recheck_btn = div()
                     .id("svc-recheck-btn")
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .px(px(12.0))
                     .py(px(7.0))
                     .rounded(px(10.0))

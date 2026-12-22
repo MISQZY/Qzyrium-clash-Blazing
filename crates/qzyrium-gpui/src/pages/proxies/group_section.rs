@@ -299,11 +299,13 @@ pub(super) fn render_proxy_list_row(
                                         .gap(px(2.0))
                                         .child(
                                             div()
+                                                .min_w(px(0.0))
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(8.0))
                                                 .child(
                                                     div()
+                                                        .min_w(px(0.0))
                                                         .text_sm()
                                                         .font_semibold()
                                                         .text_color(p_c.foreground)
@@ -316,6 +318,8 @@ pub(super) fn render_proxy_list_row(
                                                 )
                                                 .child(
                                                     div()
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .px(px(6.0))
                                                         .py(px(1.5))
                                                         .rounded(px(6.0))
@@ -349,6 +353,7 @@ pub(super) fn render_proxy_list_row(
                             let grp_busy = is_testing || testing_all;
                             let disabled = grp_busy || *empty;
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
@@ -358,6 +363,8 @@ pub(super) fn render_proxy_list_row(
                                             .id(SharedString::from(format!(
                                                 "test-group-{copy_idx}-{gname_test}"
                                             )))
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
                                             .px(px(11.0))
                                             .h(px(32.0))
                                             .rounded_full()
