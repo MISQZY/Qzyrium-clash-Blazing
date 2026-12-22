@@ -204,10 +204,8 @@ impl SettingsPageView {
                                                         .id("settings-reset-confirm")
                                                         .h(px(30.0))
                                                         .px(px(10.0))
-                                                        .rounded(px(8.0))
-                                                        .bg(crate::theme::mix_hsla(p.destructive, 0.18, p.card))
-                                                        .border_1()
-                                                        .border_color(p.destructive.opacity(0.45))
+                                                        .rounded(px(10.0))
+                                                        .bg(crate::theme::mix_hsla(p.destructive, 0.14, p.card))
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(6.0))
@@ -218,7 +216,7 @@ impl SettingsPageView {
                                                         .hover(move |st| {
                                                             st.bg(crate::theme::mix_hsla(
                                                                 p.destructive,
-                                                                0.30,
+                                                                0.22,
                                                                 p.card,
                                                             ))
                                                         })
@@ -283,11 +281,10 @@ impl SettingsPageView {
                                                 div()
                                                     .flex()
                                                     .flex_shrink_0()
-                                                    .p(px(2.0))
-                                                    .rounded(px(8.0))
-                                                    .bg(p.muted.opacity(0.75))
-                                                    .border_1()
-                                                    .border_color(p.border.opacity(0.8))
+                                                    .p(px(3.0))
+                                                    .gap(px(3.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(p.muted.opacity(0.72))
                                                     .child(mode_card(
                                                         &p,
                                                         "cm-sysproxy",
@@ -336,7 +333,7 @@ impl SettingsPageView {
                                             .px(px(16.0))
                                             .py(px(13.0))
                                             .border_b_1()
-                                            .border_color(p.border)
+                                            .border_color(p.foreground.opacity(0.06))
                                             .flex()
                                             .flex_col()
                                             .gap(px(3.0))
@@ -368,10 +365,10 @@ impl SettingsPageView {
                                             .w_full()
                                             .px(px(16.0))
                                             .py(px(11.0))
-                                            .when(idx > 0, |row| row.border_t_1().border_color(p.border))
-                                            .when(idx + 1 == network_row_count, |row| row.rounded_b(px(11.0)))
+                                            .when(idx > 0, |row| row.border_t_1().border_color(p.foreground.opacity(0.06)))
+                                            .when(idx + 1 == network_row_count, |row| row.rounded_b(px(13.0)))
                                             .hover(move |st| {
-                                                st.bg(crate::theme::mix_hsla(p_row_h.muted, 0.35, p_row_h.card))
+                                                st.bg(p_row_h.muted.opacity(0.35))
                                             })
                                             .flex()
                                             .items_center()
