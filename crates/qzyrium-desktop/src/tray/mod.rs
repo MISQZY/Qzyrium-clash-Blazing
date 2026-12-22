@@ -22,6 +22,13 @@ pub enum TrayAction {
         width: f64,
         height: f64,
     },
+    HoverMove {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    HoverLeave,
     HidePopup,
     ToggleVpn,
     RestartCore,
@@ -429,30 +436,78 @@ impl TrayController {
         let hover_flag = self.popup_on_left_click.clone();
         std::thread::spawn(move || {
             let receiver = TrayIconEvent::receiver();
+            #[cfg(windows)]
+            let mut last_move_sent: Option<std::time::Instant> = None;
+            let event_rect = |position: tray_icon::dpi::PhysicalPosition<f64>,
+                              rect: tray_icon::Rect|
+             -> (f64, f64, f64, f64) {
+                if rect.size.width > 0 && rect.size.height > 0 {
+                    (
+                        rect.position.x,
+                        rect.position.y,
+                        rect.size.width as f64,
+                        rect.size.height as f64,
+                    )
+                } else {
+                    (position.x, position.y, 1.0, 1.0)
+                }
+            };
             while let Ok(ev) = receiver.recv() {
                 match ev {
                     // Hover enter over tray icon -> open compact control window when trayHoverMode == "window" (Windows only)
                     TrayIconEvent::Enter { position, rect, .. } => {
                         if cfg!(windows) && hover_flag.load(Ordering::Relaxed) {
-                            let (x, y, w, h) = if rect.size.width > 0 && rect.size.height > 0 {
-                                (
-                                    rect.position.x,
-                                    rect.position.y,
-                                    rect.size.width as f64,
-                                    rect.size.height as f64,
-                                )
-                            } else {
-                                (position.x, position.y, 1.0, 1.0)
-                            };
+                            #[cfg(windows)]
+                            {
+                                last_move_sent = Some(std::time::Instant::now());
+                            }
+                            let (x, y, width, height) = event_rect(position, rect);
                             if tx_click
                                 .send(TrayAction::HoverEnter {
                                     x,
                                     y,
-                                    width: w,
-                                    height: h,
+                                    width,
+                                    height,
                                 })
                                 .is_err()
                             {
+                                break;
+                            }
+                        }
+                    }
+                    // Work around tray-icon 0.27.0 leaving `entered = true` if only one WM_MOUSEMOVE
+                    // arrived before the cursor left: throttled Move events still drive hover open.
+                    TrayIconEvent::Move { position, rect, .. } => {
+                        #[cfg(windows)]
+                        if hover_flag.load(Ordering::Relaxed) {
+                            let now = std::time::Instant::now();
+                            let allow = last_move_sent.is_none_or(|t| {
+                                now.duration_since(t) >= std::time::Duration::from_millis(40)
+                            });
+                            if allow {
+                                last_move_sent = Some(now);
+                                let (x, y, width, height) = event_rect(position, rect);
+                                if tx_click
+                                    .send(TrayAction::HoverMove {
+                                        x,
+                                        y,
+                                        width,
+                                        height,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        let _ = (position, rect);
+                    }
+                    TrayIconEvent::Leave { .. } => {
+                        #[cfg(windows)]
+                        if hover_flag.load(Ordering::Relaxed) {
+                            last_move_sent = None;
+                            if tx_click.send(TrayAction::HoverLeave).is_err() {
                                 break;
                             }
                         }

@@ -1,11 +1,146 @@
 const POPUP_MARGIN: f32 = 8.0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LogicalRect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverZoneHit {
+    Popup,
+    Icon,
+    Bridge,
+    Outside,
+}
+
+pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64, pad: f64) -> bool {
+    rw > 0.0
+        && rh > 0.0
+        && px >= rx - pad
+        && px <= rx + rw + pad
+        && py >= ry - pad
+        && py <= ry + rh + pad
+}
+
+/// Classify cursor position relative to the tray icon, popup window, and a tight
+/// trapezoid safe-aim bridge strictly between their facing edges.
+///
+/// Crucially, the bridge stays narrowed to `[ix0 - icon_tol, ix1 + icon_tol]`
+/// inside the taskbar strip so hovering neighboring tray icons always yields `Outside`.
+pub fn classify_hover_zone(
+    cx: f64,
+    cy: f64,
+    icon: PhysicalRect,
+    popup: PhysicalRect,
+    scale: f64,
+    icon_present: bool,
+) -> HoverZoneHit {
+    let s = scale.max(1.0);
+    let popup_tol = 3.0 * s;
+    let icon_tol = 1.5 * s;
+    let margin_phys = f64::from(POPUP_MARGIN) * s;
+
+    if point_in_rect(
+        cx,
+        cy,
+        popup.x,
+        popup.y,
+        popup.width,
+        popup.height,
+        popup_tol,
+    ) {
+        return HoverZoneHit::Popup;
+    }
+
+    if icon.width <= 0.0 || icon.height <= 0.0 {
+        return HoverZoneHit::Outside;
+    }
+
+    if icon_present && point_in_rect(cx, cy, icon.x, icon.y, icon.width, icon.height, icon_tol) {
+        return HoverZoneHit::Icon;
+    }
+
+    if popup.width <= 0.0 || popup.height <= 0.0 {
+        return HoverZoneHit::Outside;
+    }
+
+    let (ix0, iy0) = (icon.x, icon.y);
+    let (ix1, iy1) = (icon.x + icon.width, icon.y + icon.height);
+    let (px0, py0) = (popup.x, popup.y);
+    let (px1, py1) = (popup.x + popup.width, popup.y + popup.height);
+
+    // Popup above icon
+    if py1 <= iy0 + icon_tol && cy >= py1 - popup_tol && cy < iy0 {
+        let anchor = (py1 + margin_phys).min(iy0);
+        let t = if cy >= anchor || anchor <= py1 {
+            0.0
+        } else {
+            ((anchor - cy) / (anchor - py1)).clamp(0.0, 1.0)
+        };
+        let left = ix0 + (px0 - ix0) * t - icon_tol;
+        let right = ix1 + (px1 - ix1) * t + icon_tol;
+        if cx >= left && cx <= right {
+            return HoverZoneHit::Bridge;
+        }
+    }
+
+    // Popup below icon
+    if py0 >= iy1 - icon_tol && cy > iy1 && cy <= py0 + popup_tol {
+        let anchor = (py0 - margin_phys).max(iy1);
+        let t = if cy <= anchor || py0 <= anchor {
+            0.0
+        } else {
+            ((cy - anchor) / (py0 - anchor)).clamp(0.0, 1.0)
+        };
+        let left = ix0 + (px0 - ix0) * t - icon_tol;
+        let right = ix1 + (px1 - ix1) * t + icon_tol;
+        if cx >= left && cx <= right {
+            return HoverZoneHit::Bridge;
+        }
+    }
+
+    // Popup right of icon
+    if px0 >= ix1 - icon_tol && cx > ix1 && cx <= px0 + popup_tol {
+        let anchor = (px0 - margin_phys).max(ix1);
+        let t = if cx <= anchor || px0 <= anchor {
+            0.0
+        } else {
+            ((cx - anchor) / (px0 - anchor)).clamp(0.0, 1.0)
+        };
+        let top = iy0 + (py0 - iy0) * t - icon_tol;
+        let bottom = iy1 + (py1 - iy1) * t + icon_tol;
+        if cy >= top && cy <= bottom {
+            return HoverZoneHit::Bridge;
+        }
+    }
+
+    // Popup left of icon
+    if px1 <= ix0 + icon_tol && cx >= px1 - popup_tol && cx < ix0 {
+        let anchor = (px1 + margin_phys).min(ix0);
+        let t = if cx >= anchor || anchor <= px1 {
+            0.0
+        } else {
+            ((anchor - cx) / (anchor - px1)).clamp(0.0, 1.0)
+        };
+        let top = iy0 + (py0 - iy0) * t - icon_tol;
+        let bottom = iy1 + (py1 - iy1) * t + icon_tol;
+        if cy >= top && cy <= bottom {
+            return HoverZoneHit::Bridge;
+        }
+    }
+
+    HoverZoneHit::Outside
 }
 
 /// Ported 1-to-1 from `QzyriumVPN/src/main/utils/tray-popup-position.ts`.
@@ -71,17 +206,27 @@ pub fn compute_tray_popup_position(
 
 #[cfg(windows)]
 pub mod win_hover {
-    use super::LogicalRect;
+    pub use super::point_in_rect;
+    use super::{LogicalRect, PhysicalRect};
     use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, SystemParametersInfoW, SPI_GETWORKAREA,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        GetCursorPos, GetWindowRect, IsWindowVisible, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, HWND_TOPMOST, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
 
-    // `Win32_UI_HiDpi` is not enabled in `crates/qzyrium-desktop/Cargo.toml` (`--locked`).
+    // `Win32_UI_HiDpi` and `Win32_Graphics_Gdi` are not enabled in
+    // `crates/qzyrium-desktop/Cargo.toml` (`--locked`).
     #[link(name = "user32")]
     extern "system" {
         fn GetDpiForSystem() -> u32;
+        fn RedrawWindow(
+            hwnd: isize,
+            lprc_update: *const core::ffi::c_void,
+            hrgn_update: *mut core::ffi::c_void,
+            flags: u32,
+        ) -> i32;
     }
 
     pub fn system_scale_factor() -> f32 {
@@ -209,32 +354,80 @@ pub mod win_hover {
         }
     }
 
-    pub fn window_rect_physical(window: &gpui::Window) -> Option<(f64, f64, f64, f64)> {
+    pub fn window_hwnd(window: &gpui::Window) -> Option<isize> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::Win32(raw) = handle.as_raw() else {
             return None;
         };
+        Some(raw.hwnd.get())
+    }
+
+    pub fn hwnd_rect_physical(hwnd_raw: isize) -> Option<PhysicalRect> {
+        if hwnd_raw == 0 {
+            return None;
+        }
         let mut r = RECT::default();
-        if unsafe { GetWindowRect(HWND(raw.hwnd.get() as *mut _), &mut r) }.is_ok() {
-            Some((
-                r.left as f64,
-                r.top as f64,
-                (r.right - r.left) as f64,
-                (r.bottom - r.top) as f64,
-            ))
+        if unsafe { GetWindowRect(HWND(hwnd_raw as *mut _), &mut r) }.is_ok() {
+            Some(PhysicalRect {
+                x: r.left as f64,
+                y: r.top as f64,
+                width: (r.right - r.left) as f64,
+                height: (r.bottom - r.top) as f64,
+            })
         } else {
             None
         }
     }
 
-    pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64, pad: f64) -> bool {
-        rw > 0.0
-            && rh > 0.0
-            && px >= rx - pad
-            && px <= rx + rw + pad
-            && py >= ry - pad
-            && py <= ry + rh + pad
+    pub fn is_hwnd_visible(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return false;
+        }
+        unsafe { IsWindowVisible(HWND(hwnd_raw as *mut _)).as_bool() }
+    }
+
+    pub fn hide_popup_hwnd(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd_raw as *mut _), SW_HIDE);
+        }
+    }
+
+    pub fn position_and_show_popup(hwnd_raw: isize, x: i32, y: i32) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        const RDW_INVALIDATE: u32 = 0x0001;
+        const RDW_UPDATENOW: u32 = 0x0100;
+        unsafe {
+            let hwnd = HWND(hwnd_raw as *mut _);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = RedrawWindow(
+                hwnd_raw,
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_UPDATENOW,
+            );
+        }
+    }
+
+    pub fn mouse_buttons_down() -> (bool, bool) {
+        unsafe {
+            let l_down = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0;
+            let r_down = GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
+            (l_down, r_down)
+        }
     }
 }
 
@@ -307,5 +500,138 @@ mod tests {
             400.0,
         );
         assert_eq!(y_fly, 492.0);
+    }
+
+    #[test]
+    fn classify_hover_zone_bottom_taskbar_and_neighbors() {
+        // Bottom taskbar: work area ends at y=1032, taskbar strip 1032..1080, icon at 1700..1724, 1044..1068
+        // Popup bottom at 1032 - 8 = 1024 (248x266 -> x=1588..1836, y=758..1024)
+        let icon = PhysicalRect {
+            x: 1700.0,
+            y: 1044.0,
+            width: 24.0,
+            height: 24.0,
+        };
+        let popup = PhysicalRect {
+            x: 1588.0,
+            y: 758.0,
+            width: 248.0,
+            height: 266.0,
+        };
+
+        // Inside icon and popup
+        assert_eq!(
+            classify_hover_zone(1712.0, 1056.0, icon, popup, 1.0, true),
+            HoverZoneHit::Icon
+        );
+        assert_eq!(
+            classify_hover_zone(1712.0, 900.0, icon, popup, 1.0, true),
+            HoverZoneHit::Popup
+        );
+
+        // Neighboring tray icons left and right must be Outside (even close!)
+        assert_eq!(
+            classify_hover_zone(1690.0, 1056.0, icon, popup, 1.0, true),
+            HoverZoneHit::Outside
+        );
+        assert_eq!(
+            classify_hover_zone(1734.0, 1056.0, icon, popup, 1.0, true),
+            HoverZoneHit::Outside
+        );
+
+        // Taskbar top padding strip directly under popup but over neighboring icon must be Outside
+        assert_eq!(
+            classify_hover_zone(1650.0, 1038.0, icon, popup, 1.0, true),
+            HoverZoneHit::Outside
+        );
+        assert_eq!(
+            classify_hover_zone(1780.0, 1038.0, icon, popup, 1.0, true),
+            HoverZoneHit::Outside
+        );
+
+        // Directly between icon top and popup bottom is Bridge
+        assert_eq!(
+            classify_hover_zone(1712.0, 1030.0, icon, popup, 1.0, true),
+            HoverZoneHit::Bridge
+        );
+        // Diagonal move right under popup edge toward top corners stays inside trapezoid bridge
+        // (y=1028 is outside popup_tol=3px below py1=1024, t=0.5 -> x in [1642.5, 1781.5]).
+        assert_eq!(
+            classify_hover_zone(1660.0, 1028.0, icon, popup, 1.0, true),
+            HoverZoneHit::Bridge
+        );
+        // Far outside
+        assert_eq!(
+            classify_hover_zone(1500.0, 900.0, icon, popup, 1.0, true),
+            HoverZoneHit::Outside
+        );
+
+        // Closed overflow flyout (icon_present = false): icon itself is Outside,
+        // gap bridge still keeps popup alive during icon->popup transit, popup stays Popup.
+        assert_eq!(
+            classify_hover_zone(1712.0, 1056.0, icon, popup, 1.0, false),
+            HoverZoneHit::Outside
+        );
+        assert_eq!(
+            classify_hover_zone(1712.0, 1030.0, icon, popup, 1.0, false),
+            HoverZoneHit::Bridge
+        );
+        assert_eq!(
+            classify_hover_zone(1712.0, 900.0, icon, popup, 1.0, false),
+            HoverZoneHit::Popup
+        );
+    }
+
+    #[test]
+    fn classify_hover_zone_top_left_right_and_hidpi() {
+        // Top taskbar: popup below icon
+        let icon_top = PhysicalRect { x: 1000.0, y: 8.0, width: 24.0, height: 24.0 };
+        let popup_below = PhysicalRect { x: 888.0, y: 48.0, width: 248.0, height: 266.0 };
+        assert_eq!(
+            classify_hover_zone(1012.0, 40.0, icon_top, popup_below, 1.0, true),
+            HoverZoneHit::Bridge
+        );
+        assert_eq!(
+            classify_hover_zone(930.0, 36.0, icon_top, popup_below, 1.0, true),
+            HoverZoneHit::Outside
+        );
+
+        // Left taskbar: popup right of icon
+        let icon_left = PhysicalRect { x: 16.0, y: 500.0, width: 24.0, height: 24.0 };
+        let popup_right = PhysicalRect { x: 72.0, y: 379.0, width: 248.0, height: 266.0 };
+        assert_eq!(
+            classify_hover_zone(55.0, 512.0, icon_left, popup_right, 1.0, true),
+            HoverZoneHit::Bridge
+        );
+        assert_eq!(
+            classify_hover_zone(50.0, 440.0, icon_left, popup_right, 1.0, true),
+            HoverZoneHit::Outside
+        );
+
+        // Right taskbar: popup left of icon
+        let icon_right = PhysicalRect { x: 1872.0, y: 500.0, width: 24.0, height: 24.0 };
+        let popup_left = PhysicalRect { x: 1600.0, y: 379.0, width: 248.0, height: 266.0 };
+        assert_eq!(
+            classify_hover_zone(1858.0, 512.0, icon_right, popup_left, 1.0, true),
+            HoverZoneHit::Bridge
+        );
+        assert_eq!(
+            classify_hover_zone(1865.0, 440.0, icon_right, popup_left, 1.0, true),
+            HoverZoneHit::Outside
+        );
+
+        // High DPI (scale = 1.5)
+        let icon_hd = PhysicalRect { x: 1700.0, y: 1044.0, width: 36.0, height: 36.0 };
+        let popup_hd = PhysicalRect { x: 1532.0, y: 621.0, width: 372.0, height: 399.0 };
+        // At 1.5x, margin_phys = 12px (anchor = 1032), popup_tol = 4.5px, icon_tol = 2.25px
+        assert_eq!(
+            classify_hover_zone(1718.0, 1026.0, icon_hd, popup_hd, 1.5, true),
+            HoverZoneHit::Bridge
+        );
+        // Neighboring icon 10px away must still be Outside
+        assert_eq!(
+            classify_hover_zone(1688.0, 1062.0, icon_hd, popup_hd, 1.5, true),
+            HoverZoneHit::Outside
+        );
     }
 }

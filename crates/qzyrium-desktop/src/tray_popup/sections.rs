@@ -3,7 +3,7 @@ use gpui::prelude::*;
 use gpui::{div, px, Context, SharedString};
 use qzyrium_gpui::components::form::{emoji_select, emoji_select_pairs, SelectConfig};
 use qzyrium_gpui::components::power_button::{neumorphic_power_button, PowerButtonVisual};
-use qzyrium_gpui::components::{app_tooltip, lucide_icon, reduced_motion};
+use qzyrium_gpui::components::{app_tooltip, lucide_icon};
 use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::theme::{mono_font, QzyriumPalette};
 use qzyrium_gpui::TunnelMode;
@@ -15,6 +15,7 @@ pub(super) struct HeaderViewProps {
     pub(super) status_dot_el: gpui::AnyElement,
     pub(super) status_text: String,
     pub(super) power_visual: PowerButtonVisual,
+    pub(super) animate: bool,
 }
 
 impl TrayPopupView {
@@ -39,6 +40,7 @@ impl TrayPopupView {
                     SelectConfig {
                         height: px(28.0),
                         menu_min_w: px(200.0),
+                        menu_max_w: Some(px(228.0)),
                         menu_max_h: px(160.0),
                         disabled: props.busy,
                         ..Default::default()
@@ -64,8 +66,7 @@ impl TrayPopupView {
                                 .items_center()
                                 .text_xs()
                                 .text_color(p.muted_foreground)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .truncate()
                                 .child(cx.t("dashboard", "noProfileSelected")),
                         )
                         .into_any_element()
@@ -111,7 +112,7 @@ impl TrayPopupView {
                     "tray-popup-power",
                     34.0,
                     props.power_visual,
-                    !reduced_motion(),
+                    props.animate,
                     p,
                     None,
                     move |_, cx| {
@@ -241,8 +242,7 @@ impl TrayPopupView {
                             .text_size(px(11.0))
                             .line_height(px(14.0))
                             .text_color(p.muted_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(group_label_el),
                     )
                     .when_some(selected_delay, |row, ms| {
@@ -273,6 +273,7 @@ impl TrayPopupView {
                 SelectConfig {
                     height: px(28.0),
                     menu_min_w: px(228.0),
+                    menu_max_w: Some(px(228.0)),
                     menu_max_h: px(155.0),
                     disabled,
                     ..Default::default()
@@ -338,12 +339,13 @@ impl TrayPopupView {
                             .child(lucide_icon("arrow-down", px(11.0), down_icon_color))
                             .child(
                                 div()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_size(px(11.0))
                                     .line_height(px(13.0))
                                     .font_family(mono.clone())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rate_color)
-                                    .whitespace_nowrap()
                                     .child(down_rate),
                             ),
                     )
@@ -356,12 +358,13 @@ impl TrayPopupView {
                             .child(lucide_icon("arrow-up", px(11.0), up_icon_color))
                             .child(
                                 div()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_size(px(11.0))
                                     .line_height(px(13.0))
                                     .font_family(mono)
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rate_color)
-                                    .whitespace_nowrap()
                                     .child(up_rate),
                             ),
                     ),
@@ -448,8 +451,7 @@ fn tray_switch(
                 .text_size(px(11.0))
                 .line_height(px(14.0))
                 .text_color(p.muted_foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
+                .truncate()
                 .child(label),
         )
         .child(

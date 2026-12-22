@@ -41,6 +41,22 @@ fn spawn_tray_event_handler(
                         height,
                     });
                 }
+                TrayAction::HoverMove {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    let _ = ui_cmd_tx.send(UiWindowCmd::HoverMove {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                }
+                TrayAction::HoverLeave => {
+                    let _ = ui_cmd_tx.send(UiWindowCmd::HoverLeave);
+                }
                 TrayAction::ToggleVpn => {
                     state_entity.update(cx, |s, cx| s.toggle_kernel(cx));
                 }
