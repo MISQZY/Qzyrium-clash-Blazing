@@ -161,7 +161,8 @@ pub fn render_dashboard(
         _ => None,
     };
 
-    let control_panel = render_control_panel(&p, &state_entity, &layout, window, cx);
+    let control_panel =
+        render_control_panel(&p, &state_entity, &globe_entity, &layout, window, cx);
 
     // Right column: floating control card + 51px DashboardMapNotes directly underneath (`overview.css`)
     let right_column = div()

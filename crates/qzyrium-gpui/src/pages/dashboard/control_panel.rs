@@ -1,6 +1,7 @@
 use super::DashboardLayout;
 use super::traffic::{render_subscription_usage, render_traffic_grid};
-use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button};
+use crate::components::globe::GlobeView;
+use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button_with_hover};
 use crate::components::{lucide_icon, tour_target_probe};
 use crate::format::format_duration;
 use crate::i18n::ActiveI18n;
@@ -47,6 +48,7 @@ fn quick_capture_btn(
 pub(super) fn render_control_panel(
     p: &QzyriumPalette,
     state_entity: &Entity<AppState>,
+    globe_entity: &Entity<GlobeView>,
     layout: &DashboardLayout,
     window: &Window,
     cx: &App,
@@ -110,6 +112,7 @@ pub(super) fn render_control_panel(
     };
 
     let toggle_entity = state_entity.clone();
+    let globe_hover = globe_entity.clone();
     let sysproxy_entity = state_entity.clone();
     let tun_entity = state_entity.clone();
     let settings_entity = state_entity.clone();
@@ -162,7 +165,7 @@ pub(super) fn render_control_panel(
                         .text_color(status_color)
                         .child(status_label),
                 )
-                .child(neumorphic_power_button(
+                .child(neumorphic_power_button_with_hover(
                     "overview-power-btn",
                     layout.power_size,
                     power_state,
@@ -171,6 +174,9 @@ pub(super) fn render_control_panel(
                     Some(tour_target_probe("connect", tour_open).into_any_element()),
                     move |_, cx| {
                         toggle_entity.update(cx, |state, cx| state.request_toggle_kernel(cx));
+                    },
+                    move |hovered, cx| {
+                        globe_hover.update(cx, |globe, cx| globe.set_power_hovered(hovered, cx));
                     },
                 ))
                 // 24px normal-weight monospace duration; invisible when stopped (matches Electron)

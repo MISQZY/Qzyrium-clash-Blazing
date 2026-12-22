@@ -592,6 +592,20 @@ fn sync_route_reveals(
     }
 }
 
+pub(super) fn effective_globe_intensity(
+    power_intensity: f32,
+    hover_preview: f32,
+    running: bool,
+) -> (f32, f32) {
+    let p = power_intensity.clamp(0.0, 1.0);
+    let h = hover_preview.clamp(0.0, 1.0);
+    let dot_dim = if running { 0.14 * h * p } else { 0.0 };
+    let glow_dim = if running { 0.22 * h * p } else { 0.0 };
+    let dot = (p + 0.28 * h * (1.0 - p) - dot_dim).clamp(0.0, 1.0);
+    let glow = (p + 0.32 * h * (1.0 - p) - glow_dim).clamp(0.0, 1.0);
+    (dot, glow)
+}
+
 pub struct GlobeView {
     pub target_camera: GlobeCamera,
     pub rendered_camera: GlobeCamera,
@@ -604,6 +618,9 @@ pub struct GlobeView {
     lite_dashboard: bool,
     low_memory: bool,
     modal_covered: bool,
+    power_hovered: bool,
+    hover_preview: f32,
+    hover_preview_last: Option<Instant>,
     window_active: bool,
     twinkle_ticker: Option<gpui::Task<()>>,
     twinkle_shared: Rc<RefCell<TwinkleSharedState>>,
@@ -666,6 +683,11 @@ impl GlobeView {
 
         let subscription = cx.observe(&state, |this, st, cx| {
             let s = st.read(cx);
+            if s.view_suspended || s.active_tab != crate::state::NavTab::Dashboard {
+                this.power_hovered = false;
+                this.hover_preview = 0.0;
+                this.hover_preview_last = None;
+            }
             if s.view_suspended {
                 let changed = !this.suspended;
                 this.suspended = true;
@@ -675,6 +697,9 @@ impl GlobeView {
                     this.vel_phi = 0.0;
                     this.vel_theta = 0.0;
                     this.dragging = None;
+                    this.power_hovered = false;
+                    this.hover_preview = 0.0;
+                    this.hover_preview_last = None;
                     this.geom = Arc::default();
                     this.route_reveals.clear();
                     this.highlight_route_id = None;
@@ -807,6 +832,9 @@ impl GlobeView {
             lite_dashboard,
             low_memory,
             modal_covered,
+            power_hovered: false,
+            hover_preview: 0.0,
+            hover_preview_last: None,
             window_active: window.is_window_active(),
             twinkle_ticker: None,
             twinkle_shared,
@@ -824,6 +852,13 @@ impl GlobeView {
             overlay_cache: Rc::new(RefCell::new(None)),
             _subscription: subscription,
             _activation_subscription: activation_subscription,
+        }
+    }
+
+    pub fn set_power_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.power_hovered != hovered {
+            self.power_hovered = hovered;
+            cx.notify();
         }
     }
 
@@ -969,6 +1004,41 @@ impl Render for GlobeView {
         let running = self.running;
         let animate = active && !super::reduced_motion();
         let now = Instant::now();
+        let hover_target = if active
+            && self.power_hovered
+            && !self.lite_dashboard
+            && !self.low_memory
+            && !self.modal_covered
+        {
+            1.0
+        } else {
+            0.0
+        };
+        let hover_preview_animating = if !animate {
+            self.hover_preview = hover_target;
+            self.hover_preview_last = None;
+            false
+        } else {
+            let diff = hover_target - self.hover_preview;
+            if diff.abs() > 0.003 {
+                let dt = self
+                    .hover_preview_last
+                    .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.001, 0.05))
+                    .unwrap_or(0.016);
+                let rate = if hover_target > self.hover_preview {
+                    9.0
+                } else {
+                    6.5
+                };
+                self.hover_preview += diff * (1.0 - (-dt * rate).exp());
+                self.hover_preview_last = Some(now);
+                true
+            } else {
+                self.hover_preview = hover_target;
+                self.hover_preview_last = None;
+                false
+            }
+        };
         let power = self.globe_reveal.frame(now, running, animate) / REVEAL_SECONDS;
         let origin_age = self.origin_reveal.frame(now, running, animate);
         let route_states: Vec<(f32, f32)> = self
@@ -1017,6 +1087,9 @@ impl Render for GlobeView {
         };
         if playing && active {
             window.request_animation_frame();
+        } else if hover_preview_animating && active && !camera_animating {
+            let view_id = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view_id));
         }
         let reduced = super::reduced_motion();
         let twinkle_allowed =
@@ -1029,18 +1102,20 @@ impl Render for GlobeView {
             self.low_memory,
             reduced,
             self.modal_covered,
-            playing || camera_animating,
+            playing || camera_animating || hover_preview_animating,
         );
         self.sync_twinkle_ticker(need_twinkle_ticker, cx);
         let p = cx.palette();
         let is_dark = p.mode == ThemeModeKind::Dark;
         let points = land_points();
         let intensity = super::ease_ui(power);
+        let (dot_intensity, glow_intensity) =
+            effective_globe_intensity(intensity, self.hover_preview, running);
         let twinkle_strength = if twinkle_allowed { intensity } else { 0.0 };
         let origin_markers = super::ease_ui(origin_age / 0.35);
         let dot_color = mix_hsla(
             p.globe_active.opacity(if is_dark { 0.84 } else { 0.71 }),
-            intensity,
+            dot_intensity,
             p.globe_inactive.opacity(0.58),
         );
         {
@@ -1053,7 +1128,7 @@ impl Render for GlobeView {
         let surface_color = mix_hsla(p.globe_surface, 0.92, gpui::black());
         // `box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 18%, transparent)`
         let rim_color = p.foreground.opacity(0.18);
-        let glow_primary = p.globe_active.opacity(intensity);
+        let glow_primary = p.globe_active.opacity(glow_intensity);
         let origin_color = p.muted_foreground.opacity(0.60 * origin_markers);
         let label_fg = p.foreground;
         let globe_routes = Arc::clone(&p.globe_routes);
@@ -1099,7 +1174,7 @@ impl Render for GlobeView {
                     let any_edge_fade = edge_strengths.iter().any(|&s| s > 0.01);
 
                     // 0. Outer glow
-                    if intensity > 0. {
+                    if glow_intensity > 0.005 {
                         // Fit both Gaussian tails inside the available margin as the globe zooms.
                         let margin = (available * 0.5 - radius).min(cy_pt - oy - radius).max(0.);
                         let glow_scale = (margin / 154.).min(1.);
@@ -1865,6 +1940,29 @@ impl Render for GlobeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_globe_intensity_previews_wake_and_dims_running_smoothly() {
+        // Unhovered identity
+        assert_eq!(effective_globe_intensity(0.0, 0.0, false), (0.0, 0.0));
+        assert_eq!(effective_globe_intensity(1.0, 0.0, true), (1.0, 1.0));
+        assert_eq!(effective_globe_intensity(0.45, 0.0, true), (0.45, 0.45));
+
+        // Stopped + hovered awakens dots and glow subtly
+        let (d_wake, g_wake) = effective_globe_intensity(0.0, 1.0, false);
+        assert!((d_wake - 0.28).abs() < 1e-6);
+        assert!((g_wake - 0.32).abs() < 1e-6);
+
+        // Running + hovered dims gently so disconnect action reads clearly
+        let (d_dim, g_dim) = effective_globe_intensity(1.0, 1.0, true);
+        assert!((d_dim - 0.86).abs() < 1e-6);
+        assert!((g_dim - 0.78).abs() < 1e-6);
+
+        // Mid-transition stays clamped in [0, 1] and increases monotonically with power
+        let (d_mid, g_mid) = effective_globe_intensity(0.5, 1.0, true);
+        assert!(d_mid > d_wake && d_mid < d_dim);
+        assert!(g_mid > g_wake && g_mid < g_dim);
+    }
 
     #[test]
     fn pinch_zoom_factor_scales_proportionally_and_ignores_noise() {
