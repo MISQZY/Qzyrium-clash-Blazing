@@ -62,7 +62,7 @@ impl ProfilesPageView {
             .p(px(if compact { 16.0 } else { 20.0 }))
             .rounded(px(16.0))
             .bg(if is_active {
-                crate::theme::mix_hsla(p.primary, 0.06, p.card)
+                crate::theme::mix_hsla(p.primary, 0.055, p.card)
             } else {
                 p.card
             })
@@ -70,15 +70,21 @@ impl ProfilesPageView {
             .border_color(if is_activating {
                 p.primary.opacity(0.5)
             } else if is_active {
-                p.primary.opacity(0.55)
+                p.primary.opacity(0.52)
             } else {
                 crate::components::card_border_color(&p)
             })
             .when(!is_active && !is_activating, |card| {
-                card.hover(move |st| {
-                    st.bg(crate::theme::mix_hsla(p.primary, 0.08, p.card))
-                        .border_color(p.primary.opacity(0.5))
-                })
+                let hover_bg = crate::theme::mix_hsla(
+                    p.foreground,
+                    if p.mode == crate::theme::ThemeModeKind::Dark {
+                        0.025
+                    } else {
+                        0.02
+                    },
+                    p.card,
+                );
+                card.hover(move |st| st.bg(hover_bg))
             })
             .when(is_activating && animate, |card| {
                 let primary = p.primary;

@@ -47,6 +47,29 @@ impl ProfilesPageView {
             cx.t("profiles", "noCustomRules")
         };
 
+        let mut meta_parts = Vec::with_capacity(4);
+        if is_remote {
+            meta_parts.push(format!("{}: {}", cx.t("profiles", "autoUpdate"), auto_upd_val));
+        }
+        meta_parts.push(if disp_mode == "single" {
+            cx.t("profiles", "displayModeSingle")
+        } else {
+            cx.t("profiles", "displayModeFull")
+        });
+        if !prof.custom_rules.is_empty() {
+            meta_parts.push(format!(
+                "{}: {}",
+                cx.t("profiles", "customRulesTab"),
+                custom_rules_val
+            ));
+        } else {
+            meta_parts.push(custom_rules_val);
+        }
+        if prof.update_via_proxy.unwrap_or(false) {
+            meta_parts.push(cx.t("profiles", "updateViaProxy"));
+        }
+        let meta_line = meta_parts.join(" · ");
+
         div()
             .id(SharedString::from(format!("prof-card-body-{}", prof.id)))
             .flex_1()
@@ -55,11 +78,8 @@ impl ProfilesPageView {
             .flex_col()
             .gap(px(12.0))
             .child(if is_remote {
-                // Single-layer Android CleanProfileCard metrics (no nested bordered box)
+                // Single-layer Android CleanProfileCard metrics (no nested box, no internal stripes)
                 div()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(p.foreground.opacity(0.06))
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
@@ -71,12 +91,8 @@ impl ProfilesPageView {
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
                                     .text_size(px(11.0))
                                     .text_color(p.muted_foreground)
-                                    .child(lucide_icon("gauge", px(14.0), p.primary))
                                     .child(cx.t("profiles", "trafficRemaining")),
                             )
                             .child(
@@ -97,79 +113,59 @@ impl ProfilesPageView {
                     })
                     .child(
                         div()
-                            .pt(px(10.0))
-                            .border_t_1()
-                            .border_color(p.foreground.opacity(0.06))
                             .flex()
-                            .flex_col()
-                            .gap(px(10.0))
-                            .child(
+                            .gap(px(12.0))
+                            .child(stat_cell(
+                                p,
+                                cx.t("profiles", "daysRemaining"),
+                                summary.days_str,
+                                if summary.is_expired || summary.is_expiring_soon {
+                                    p.warning
+                                } else {
+                                    p.foreground
+                                },
+                            ))
+                            .child(stat_cell(
+                                p,
+                                cx.t("profiles", "expiresOn"),
+                                summary.exp_date,
+                                if summary.is_expired {
+                                    p.warning
+                                } else {
+                                    p.foreground
+                                },
+                            )),
+                    )
+                    .when(
+                        summary.dl_opt.is_some() || summary.ul_opt.is_some(),
+                        |grid| {
+                            grid.child(
                                 div()
                                     .flex()
-                                    .gap(px(10.0))
-                                    .child(stat_cell(
-                                        p,
-                                        "clock-3",
-                                        cx.t("profiles", "daysRemaining"),
-                                        summary.days_str,
-                                        if summary.is_expired || summary.is_expiring_soon {
-                                            p.warning
-                                        } else {
-                                            p.foreground
-                                        },
-                                        false,
-                                    ))
-                                    .child(stat_cell(
-                                        p,
-                                        "calendar-days",
-                                        cx.t("profiles", "expiresOn"),
-                                        summary.exp_date,
-                                        if summary.is_expired {
-                                            p.warning
-                                        } else {
-                                            p.foreground
-                                        },
-                                        false,
-                                    )),
+                                    .items_center()
+                                    .gap(px(14.0))
+                                    .text_size(px(11.0))
+                                    .font_family(crate::theme::mono_font(cx))
+                                    .text_color(p.muted_foreground)
+                                    .when_some(summary.dl_opt, |row, dl| {
+                                        row.child(format!(
+                                            "↓ {}",
+                                            format_bytes_locale(dl, &summary.locale)
+                                        ))
+                                    })
+                                    .when_some(summary.ul_opt, |row, ul| {
+                                        row.child(format!(
+                                            "↑ {}",
+                                            format_bytes_locale(ul, &summary.locale)
+                                        ))
+                                    }),
                             )
-                            .when(
-                                summary.dl_opt.is_some() || summary.ul_opt.is_some(),
-                                |grid| {
-                                    grid.child(
-                                        div()
-                                            .flex()
-                                            .gap(px(10.0))
-                                            .when_some(summary.dl_opt, |row, dl| {
-                                                row.child(stat_cell(
-                                                    p,
-                                                    "arrow-down",
-                                                    cx.t("profiles", "trafficDownload"),
-                                                    format_bytes_locale(dl, &summary.locale),
-                                                    p.foreground,
-                                                    false,
-                                                ))
-                                            })
-                                            .when_some(summary.ul_opt, |row, ul| {
-                                                row.child(stat_cell(
-                                                    p,
-                                                    "arrow-up",
-                                                    cx.t("profiles", "trafficUpload"),
-                                                    format_bytes_locale(ul, &summary.locale),
-                                                    p.foreground,
-                                                    false,
-                                                ))
-                                            }),
-                                    )
-                                },
-                            ),
+                        },
                     )
                     .into_any_element()
             } else {
-                // Single-layer Local YAML block (no nested bordered box)
+                // Single-layer Local YAML block (no nested box, no internal stripes)
                 div()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(p.foreground.opacity(0.06))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
@@ -211,9 +207,6 @@ impl ProfilesPageView {
                     )
                     .child(
                         div()
-                            .pt(px(6.0))
-                            .border_t_1()
-                            .border_color(p.foreground.opacity(0.06))
                             .text_size(px(11.0))
                             .text_color(p.muted_foreground)
                             .child(cx.t("profiles", "yamlProfileHint")),
@@ -222,49 +215,13 @@ impl ProfilesPageView {
             })
             .when_some(summary.device_banner, |body, el| body.child(el))
             .when_some(summary.announce_banner, |body, el| body.child(el))
-            // Clean hairline-separated 2x2 metadata (no nested box)
+            // Quiet single-line metadata summary
             .child(
                 div()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(p.foreground.opacity(0.06))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(10.0))
-                            .child(meta_cell(p, cx.t("profiles", "autoUpdate"), auto_upd_val))
-                            .child(meta_cell(
-                                p,
-                                cx.t("profiles", "displayMode"),
-                                if disp_mode == "single" {
-                                    cx.t("profiles", "displayModeSingle")
-                                } else {
-                                    cx.t("profiles", "displayModeFull")
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(10.0))
-                            .child(meta_cell(
-                                p,
-                                cx.t("profiles", "customRulesTab"),
-                                custom_rules_val,
-                            ))
-                            .child(meta_cell(
-                                p,
-                                cx.t("profiles", "updateViaProxy"),
-                                if prof.update_via_proxy.unwrap_or(false) {
-                                    cx.t("profiles", "enabledShort")
-                                } else {
-                                    cx.t("profiles", "disabledShort")
-                                },
-                            )),
-                    ),
+                    .text_size(px(11.0))
+                    .text_color(p.muted_foreground.opacity(0.85))
+                    .whitespace_normal()
+                    .child(meta_line),
             )
             .pr(px(crate::components::SCROLLBAR_GUTTER))
             .overflow_y_scrollbar()
@@ -277,7 +234,7 @@ impl ProfilesPageView {
         summary: CardSubscriptionSummary,
         cx: &App,
     ) -> impl IntoElement {
-        // List mode: 3-column SubscriptionInfo + device/announce banners
+        // List mode: clean 3-column metrics + device/announce banners (no internal stripes)
         div()
             .flex()
             .flex_col()
@@ -287,9 +244,6 @@ impl ProfilesPageView {
             .when(is_remote, |col| {
                 col.child(
                     div()
-                        .pt(px(10.0))
-                        .border_t_1()
-                        .border_color(p.foreground.opacity(0.06))
                         .flex()
                         .flex_col()
                         .gap(px(10.0))
@@ -300,7 +254,6 @@ impl ProfilesPageView {
                                 .gap(px(12.0))
                                 .child(stat_cell(
                                     p,
-                                    "gauge",
                                     cx.t("profiles", "trafficRemaining"),
                                     summary.rem_str,
                                     if summary.is_quota_zero {
@@ -308,11 +261,9 @@ impl ProfilesPageView {
                                     } else {
                                         p.foreground
                                     },
-                                    true,
                                 ))
                                 .child(stat_cell(
                                     p,
-                                    "clock-3",
                                     cx.t("profiles", "daysRemaining"),
                                     summary.days_str,
                                     if summary.is_expired || summary.is_expiring_soon {
@@ -320,11 +271,9 @@ impl ProfilesPageView {
                                     } else {
                                         p.foreground
                                     },
-                                    true,
                                 ))
                                 .child(stat_cell(
                                     p,
-                                    "calendar-days",
                                     cx.t("profiles", "expiresOn"),
                                     summary.exp_date,
                                     if summary.is_expired {
@@ -332,7 +281,6 @@ impl ProfilesPageView {
                                     } else {
                                         p.foreground
                                     },
-                                    true,
                                 )),
                         )
                         .when_some(summary.bar_data, |c, (pct, bar_color)| {
@@ -343,73 +291,7 @@ impl ProfilesPageView {
     }
 }
 
-fn stat_cell(
-    p: &QzyriumPalette,
-    icon: &str,
-    label: String,
-    value: String,
-    value_color: Hsla,
-    side_icon: bool,
-) -> Div {
-    if side_icon {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .items_start()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .mt(px(2.0))
-                    .child(lucide_icon(icon, px(13.0), p.muted_foreground)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(p.muted_foreground)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(value_color)
-                            .child(value),
-                    ),
-            )
-    } else {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .text_size(px(10.0))
-                    .text_color(p.muted_foreground)
-                    .child(lucide_icon(icon, px(11.0), p.muted_foreground))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(value_color)
-                    .child(value),
-            )
-    }
-}
-
-fn meta_cell(p: &QzyriumPalette, label: String, value: String) -> Div {
+fn stat_cell(p: &QzyriumPalette, label: String, value: String, value_color: Hsla) -> Div {
     div()
         .flex_1()
         .min_w(px(0.0))
@@ -418,7 +300,7 @@ fn meta_cell(p: &QzyriumPalette, label: String, value: String) -> Div {
         .gap(px(2.0))
         .child(
             div()
-                .text_size(px(10.0))
+                .text_size(px(10.5))
                 .text_color(p.muted_foreground)
                 .child(label),
         )
@@ -426,9 +308,7 @@ fn meta_cell(p: &QzyriumPalette, label: String, value: String) -> Div {
             div()
                 .text_xs()
                 .font_medium()
-                .text_color(p.foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
+                .text_color(value_color)
                 .child(value),
         )
 }

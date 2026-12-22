@@ -2,6 +2,7 @@ use super::super::ProfilesPageView;
 use crate::components::form::popover_menu_item;
 use crate::components::toolbar::icon_btn;
 use crate::components::{app_tooltip, lucide_icon, render_emoji_text, spinning_icon};
+use crate::format::format_unix_timestamp;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -33,6 +34,13 @@ impl ProfilesPageView {
         } else {
             cx.t("profiles", "localYAML")
         };
+        let upd_secs = if prof.updated_at > 10_000_000_000 {
+            prof.updated_at / 1000
+        } else {
+            prof.updated_at
+        };
+        let upd_date = format_unix_timestamp(upd_secs);
+        let subtitle_text = format!("{subtitle_label} · {upd_date}");
         let menu_open = self.open_menu_id.as_deref() == Some(prof.id.as_str());
         let pid_ann = prof.id.clone();
         let pid_menu = prof.id.clone();
@@ -95,7 +103,10 @@ impl ProfilesPageView {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(p.muted_foreground)
-                                    .child(subtitle_label),
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(subtitle_text),
                             ),
                     ),
             )
