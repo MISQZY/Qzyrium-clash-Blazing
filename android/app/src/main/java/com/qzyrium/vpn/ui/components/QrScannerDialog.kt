@@ -5,11 +5,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.border
@@ -215,7 +218,16 @@ fun QrScannerDialog(
                                         val preview = Preview.Builder().build().also {
                                             it.surfaceProvider = previewView.surfaceProvider
                                         }
+                                        val resolutionSelector = ResolutionSelector.Builder()
+                                            .setResolutionStrategy(
+                                                ResolutionStrategy(
+                                                    Size(1280, 720),
+                                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                                ),
+                                            )
+                                            .build()
                                         val analysis = ImageAnalysis.Builder()
+                                            .setResolutionSelector(resolutionSelector)
                                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                             .build()
                                         analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
@@ -240,6 +252,7 @@ fun QrScannerDialog(
                                                     val limit = buffer.limit()
                                                     for (row in 0 until height) {
                                                         val rowStart = row * rowStride
+                                                        if (rowStart !in 0 until limit) break
                                                         if (pixelStride == 1) {
                                                             val available = (limit - rowStart).coerceIn(0, width)
                                                             if (available > 0) {
@@ -249,7 +262,7 @@ fun QrScannerDialog(
                                                         } else {
                                                             for (col in 0 until width) {
                                                                 val pos = rowStart + col * pixelStride
-                                                                if (pos < limit) {
+                                                                if (pos in 0 until limit) {
                                                                     yPlaneReusable[row * width + col] = buffer.get(pos)
                                                                 }
                                                             }
@@ -278,6 +291,8 @@ fun QrScannerDialog(
                                                         }
                                                     }
                                                 }
+                                            } catch (_: Throwable) {
+                                                runCatching { reader.reset() }
                                             } finally {
                                                 imageProxy.close()
                                             }

@@ -55,11 +55,14 @@ import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -69,6 +72,11 @@ import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+
+sealed interface PendingUpdateAction {
+    data class InstallApk(val file: java.io.File) : PendingUpdateAction
+    data class OpenUrl(val url: String) : PendingUpdateAction
+}
 
 data class QzyriumUiState(
     val initialDataLoaded: Boolean = false,
@@ -168,6 +176,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val tvServerMutex = Mutex()
     internal val settingsPersistMutex = Mutex()
     internal val rulesPersistMutex = Mutex()
+    internal val profileMutationMutex = Mutex()
+    internal val updateActionsChannel = Channel<PendingUpdateAction>(Channel.BUFFERED)
+    val updateActions: Flow<PendingUpdateAction> = updateActionsChannel.receiveAsFlow()
     internal val settingsCoalescer by lazy {
         SettingsPersistCoalescer(
             scope = viewModelScope,
@@ -196,6 +207,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal var loadingAppsJob: Job? = null
     internal var serviceCheckJob: Job? = null
     internal var providersLoadJob: Job? = null
+    internal var liveRulesJob: Job? = null
+    internal var liveProxiesJob: Job? = null
+    internal var routingModeJob: Job? = null
+    internal var delayedUpdateCheckJob: Job? = null
     internal var autoUpdateJob: Job? = null
     internal var autoTestSummaryJob: Job? = null
 
@@ -209,9 +224,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     internal var globeOriginFetched: Boolean = false
     @Volatile
-    internal var cachedProfileYamlId: String? = null
-    @Volatile
-    internal var cachedProfileYamlText: String = ""
+    internal var cachedProfileYaml: Pair<String, String>? = null
     @Volatile
     internal var lastGlobeResolveSignature: Int = 0
     @Volatile
@@ -254,8 +267,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal fun msg(ru: String, en: String): String = if (isRu()) ru else en
 
     internal fun invalidateProfileYamlCache(clearGlobeSignature: Boolean = false) {
-        cachedProfileYamlId = null
-        cachedProfileYamlText = ""
+        cachedProfileYaml = null
         if (clearGlobeSignature) {
             lastGlobeResolveSignature = 0
         }
@@ -379,7 +391,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     refreshMihomoVersion()
                     refreshGeoFileSizes()
                     if (appInForeground && !initialUpdateCheckSucceeded) {
-                        viewModelScope.launch(Dispatchers.IO) {
+                        delayedUpdateCheckJob?.cancel()
+                        delayedUpdateCheckJob = viewModelScope.launch(Dispatchers.IO) {
                             delay(3000L)
                             if (appInForeground && !initialUpdateCheckSucceeded) {
                                 checkAppUpdate(silent = true)
@@ -500,13 +513,21 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             loadingAppsJob = null
             serviceCheckJob?.cancel()
             serviceCheckJob = null
+            providersLoadJob?.cancel()
+            providersLoadJob = null
+            liveRulesJob?.cancel()
+            liveRulesJob = null
+            liveProxiesJob?.cancel()
+            liveProxiesJob = null
+            delayedUpdateCheckJob?.cancel()
+            delayedUpdateCheckJob = null
             cancelAllDelayTests()
             stopLogsCollection()
             syncTrafficSubscription()
             settingsCoalescer.flushPendingReloadNow()
             VpnIpcClient.unbind(getApplication())
             // Release transient UI lists and idle HTTP sockets while backgrounded to minimize RAM.
-            // Preserve paused logs so resuming doesn't permanently wipe the user's paused log view.
+            // Preserve paused logs and open modals so brief backgrounding doesn't discard user context.
             if (!_uiState.value.logsPaused) {
                 _logs.value = emptyList()
             }
@@ -515,14 +536,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     connections = emptyList(),
                     liveRules = emptyList(),
                     loadingInstalledApps = false,
-                    serviceCheckOpen = false,
-                    serviceCheckIp = null,
                     serviceCheckRunning = false,
-                    serviceCheckResults = emptyList(),
-                    providersModalOpen = false,
                     providersLoading = false,
-                    proxyProviders = emptyList(),
-                    ruleProviders = emptyList(),
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
@@ -539,10 +554,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 _logs.value = emptyList()
             }
             invalidateProfileYamlCache()
+            val dropCrop = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
             _uiState.update {
                 it.copy(
                     installedApps = emptyList(),
-                    pendingBackgroundCrop = null,
+                    pendingBackgroundCrop = if (dropCrop) null else it.pendingBackgroundCrop,
                     connections = if (it.activeDestination != NavDestination.CONNECTIONS) emptyList() else it.connections,
                     liveRules = if (it.activeDestination != NavDestination.RULES) emptyList() else it.liveRules,
                 )
@@ -666,10 +683,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
         val port = _uiState.value.settings.mixedPort
         serviceCheckJob?.cancel()
-        serviceCheckJob = viewModelScope.launch {
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch {
             try {
                 val (ip, results) = ServiceCheckRunner.runChecks(port, normalizedTab)
                 if (isActive &&
+                    serviceCheckJob === currentJob &&
                     _uiState.value.vpn.state == VpnConnectionState.CONNECTED &&
                     _uiState.value.serviceCheckOpen &&
                     _uiState.value.serviceCheckTab == normalizedTab
@@ -682,11 +701,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } finally {
-                if (_uiState.value.serviceCheckTab == normalizedTab) {
+                if (serviceCheckJob === currentJob) {
+                    serviceCheckJob = null
                     _uiState.update { it.copy(serviceCheckRunning = false) }
                 }
             }
         }
+        serviceCheckJob = currentJob
     }
 
     fun selectServiceCheckTab(tab: String) {
@@ -715,14 +736,31 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setRoutingMode(mode: RoutingMode) {
+        val previousMode = _uiState.value.settings.mode
         updateSettings { it.copy(mode = mode) }
         if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
             VpnIpcClient.notifyModeChanged(mode)
-            viewModelScope.launch {
-                apiClient.setMode(mode)
-                globeUnchangedPolls.set(0)
-                recomputeGlobeLocations()
+            routingModeJob?.cancel()
+            routingModeJob = viewModelScope.launch {
+                val ok = apiClient.setMode(mode)
+                if (!isActive) return@launch
+                if (ok) {
+                    globeUnchangedPolls.set(0)
+                    recomputeGlobeLocations()
+                } else if (_uiState.value.settings.mode == mode && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    updateSettings { it.copy(mode = previousMode) }
+                    VpnIpcClient.notifyModeChanged(previousMode)
+                    showToast(
+                        msg(
+                            "Не удалось переключить режим маршрутизации",
+                            "Failed to switch routing mode",
+                        ),
+                    )
+                }
             }
+        } else {
+            routingModeJob?.cancel()
+            routingModeJob = null
         }
     }
 
@@ -936,10 +974,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     // --- App Updates (ViewModelUpdaterExt.kt) ---
     fun checkAppUpdate() = checkAppUpdate(silent = false)
     fun checkAppUpdate(silent: Boolean) = performCheckAppUpdate(silent)
-    fun downloadAndInstallAppUpdate(
-        onReadyToInstall: (java.io.File) -> Unit,
-        onFallbackOpenUrl: (String) -> Unit,
-    ) = performDownloadAndInstallAppUpdate(onReadyToInstall, onFallbackOpenUrl)
+    fun downloadAndInstallAppUpdate() = performDownloadAndInstallAppUpdate()
 
     override fun onCleared() {
         connectionsPollJob?.cancel()
@@ -950,6 +985,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         loadingAppsJob?.cancel()
         serviceCheckJob?.cancel()
         providersLoadJob?.cancel()
+        liveRulesJob?.cancel()
+        liveProxiesJob?.cancel()
+        routingModeJob?.cancel()
+        delayedUpdateCheckJob?.cancel()
         autoUpdateJob?.cancel()
         autoTestSummaryJob?.cancel()
         proxySelectJobs.values.forEach { it.cancel() }
@@ -960,6 +999,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         clearPendingBackup()
         tvServer?.stop()
         tvServer = null
+        updateActionsChannel.close()
         super.onCleared()
     }
 }

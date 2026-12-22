@@ -2,8 +2,12 @@ package com.qzyrium.vpn.ui
 
 import com.qzyrium.vpn.data.ProxyGroup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -14,6 +18,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 internal data class DelayProbeKey(
     val nodeName: String,
@@ -106,8 +111,14 @@ internal class BoundedProxyDelayRunner(
     maxConcurrency: Int = 6,
     private val coalesceMs: Long = 150L,
 ) {
+    private class InFlightProbe(
+        val deferred: Deferred<Int>,
+        val waiters: AtomicInteger = AtomicInteger(1),
+    )
+
     private val gate = Semaphore(maxConcurrency.coerceIn(1, 32))
-    private val inFlight = ConcurrentHashMap<DelayProbeKey, Deferred<Int>>()
+    private val sharedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val inFlight = ConcurrentHashMap<DelayProbeKey, InFlightProbe>()
 
     suspend fun runProbes(
         uniqueProbes: List<DelayProbeKey>,
@@ -171,8 +182,12 @@ internal class BoundedProxyDelayRunner(
                     if (!isStillConnected()) return@async
 
                     var shouldFlushNow = false
+                    var jobToCancel: Job? = null
                     stateMutex.withLock {
-                        pendingResults[key.nodeName] = delayValue
+                        val prev = pendingResults[key.nodeName]
+                        if (prev == null || prev <= 0 || delayValue > 0) {
+                            pendingResults[key.nodeName] = delayValue
+                        }
                         val waitingGroups = groupsByProbe[key].orEmpty()
                         for (gName in waitingGroups) {
                             val rem = remainingByGroup[gName] ?: continue
@@ -183,7 +198,11 @@ internal class BoundedProxyDelayRunner(
                                 shouldFlushNow = true
                             }
                         }
-                        if (!shouldFlushNow && !flushScheduled) {
+                        if (shouldFlushNow) {
+                            jobToCancel = flushJob
+                            flushJob = null
+                            flushScheduled = false
+                        } else if (!flushScheduled) {
                             flushScheduled = true
                             flushJob = this@coroutineScope.launch {
                                 delay(coalesceMs)
@@ -192,16 +211,27 @@ internal class BoundedProxyDelayRunner(
                         }
                     }
                     if (shouldFlushNow) {
-                        flushJob?.cancel()
-                        flushJob = null
+                        jobToCancel?.cancel()
                         flushPending(fromScheduledFlush = true)
                     }
                 }
             }.awaitAll()
-            flushJob?.cancel()
+            val remainingFlushJob = stateMutex.withLock {
+                val j = flushJob
+                flushJob = null
+                flushScheduled = false
+                j
+            }
+            remainingFlushJob?.cancel()
             flushPending()
         } catch (e: CancellationException) {
-            flushJob?.cancel()
+            val remainingFlushJob = stateMutex.withLock {
+                val j = flushJob
+                flushJob = null
+                flushScheduled = false
+                j
+            }
+            remainingFlushJob?.cancel()
             throw e
         }
     }
@@ -209,29 +239,40 @@ internal class BoundedProxyDelayRunner(
     private suspend fun runDeduplicated(
         key: DelayProbeKey,
         probe: suspend (DelayProbeKey) -> Int?,
-    ): Int = coroutineScope {
-        val existing = inFlight[key]
-        if (existing != null && existing.isActive) {
-            return@coroutineScope try {
-                existing.await()
-            } catch (e: CancellationException) {
-                throw e
+    ): Int {
+        var createdEntry: InFlightProbe? = null
+        val entry = inFlight.compute(key) { _, existing ->
+            if (existing != null && existing.deferred.isActive) {
+                existing.waiters.incrementAndGet()
+                existing
+            } else {
+                lateinit var holder: InFlightProbe
+                val deferred = sharedScope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        gate.withPermit {
+                            probe(key) ?: 0
+                        }
+                    } finally {
+                        inFlight.remove(key, holder)
+                    }
+                }
+                holder = InFlightProbe(deferred)
+                createdEntry = holder
+                holder
             }
+        }!!
+        if (entry === createdEntry) {
+            entry.deferred.start()
         }
-        val created = async {
-            gate.withPermit {
-                probe(key) ?: 0
+        return try {
+            entry.deferred.await()
+        } catch (e: CancellationException) {
+            if (entry.waiters.decrementAndGet() <= 0) {
+                if (inFlight.remove(key, entry)) {
+                    entry.deferred.cancel()
+                }
             }
-        }
-        val racer = inFlight.putIfAbsent(key, created)
-        if (racer != null && racer.isActive) {
-            created.cancel()
-            return@coroutineScope racer.await()
-        }
-        try {
-            created.await()
-        } finally {
-            inFlight.remove(key, created)
+            throw e
         }
     }
 }

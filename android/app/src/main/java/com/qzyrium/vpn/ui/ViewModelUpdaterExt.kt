@@ -15,7 +15,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
@@ -162,16 +161,13 @@ internal fun QzyriumViewModel.performCheckAppUpdate(silent: Boolean) {
     }
 }
 
-internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate(
-    onReadyToInstall: (File) -> Unit,
-    onFallbackOpenUrl: (String) -> Unit,
-) {
+internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate() {
     val state = _uiState.value
     if (state.downloadingAppUpdate) return
     val downloadUrl = state.appUpdateUrl?.trim().orEmpty()
     if (downloadUrl.isBlank()) return
     if (!downloadUrl.lowercase(Locale.US).endsWith(".apk")) {
-        onFallbackOpenUrl(downloadUrl)
+        updateActionsChannel.trySend(PendingUpdateAction.OpenUrl(downloadUrl))
         return
     }
     val expectedSha = state.appUpdateSha256?.trim()?.lowercase(Locale.US)
@@ -183,7 +179,7 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate(
                 "SHA-256 checksum is missing — please download the update from GitHub Releases",
             ),
         )
-        onFallbackOpenUrl(GITHUB_RELEASES_URL)
+        updateActionsChannel.trySend(PendingUpdateAction.OpenUrl(GITHUB_RELEASES_URL))
         return
     }
     var acquired = false
@@ -203,9 +199,7 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate(
     viewModelScope.launch(Dispatchers.IO) {
         try {
             val apkFile = downloadVerifiedApk(downloadUrl, expectedSha)
-            withContext(Dispatchers.Main) {
-                onReadyToInstall(apkFile)
-            }
+            updateActionsChannel.trySend(PendingUpdateAction.InstallApk(apkFile))
         } catch (e: CancellationException) {
             throw e
         } catch (err: Throwable) {

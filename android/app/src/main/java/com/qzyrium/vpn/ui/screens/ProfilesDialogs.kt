@@ -38,6 +38,7 @@ import com.qzyrium.vpn.core.SafeImageLoader
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.SubscriptionUsage
 import com.qzyrium.vpn.data.formatBytes
+import com.qzyrium.vpn.tv.TvWebImportServer
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QrCodeCanvas
 import com.qzyrium.vpn.ui.components.QrScannerDialog
@@ -53,8 +54,20 @@ import com.qzyrium.vpn.ui.theme.tr
 import kotlinx.coroutines.launch
 
 private val LAN_IMPORT_URL_REGEX = Regex(
-    """^http://(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):\d+/?(?:\?.*)?$""",
+    """^http://((?:192\.168|10\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)|172\.(?:1[6-9]|2\d|3[01]))(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}):(\d{1,5})/?(?:\?[^\s#]*)?$""",
 )
+
+private fun isValidLanImportUrl(raw: String): Boolean {
+    val match = LAN_IMPORT_URL_REGEX.matchEntire(raw) ?: return false
+    val host = match.groupValues[1]
+    val port = match.groupValues[2].toIntOrNull() ?: return false
+    if (port !in 1..65535) return false
+    val octets = host.split('.')
+    if (octets.size != 4) return false
+    return octets.all { o ->
+        o.isNotEmpty() && (o.length == 1 || o[0] != '0') && (o.toIntOrNull() in 0..255)
+    }
+}
 
 @Composable
 internal fun TvWebImportCard(
@@ -435,28 +448,79 @@ internal fun ProfilesQrImportDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val c = LocalQzyriumColors.current
+    var pendingLanUrl by remember { mutableStateOf<String?>(null) }
     val qrDefaultName = tr("QR-импорт", "QR Import")
     val httpRejectedMsg = tr(
         "Небезопасные ссылки http:// не поддерживаются. Используйте https://",
         "Insecure http:// URLs are not supported. Use https://",
     )
+    val invalidQrYamlMsg = tr(
+        "QR-код не содержит допустимую конфигурацию или превышает лимит размера",
+        "QR code does not contain valid configuration or exceeds size limit",
+    )
+    val pendingLan = pendingLanUrl
+    if (pendingLan != null) {
+        QzyriumModalDialog(
+            title = tr("Открыть локальную ссылку?", "Open local LAN link?"),
+            onDismiss = {
+                pendingLanUrl = null
+                onDismiss()
+            },
+            primaryActionLabel = tr("Открыть", "Open"),
+            onPrimaryAction = {
+                pendingLanUrl = null
+                onDismiss()
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pendingLan)))
+                }
+            },
+        ) {
+            Text(
+                text = tr(
+                    "Открыть этот незашифрованный адрес в локальной сети через браузер?",
+                    "Open this unencrypted local network address in your browser?",
+                ),
+                fontSize = 14.sp,
+                color = c.mutedForeground,
+            )
+            Text(
+                text = pendingLan,
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+                color = c.foreground,
+            )
+        }
+        return
+    }
     QrScannerDialog(
         onScanned = { scanned ->
-            onDismiss()
             val trimmed = scanned.trim()
             val deepLink = NativeCore.safeParseDeepLink(trimmed)
             when {
-                deepLink != null -> onScannedUrl(deepLink.first, deepLink.second.orEmpty())
-                LAN_IMPORT_URL_REGEX.matches(trimmed) -> {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
-                    }
+                deepLink != null -> {
+                    onDismiss()
+                    onScannedUrl(deepLink.first, deepLink.second.orEmpty())
                 }
-                trimmed.startsWith("https://", ignoreCase = true) -> onScannedUrl(trimmed, "")
+                isValidLanImportUrl(trimmed) -> {
+                    pendingLanUrl = trimmed
+                }
+                trimmed.startsWith("https://", ignoreCase = true) -> {
+                    onDismiss()
+                    onScannedUrl(trimmed, "")
+                }
                 trimmed.startsWith("http://", ignoreCase = true) -> {
+                    onDismiss()
                     Toast.makeText(context, httpRejectedMsg, Toast.LENGTH_LONG).show()
                 }
-                else -> onScannedYaml(trimmed, qrDefaultName)
+                TvWebImportServer.isValidImportYaml(trimmed) -> {
+                    onDismiss()
+                    onScannedYaml(trimmed, qrDefaultName)
+                }
+                else -> {
+                    onDismiss()
+                    Toast.makeText(context, invalidQrYamlMsg, Toast.LENGTH_LONG).show()
+                }
             }
         },
         onDismiss = onDismiss,

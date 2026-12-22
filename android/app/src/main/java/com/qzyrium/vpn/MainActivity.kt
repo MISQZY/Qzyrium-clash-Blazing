@@ -19,8 +19,10 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.SafeImageLoader
@@ -29,6 +31,7 @@ import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.ui.AdaptiveQzyriumShell
+import com.qzyrium.vpn.ui.PendingUpdateAction
 import com.qzyrium.vpn.ui.QzyriumViewModel
 import com.qzyrium.vpn.ui.theme.QzyriumTheme
 import com.qzyrium.vpn.vpn.QzyriumVpnService
@@ -362,6 +365,16 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.updateActions.collect { action ->
+                    when (action) {
+                        is PendingUpdateAction.InstallApk -> installDownloadedApk(action.file)
+                        is PendingUpdateAction.OpenUrl -> openExternalUrl(action.url)
+                    }
+                }
+            }
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -407,10 +420,7 @@ class MainActivity : ComponentActivity() {
                         launchDocumentAction { pickBackgroundImageLauncher.launch(arrayOf("image/*")) }
                     },
                     onDownloadAppUpdate = {
-                        viewModel.downloadAndInstallAppUpdate(
-                            onReadyToInstall = ::installDownloadedApk,
-                            onFallbackOpenUrl = ::openExternalUrl,
-                        )
+                        viewModel.downloadAndInstallAppUpdate()
                     },
                 )
             }

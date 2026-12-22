@@ -283,15 +283,18 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
 }
 
 internal fun QzyriumViewModel.refreshLiveProxiesWithRetry() {
-    viewModelScope.launch {
+    liveProxiesJob?.cancel()
+    liveProxiesJob = viewModelScope.launch {
+        if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
         var (groups, nodes) = apiClient.getProxies()
-        if (groups.isEmpty() && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+        if (groups.isEmpty() && isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
             delay(1000L)
+            if (!isActive || _uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
             val retry = apiClient.getProxies()
             groups = retry.first
             nodes = retry.second
         }
-        if (groups.isNotEmpty()) {
+        if (groups.isNotEmpty() && isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
             applyLoadedProxies(groups, nodes)
             recomputeGlobeLocations()
         }
@@ -299,13 +302,13 @@ internal fun QzyriumViewModel.refreshLiveProxiesWithRetry() {
 }
 
 internal fun QzyriumViewModel.performRefreshLiveProxies() {
-    viewModelScope.launch {
+    liveProxiesJob?.cancel()
+    liveProxiesJob = viewModelScope.launch {
+        if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
         val (groups, nodes) = apiClient.getProxies()
-        if (groups.isNotEmpty()) {
+        if (groups.isNotEmpty() && isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
             applyLoadedProxies(groups, nodes)
-            if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-                recomputeGlobeLocations()
-            }
+            recomputeGlobeLocations()
         }
     }
 }
@@ -395,7 +398,8 @@ internal fun QzyriumViewModel.performCloseProvidersModal() {
 internal fun QzyriumViewModel.performRefreshProvidersList() {
     if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return
     providersLoadJob?.cancel()
-    providersLoadJob = viewModelScope.launch {
+    lateinit var currentJob: Job
+    currentJob = viewModelScope.launch {
         _uiState.update { it.copy(providersLoading = true) }
         try {
             val (proxyProviders, ruleProviders) = coroutineScope {
@@ -403,7 +407,10 @@ internal fun QzyriumViewModel.performRefreshProvidersList() {
                 val rDef = async { apiClient.getRuleProviders() }
                 pDef.await() to rDef.await()
             }
-            if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+            if (isActive &&
+                providersLoadJob === currentJob &&
+                _uiState.value.vpn.state == VpnConnectionState.CONNECTED
+            ) {
                 _uiState.update {
                     it.copy(
                         proxyProviders = proxyProviders,
@@ -412,9 +419,13 @@ internal fun QzyriumViewModel.performRefreshProvidersList() {
                 }
             }
         } finally {
-            _uiState.update { it.copy(providersLoading = false) }
+            if (providersLoadJob === currentJob) {
+                providersLoadJob = null
+                _uiState.update { it.copy(providersLoading = false) }
+            }
         }
     }
+    providersLoadJob = currentJob
 }
 
 private fun QzyriumViewModel.refreshProvider(

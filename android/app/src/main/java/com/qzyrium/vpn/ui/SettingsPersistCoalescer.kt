@@ -9,7 +9,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -33,7 +32,7 @@ internal class SettingsPersistCoalescer(
     private val lock = Any()
     private val versionCounter = AtomicLong(0L)
     private var lastPersistedVersion: Long = 0L
-    private val pendingReload = AtomicBoolean(false)
+    private var pendingReloadVersion: Long = 0L
     private var reloadJob: Job? = null
 
     val currentVersion: Long
@@ -45,8 +44,8 @@ internal class SettingsPersistCoalescer(
             persistIfNeeded(version)
         }
         if (reloadVpn) {
-            pendingReload.set(true)
             synchronized(lock) {
+                pendingReloadVersion = version
                 reloadJob?.cancel()
                 reloadJob = scope.launch {
                     delay(debounceMs)
@@ -60,7 +59,7 @@ internal class SettingsPersistCoalescer(
         val hasPending = synchronized(lock) {
             reloadJob?.cancel()
             reloadJob = null
-            pendingReload.get()
+            pendingReloadVersion > 0L
         }
         if (!hasPending) return
         scope.launch {
@@ -78,7 +77,7 @@ internal class SettingsPersistCoalescer(
         synchronized(lock) {
             reloadJob?.cancel()
             reloadJob = null
-            pendingReload.set(false)
+            pendingReloadVersion = 0L
             val ver = versionCounter.incrementAndGet()
             lastPersistedVersion = ver
             return ver
@@ -97,6 +96,7 @@ internal class SettingsPersistCoalescer(
     }
 
     private suspend fun flushPendingReloadInternal(consumeImmediately: Boolean) {
+        val targetReloadVersion = synchronized(lock) { pendingReloadVersion }
         persistMutex.withLock {
             val latestVersion = versionCounter.get()
             if (latestVersion > lastPersistedVersion) {
@@ -105,7 +105,15 @@ internal class SettingsPersistCoalescer(
             }
         }
         if (!consumeImmediately) return
-        if (pendingReload.compareAndSet(true, false) && isVpnActive()) {
+        val shouldReload = synchronized(lock) {
+            if (pendingReloadVersion > 0L && pendingReloadVersion <= targetReloadVersion) {
+                pendingReloadVersion = 0L
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldReload && isVpnActive()) {
             reloadVpn()
         }
     }

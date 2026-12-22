@@ -278,12 +278,12 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnectionChains: List
         }
 
         val yaml = if (activeId != null) {
-            if (cachedProfileYamlId == activeId && cachedProfileYamlText.isNotEmpty()) {
-                cachedProfileYamlText
+            val cached = cachedProfileYaml
+            if (cached != null && cached.first == activeId && cached.second.isNotEmpty()) {
+                cached.second
             } else {
                 val loaded = repository.readProfileYaml(activeId).orEmpty()
-                cachedProfileYamlId = activeId
-                cachedProfileYamlText = loaded
+                cachedProfileYaml = activeId to loaded
                 loaded
             }
         } else {

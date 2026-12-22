@@ -16,26 +16,31 @@ import kotlinx.serialization.encodeToString
 
 internal fun QzyriumViewModel.performSelectProfile(profileId: String) {
     viewModelScope.launch(Dispatchers.IO) {
-        val (activeId, profiles) = repository.setActiveProfile(profileId)
-        invalidateProfileYamlCache(clearGlobeSignature = true)
-        _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-        QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
-        reloadVpnOrRefreshOffline()
+        profileMutationMutex.withLock {
+            val (activeId, profiles) = repository.setActiveProfile(profileId)
+            invalidateProfileYamlCache(clearGlobeSignature = true)
+            _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+            QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
+            reloadVpnOrRefreshOffline()
+        }
     }
 }
 
 internal fun QzyriumViewModel.performDeleteProfile(profileId: String) {
     viewModelScope.launch(Dispatchers.IO) {
-        val wasActive = _uiState.value.activeProfile?.id == profileId
-        val (activeId, profiles) = repository.deleteProfile(profileId)
-        invalidateProfileYamlCache(clearGlobeSignature = true)
-        _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-        QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
-        reloadVpnOrRefreshOffline(
-            shouldReloadWhenActive = wasActive,
-            stopIfNoActiveProfile = true,
-            activeProfileId = activeId,
-        )
+        profileMutationMutex.withLock {
+            val wasActive = _uiState.value.activeProfile?.id == profileId
+            val (activeId, profiles) = repository.deleteProfile(profileId)
+            rulesSaveVersions.remove(profileId)
+            invalidateProfileYamlCache(clearGlobeSignature = true)
+            _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+            QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
+            reloadVpnOrRefreshOffline(
+                shouldReloadWhenActive = wasActive,
+                stopIfNoActiveProfile = true,
+                activeProfileId = activeId,
+            )
+        }
     }
 }
 
@@ -112,26 +117,28 @@ private fun QzyriumViewModel.runProfileImportOp(
     }
     viewModelScope.launch {
         try {
-            operation().onSuccess { item ->
-                invalidateProfileYamlCache(clearGlobeSignature = clearGlobeSignature)
-                val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
-                _uiState.update { cur ->
-                    cur.copy(
-                        activeProfileId = activeId,
-                        profiles = profiles,
-                        pendingDeepLinkUrl = if (clearDeepLink) null else cur.pendingDeepLinkUrl,
-                        pendingDeepLinkName = if (clearDeepLink) null else cur.pendingDeepLinkName,
-                        toastMessage = successMsg(item),
-                    )
+            profileMutationMutex.withLock {
+                operation().onSuccess { item ->
+                    invalidateProfileYamlCache(clearGlobeSignature = clearGlobeSignature)
+                    val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
+                    _uiState.update { cur ->
+                        cur.copy(
+                            activeProfileId = activeId,
+                            profiles = profiles,
+                            pendingDeepLinkUrl = if (clearDeepLink) null else cur.pendingDeepLinkUrl,
+                            pendingDeepLinkName = if (clearDeepLink) null else cur.pendingDeepLinkName,
+                            toastMessage = successMsg(item),
+                        )
+                    }
+                    QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
+                    if (reloadActiveIfMatches) {
+                        reloadVpnOrRefreshOffline(shouldReloadWhenActive = activeId == item.id)
+                    } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                        refreshOfflineProxies()
+                    }
+                }.onFailure { err ->
+                    showToast(err.message ?: failureFallbackMsg())
                 }
-                QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
-                if (reloadActiveIfMatches) {
-                    reloadVpnOrRefreshOffline(shouldReloadWhenActive = activeId == item.id)
-                } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-                    refreshOfflineProxies()
-                }
-            }.onFailure { err ->
-                showToast(err.message ?: failureFallbackMsg())
             }
         } finally {
             val remaining = activeImportCount.decrementAndGet().coerceAtLeast(0)

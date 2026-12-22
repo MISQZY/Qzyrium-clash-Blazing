@@ -31,8 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -41,7 +40,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
+import android.os.PersistableBundle
 import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
@@ -462,7 +466,7 @@ internal fun RenderedConfigPreviewDialog(
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val isRu = LocalIsRussian.current
     val fallbackRenderError = tr("Не удалось собрать конфигурацию", "Failed to render configuration")
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var yamlText by remember { mutableStateOf<String?>(null) }
     var yamlChunks by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -537,8 +541,17 @@ internal fun RenderedConfigPreviewDialog(
                         icon = Icons.Rounded.ContentCopy,
                         active = copied,
                         onClick = {
-                            clipboard.setText(AnnotatedString(rendered))
-                            copied = true
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (cm != null) {
+                                val clip = ClipData.newPlainText("Mihomo config", rendered)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    clip.description.extras = PersistableBundle().apply {
+                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                    }
+                                }
+                                cm.setPrimaryClip(clip)
+                                copied = true
+                            }
                         },
                     )
                 }
