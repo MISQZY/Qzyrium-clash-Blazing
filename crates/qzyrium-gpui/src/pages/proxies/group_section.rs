@@ -226,13 +226,9 @@ pub(super) fn render_proxy_list_row(
                         .px(px(16.0))
                         .rounded(px(14.0))
                         .border_1()
-                        .border_color(if *expanded && !*empty {
-                            p_c.primary.opacity(0.42)
-                        } else {
-                            crate::components::card_border_color(&p_c)
-                        })
+                        .border_color(crate::components::card_border_color(&p_c))
                         .bg(if *expanded && !*empty {
-                            crate::theme::mix_hsla(p_c.primary, 0.04, p_c.card)
+                            crate::theme::mix_hsla(p_c.primary, 0.035, p_c.card)
                         } else {
                             p_c.card
                         })
@@ -241,12 +237,13 @@ pub(super) fn render_proxy_list_row(
                         .justify_between()
                         .gap(px(12.0))
                         .cursor_pointer()
-                        .hover(move |st| {
-                            st.bg(crate::theme::mix_hsla(p_c.primary, 0.08, p_c.card))
-                                .border_color(p_c.primary.opacity(0.45))
+                        .hover({
+                            let hover_bg = crate::components::tonal_well_bg(&p_c);
+                            move |st| st.bg(hover_bg)
                         })
-                        .active(move |st| {
-                            st.bg(crate::theme::mix_hsla(p_c.primary, 0.12, p_c.card))
+                        .active({
+                            let active_bg = crate::components::tonal_control_bg(&p_c);
+                            move |st| st.bg(active_bg)
                         })
                         .on_click(move |_, _, cx| {
                             st_toggle.update(cx, |s, cx| {
