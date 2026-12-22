@@ -25,7 +25,7 @@ fn render_globe_routes_footer(
     let hovered_route = s.globe_hovered_route.clone();
     let emoji_paths = s.emoji_paths.clone();
 
-    let base_width = if layout.viewport_width >= px(1600.0) {
+    let base_width = if layout.content_width >= px(1320.0) {
         420.0
     } else {
         340.0
@@ -37,9 +37,11 @@ fn render_globe_routes_footer(
         .absolute()
         .bottom(px(4.0))
         .left(px(12.0))
-        .right(px(
-            crate::components::globe::reserved_width(layout.viewport_width) + 12.0,
-        ))
+        .right(px(if layout.stacked {
+            12.0
+        } else {
+            layout.reserved_width + 12.0
+        }))
         .flex()
         .justify_center()
         .child(
@@ -194,9 +196,10 @@ pub(super) fn render_globe_panel(
 
     div()
         .when(layout.stacked, |globe| {
+            let globe_h = (f32::from(layout.content_height) * 0.38).clamp(240.0, 340.0);
             globe
                 .relative()
-                .h(px(460.0))
+                .h(px(globe_h))
                 .w_full()
                 .flex_shrink_0()
                 .child(div().absolute().inset_0().child(globe_entity))

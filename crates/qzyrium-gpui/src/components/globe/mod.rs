@@ -15,7 +15,7 @@ mod geometry;
 mod tooltip;
 
 pub use geometry::{GlobeCamera, land_points};
-pub(crate) use geometry::reserved_width;
+pub(crate) use geometry::{dashboard_is_stacked, reserved_width_for_content};
 pub(crate) use tooltip::route_path;
 
 use crate::i18n::ActiveI18n;
@@ -615,6 +615,8 @@ pub struct GlobeView {
     last_frame_at: Option<Instant>,
     pub running: bool,
     suspended: bool,
+    sidebar_open: bool,
+    sidebar_horizontal: bool,
     globe_twinkle: bool,
     lite_dashboard: bool,
     low_memory: bool,
@@ -646,6 +648,8 @@ impl GlobeView {
         let (
             running,
             suspended,
+            sidebar_open,
+            sidebar_horizontal,
             globe_twinkle,
             lite_dashboard,
             low_memory,
@@ -658,6 +662,8 @@ impl GlobeView {
             (
                 s.core_status == CoreState::Running,
                 s.view_suspended,
+                s.sidebar_open,
+                s.sidebar_position.is_horizontal(),
                 s.globe_twinkle,
                 s.lite_dashboard,
                 s.is_low_memory_mode(),
@@ -715,6 +721,8 @@ impl GlobeView {
             this.suspended = false;
 
             let next_running = s.core_status == CoreState::Running;
+            let next_sidebar_open = s.sidebar_open;
+            let next_sidebar_horizontal = s.sidebar_position.is_horizontal();
             let next_twinkle = s.globe_twinkle;
             let next_lite = s.lite_dashboard;
             let next_low_mem = s.is_low_memory_mode();
@@ -725,6 +733,11 @@ impl GlobeView {
                 .globe_pinned_route
                 .as_deref()
                 .or(s.globe_hovered_route.as_deref());
+
+            let sidebar_changed = this.sidebar_open != next_sidebar_open
+                || this.sidebar_horizontal != next_sidebar_horizontal;
+            this.sidebar_open = next_sidebar_open;
+            this.sidebar_horizontal = next_sidebar_horizontal;
 
             let twinkle_cfg_changed = this.globe_twinkle != next_twinkle
                 || this.lite_dashboard != next_lite
@@ -749,6 +762,7 @@ impl GlobeView {
 
             if !unsuspended
                 && !running_changed
+                && !sidebar_changed
                 && !twinkle_cfg_changed
                 && (!next_running || (!version_changed && !highlight_changed))
             {
@@ -829,6 +843,8 @@ impl GlobeView {
             last_frame_at: None,
             running,
             suspended,
+            sidebar_open,
+            sidebar_horizontal,
             globe_twinkle,
             lite_dashboard,
             low_memory,
@@ -1137,7 +1153,19 @@ impl Render for GlobeView {
         let twinkle_shared = Rc::clone(&self.twinkle_shared);
         let overlay_cache = Rc::clone(&self.overlay_cache);
         let globe_version = self.last_globe_version;
-        let viewport_w = window.viewport_size().width;
+        let vp = window.viewport_size();
+        let (sidebar_w, sidebar_h) = if self.sidebar_horizontal {
+            (0.0, 48.0)
+        } else if self.sidebar_open {
+            (256.0, 0.0)
+        } else {
+            (64.0, 0.0)
+        };
+        let content_w = px((f32::from(vp.width) - sidebar_w).max(320.0));
+        let content_h = px((f32::from(vp.height) - 37.0 - 44.0 - sidebar_h).max(240.0));
+        let stacked = dashboard_is_stacked(content_w, content_h, self.lite_dashboard);
+        let reserved = reserved_width_for_content(content_w, stacked);
+        let viewport_w = px(reserved);
 
         let base_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -1150,7 +1178,7 @@ impl Render for GlobeView {
                 let ox: f32 = bounds.origin.x.into();
                 let oy: f32 = bounds.origin.y.into();
 
-                let layout = GlobeLayout::compute(w, h, ox, oy, viewport_w, camera);
+                let layout = GlobeLayout::compute_with_reserved(w, h, ox, oy, reserved, camera);
                 let GlobeLayout {
                     available,
                     radius,
@@ -1401,7 +1429,7 @@ impl Render for GlobeView {
                 let ox: f32 = bounds.origin.x.into();
                 let oy: f32 = bounds.origin.y.into();
 
-                let layout = GlobeLayout::compute(w, h, ox, oy, viewport_w, camera);
+                let layout = GlobeLayout::compute_with_reserved(w, h, ox, oy, reserved, camera);
                 let GlobeLayout {
                     available,
                     radius,

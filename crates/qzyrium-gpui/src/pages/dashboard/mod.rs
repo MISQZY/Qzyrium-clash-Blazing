@@ -29,11 +29,12 @@ struct DashboardLayout {
     page_padding: f32,
     page_width: f32,
     panel_width: f32,
+    reserved_width: f32,
     section_padding: f32,
     duration_size: f32,
     power_size: f32,
-    viewport_width: Pixels,
-    viewport_height: Pixels,
+    content_width: Pixels,
+    content_height: Pixels,
 }
 
 impl DashboardLayout {
@@ -42,49 +43,48 @@ impl DashboardLayout {
         let connecting = s.core_status == CoreState::Starting;
         let switching = s.busy || connecting;
         let lite_mode = s.lite_dashboard;
-        let viewport = window.viewport_size();
-        let stacked = !lite_mode && viewport.width <= px(760.0);
-        let narrow = viewport.width <= px(1000.0);
-        let compact = viewport.height <= px(680.0);
-        let tiny = viewport.height <= px(580.0);
-        let rail = if s.sidebar_position.is_horizontal() {
-            0.0
-        } else if s.sidebar_open {
-            256.0
-        } else {
-            64.0
-        };
+        let content = crate::components::content_viewport_size(s, window);
+        let stacked = crate::components::globe::dashboard_is_stacked(
+            content.width,
+            content.height,
+            lite_mode,
+        );
+        let narrow = content.width <= px(760.0);
+        let compact = content.height <= px(590.0);
+        let tiny = content.height <= px(500.0);
         let page_padding = if tiny {
             12.0
         } else if compact {
             16.0
-        } else if viewport.width >= px(1800.0) {
-            32.0
-        } else if viewport.width >= px(1440.0) {
-            28.0
+        } else if content.width >= px(1520.0) {
+            30.0
+        } else if content.width >= px(1180.0) {
+            26.0
         } else {
-            24.0
+            22.0
         };
-        let page_width = (f32::from(viewport.width) - rail - 2.0 * page_padding).max(1.0);
+        let page_width = (f32::from(content.width) - 2.0 * page_padding).max(1.0);
         let panel_width = if stacked {
-            page_width
+            page_width.min(420.0)
         } else if lite_mode {
-            page_width.min(if viewport.width >= px(1600.0) {
+            page_width.min(if content.width >= px(1320.0) {
                 420.0
             } else {
                 360.0
             })
         } else if narrow {
-            248.0
-        } else if viewport.width >= px(1800.0) {
+            256.0
+        } else if content.width >= px(1520.0) {
             356.0
-        } else if viewport.width >= px(1440.0) {
+        } else if content.width >= px(1180.0) {
             328.0
-        } else if viewport.width >= px(1200.0) {
+        } else if content.width >= px(940.0) {
             300.0
         } else {
             288.0
         };
+        let reserved_width =
+            crate::components::globe::reserved_width_for_content(content.width, stacked);
         let is_unprotected = running && !switching && !s.tun_enabled && !s.sys_proxy_enabled;
         let has_announce = s
             .active_profile()
@@ -122,11 +122,12 @@ impl DashboardLayout {
             page_padding,
             page_width,
             panel_width,
+            reserved_width,
             section_padding,
             duration_size,
             power_size,
-            viewport_width: viewport.width,
-            viewport_height: viewport.height,
+            content_width: content.width,
+            content_height: content.height,
         }
     }
 
@@ -164,12 +165,13 @@ pub fn render_dashboard(
     let control_panel =
         render_control_panel(&p, &state_entity, &globe_entity, &layout, window, cx);
 
-    // Right column: floating control card + 51px DashboardMapNotes directly underneath (`overview.css`)
+    // Right column: floating control card + optional DashboardMapNotes directly underneath
     let right_column = div()
         .relative()
-        .when(!layout.stacked, |el| {
+        .when(!layout.stacked && !layout.lite_mode, |el| {
             el.max_h_full().min_h(px(0.0)).overflow_hidden()
         })
+        .when(layout.lite_mode, |el| el.my_auto().flex_shrink_0())
         .when(layout.stacked, |el| el.w_full().flex_shrink_0())
         .flex()
         .flex_col()
@@ -181,30 +183,31 @@ pub fn render_dashboard(
                     "lite-announce",
                     msg,
                     layout.panel_width,
-                    (f32::from(layout.viewport_height) * 0.25).min(160.0),
+                    (f32::from(layout.content_height) * 0.25).clamp(64.0, 160.0),
                     Some(if layout.tiny { 8.0 } else { 12.0 }),
                 ))
             })
         })
         .child(control_panel)
         .when(!layout.lite_mode, |col| {
-            col.child(
-                div()
-                    .flex_shrink_0()
-                    .id("overview-map-notes")
-                    .w(px(layout.panel_width))
-                    .when(layout.stacked, |el| el.w_full())
-                    .h(px(51.0))
-                    .when(!layout.stacked, |el| el.overflow_y_scroll())
-                    .when(layout.stacked, |el| el.overflow_hidden())
-                    .pt(px(layout.responsive(6.0, 4.0, 2.0)))
-                    .px(px(if layout.compact { 4.0 } else { 8.0 }))
-                    .text_center()
-                    .text_size(px(11.0))
-                    .line_height(px(15.0))
-                    .text_color(p.muted_foreground)
-                    .when_some(map_note_text, |n, txt| n.child(txt)),
-            )
+            col.when_some(map_note_text, |c, txt| {
+                c.child(
+                    div()
+                        .flex_shrink_0()
+                        .id("overview-map-notes")
+                        .w(px(layout.panel_width))
+                        .max_h(px(51.0))
+                        .when(!layout.stacked, |el| el.overflow_y_scroll())
+                        .when(layout.stacked, |el| el.overflow_hidden())
+                        .pt(px(layout.responsive(6.0, 4.0, 2.0)))
+                        .px(px(if layout.compact { 4.0 } else { 8.0 }))
+                        .text_center()
+                        .text_size(px(11.0))
+                        .line_height(px(15.0))
+                        .text_color(p.muted_foreground)
+                        .child(txt),
+                )
+            })
         });
 
     let desktop_globe = (!layout.lite_mode && !layout.stacked).then(|| globe_entity.clone());
@@ -236,10 +239,15 @@ pub fn render_dashboard(
                         .items_center()
                         .justify_between()
                         .gap(px(14.0))
-                        .child(crate::components::page_heading(
-                            cx.t("dashboard", "overview"),
-                            &p,
-                        ))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .child(crate::components::page_heading(
+                                    cx.t("dashboard", "overview"),
+                                    &p,
+                                )),
+                        )
                         .when(!layout.lite_mode, |hdr| {
                             hdr.when_some(announce, |h, msg| {
                                 h.child(render_announce_box(
@@ -247,7 +255,7 @@ pub fn render_dashboard(
                                     "overview-announce",
                                     msg,
                                     (layout.page_width - 160.0).clamp(160.0, 560.0),
-                                    (f32::from(layout.viewport_height) * 0.5).min(320.0),
+                                    (f32::from(layout.content_height) * 0.22).clamp(56.0, 120.0),
                                     None,
                                 ))
                             })
@@ -275,15 +283,21 @@ pub fn render_dashboard(
                         })
                         // Floating Control Column: centered in Lite mode, anchored RIGHT in Globe mode
                         .child(if layout.stacked {
-                            right_column.into_any_element()
+                            div()
+                                .w_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_center()
+                                .child(right_column)
+                                .into_any_element()
                         } else if layout.lite_mode {
                             div()
                                 .id("overview-lite-scroll")
                                 .size_full()
                                 .overflow_y_scroll()
                                 .flex()
+                                .flex_col()
                                 .items_center()
-                                .justify_center()
                                 .child(right_column)
                                 .into_any_element()
                         } else {

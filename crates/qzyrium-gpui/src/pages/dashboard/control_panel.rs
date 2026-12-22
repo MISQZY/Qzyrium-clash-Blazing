@@ -122,7 +122,7 @@ pub(super) fn render_control_panel(
     let panel = div()
         .id("overview-control-panel")
         .w(px(layout.panel_width))
-        .when(layout.stacked, |el| el.w_full())
+        .max_w_full()
         .flex_shrink_1()
         .min_h(px(0.0))
         .rounded(px(16.0))
@@ -275,6 +275,7 @@ pub(super) fn render_control_panel(
         .when_some(support_url, |el, url| {
             el.child(
                 div()
+                    .flex_shrink_0()
                     .px(px(layout.responsive(
                         if layout.narrow { 14.0 } else { 16.0 },
                         12.0,
@@ -320,6 +321,8 @@ pub(super) fn render_control_panel(
                             })
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
@@ -328,14 +331,20 @@ pub(super) fn render_control_panel(
                                         px(16.0),
                                         p.muted_foreground,
                                     ))
-                                    .child(cx.t("dashboard", "support")),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .child(cx.t("dashboard", "support")),
+                                    ),
                             )
                             .child(lucide_icon("external-link", px(14.0), p.muted_foreground)),
                     ),
             )
         });
     if !layout.stacked && !layout.lite_mode {
-        panel.overflow_y_scrollbar().into_any_element()
+        panel.pr(px(4.0)).overflow_y_scrollbar().into_any_element()
     } else {
         panel.into_any_element()
     }

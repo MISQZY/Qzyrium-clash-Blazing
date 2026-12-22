@@ -30,12 +30,15 @@ fn render_traffic_col(
         .tooltip(tip)
         .flex_1()
         .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
         .flex_col()
         .items_center()
         .gap(px(4.0))
         .child(
             div()
+                .max_w_full()
+                .min_w(px(0.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -43,6 +46,8 @@ fn render_traffic_col(
                 .child(lucide_icon(icon, px(16.0), p.muted_foreground))
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_xs()
                         .line_height(px(16.0))
                         .text_color(p.muted_foreground)
@@ -51,19 +56,21 @@ fn render_traffic_col(
         )
         .child(
             div()
+                .max_w_full()
+                .truncate()
                 .text_size(px(font_sz))
                 .mt(px(2.0))
-                .line_height(px(26.4))
+                .line_height(px((font_sz * 1.25).max(16.0)))
                 .font_medium()
                 .text_color(p.foreground)
-                .whitespace_nowrap()
                 .child(total),
         )
         .child(
             div()
+                .max_w_full()
+                .truncate()
                 .text_xs()
                 .text_color(p.muted_foreground)
-                .whitespace_nowrap()
                 .child(rate),
         )
 }
@@ -78,6 +85,7 @@ pub(super) fn render_announce_box(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .min_w(px(0.0))
         .max_w(px(max_w))
         .max_h(px(max_h))
         .line_height(px(15.525))
@@ -326,6 +334,7 @@ pub(super) fn render_subscription_usage(
     let bar_color = quota_health_color(p, health.quota_state);
     // Subscription Usage Bar matching Electron's exact top row + 6px bar
     div()
+        .flex_shrink_0()
         .px(px(layout.section_padding))
         .py(px(layout.responsive(8.0, 6.0, 4.0)))
         .border_t_1()
