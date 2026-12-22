@@ -100,7 +100,6 @@ pub(super) fn render_proxy_node_card(
     let show_pin = !is_builtin;
     let view_h = view.clone();
     let key_h = hover_key;
-    let has_node_icon = node_icon_path.is_some();
     div()
         .id(id)
         .w_full()
@@ -156,15 +155,6 @@ pub(super) fn render_proxy_node_card(
                             .rounded(px(5.0))
                             .flex_shrink_0()
                             .object_fit(ObjectFit::Contain),
-                    )
-                })
-                .when(!has_node_icon && is_selected, |r| {
-                    r.child(
-                        div()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(p_c.primary)
-                            .flex_shrink_0(),
                     )
                 })
                 .child(

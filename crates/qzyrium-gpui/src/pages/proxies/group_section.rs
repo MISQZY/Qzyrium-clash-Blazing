@@ -330,29 +330,16 @@ pub(super) fn render_proxy_list_row(
                                         .when(!now.is_empty(), |col| {
                                             col.child(
                                                 div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(6.0))
                                                     .min_w(px(0.0))
-                                                    .child(
-                                                        div()
-                                                            .size(px(6.0))
-                                                            .rounded_full()
-                                                            .bg(p_c.primary)
-                                                            .flex_shrink_0(),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.0))
-                                                            .font_medium()
-                                                            .text_color(p_c.primary)
-                                                            .overflow_hidden()
-                                                            .child(render_emoji_text(
-                                                                now,
-                                                                &st_read.emoji_paths,
-                                                                12.0,
-                                                            )),
-                                                    ),
+                                                    .text_size(px(11.0))
+                                                    .font_medium()
+                                                    .text_color(p_c.primary)
+                                                    .overflow_hidden()
+                                                    .child(render_emoji_text(
+                                                        now,
+                                                        &st_read.emoji_paths,
+                                                        12.0,
+                                                    )),
                                             )
                                         }),
                                 ),
