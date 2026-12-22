@@ -13,8 +13,46 @@ mod imp {
 
     static PORTABLE_CHILD: Mutex<Option<OwnedHandle>> = Mutex::new(None);
 
-    fn event_name(pid: u32) -> HSTRING {
-        HSTRING::from(format!("Local\\QzyriumElevatedReady-{pid}"))
+    fn generate_ready_token() -> String {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let mut buf = [0u8; 16];
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            buf.copy_from_slice(&nanos.to_le_bytes());
+        }
+        let mut hex = String::with_capacity(32);
+        for b in buf {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        hex
+    }
+
+    fn event_name(pid: u32, token: Option<&str>) -> HSTRING {
+        match token.filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit())) {
+            Some(tok) => HSTRING::from(format!("Local\\QzyriumElevatedReady-{pid}-{tok}")),
+            None => HSTRING::from(format!("Local\\QzyriumElevatedReady-{pid}")),
+        }
     }
 
     fn task_event_name() -> HSTRING {
@@ -34,7 +72,11 @@ mod imp {
     pub fn launch() -> Result<()> {
         let exe = std::env::current_exe()?;
         let pid = std::process::id();
-        let mut param_parts = vec![format!("--elevated-restart {pid}")];
+        let token = generate_ready_token();
+        let mut param_parts = vec![
+            format!("--elevated-restart {pid}"),
+            format!("--elevated-ready-token {token}"),
+        ];
         let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         let is_portable = raw_args.iter().any(|a| a == "--portable");
         if is_portable {
@@ -53,8 +95,9 @@ mod imp {
         }
         let args = param_parts.join(" ");
         unsafe {
-            let ready =
-                OwnedHandle::from_raw_handle(CreateEventW(None, true, false, &event_name(pid))?.0);
+            let ready = OwnedHandle::from_raw_handle(
+                CreateEventW(None, true, false, &event_name(pid, Some(&token)))?.0,
+            );
             let _ = ResetEvent(HANDLE(ready.as_raw_handle()));
             let child = spawn_elevated_process(&exe, &args, SW_SHOWNORMAL.0)?;
             let child_handle = HANDLE(child.as_raw_handle());
@@ -81,12 +124,12 @@ mod imp {
         }
     }
 
-    pub fn signal(pid: u32) -> Result<()> {
+    pub fn signal(pid: u32, token: Option<&str>) -> Result<()> {
         unsafe {
             let name = if pid == 0 {
                 task_event_name()
             } else {
-                event_name(pid)
+                event_name(pid, token)
             };
             let ready =
                 OwnedHandle::from_raw_handle(OpenEventW(EVENT_MODIFY_STATE, false, &name)?.0);
@@ -98,18 +141,24 @@ mod imp {
     #[test]
     fn replacement_signals_readiness_across_processes() {
         const KEY: &str = "QZYRIUM_TEST_PARENT_PID";
+        const TOK_KEY: &str = "QZYRIUM_TEST_PARENT_TOK";
         if let Ok(parent) = std::env::var(KEY) {
-            signal(parent.parse().unwrap()).unwrap();
+            let tok = std::env::var(TOK_KEY).ok();
+            signal(parent.parse().unwrap(), tok.as_deref()).unwrap();
             return;
         }
         let pid = std::process::id();
+        let tok = generate_ready_token();
         let ready = unsafe {
             OwnedHandle::from_raw_handle(
-                CreateEventW(None, true, false, &event_name(pid)).unwrap().0,
+                CreateEventW(None, true, false, &event_name(pid, Some(&tok)))
+                    .unwrap()
+                    .0,
             )
         };
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .env(KEY, pid.to_string())
+            .env(TOK_KEY, &tok)
             .arg("replacement_signals_readiness_across_processes")
             .spawn()
             .unwrap();
@@ -281,6 +330,28 @@ pub fn grant_linux_tun_caps(binary: &std::path::Path) -> anyhow::Result<()> {
     ])
     .ok_or_else(|| anyhow::anyhow!("setcap is required to grant TUN capabilities on Linux"))?;
     let canonical = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(&canonical)
+            .context("Failed to stat core binary before pkexec setcap")?;
+        let euid = unsafe { libc::geteuid() };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            bail!("Refusing to grant capabilities to symlink or non-file: {}", canonical.display());
+        }
+        if meta.uid() != euid && meta.uid() != 0 {
+            bail!("Refusing to grant capabilities to file owned by another user: {}", canonical.display());
+        }
+        if (meta.mode() & 0o022) != 0 {
+            bail!("Refusing to grant capabilities to group/world-writable binary: {}", canonical.display());
+        }
+        if let Some(parent) = canonical.parent() {
+            let pmeta = std::fs::symlink_metadata(parent)
+                .context("Failed to stat core binary parent directory")?;
+            if (pmeta.mode() & 0o022) != 0 {
+                bail!("Refusing to grant capabilities in group/world-writable directory: {}", parent.display());
+            }
+        }
+    }
     let status = std::process::Command::new(pkexec)
         .arg(setcap)
         .arg("cap_net_admin,cap_net_bind_service=+ep")

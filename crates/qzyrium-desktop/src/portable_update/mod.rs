@@ -14,13 +14,21 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+pub(super) struct ParsedUpdateCliArgs {
+    pub target: PathBuf,
+    pub parent_pid: u32,
+    pub portable_exe: Option<PathBuf>,
+    pub relaunch_silent: bool,
+    pub expected_sha256: Option<String>,
+}
+
 /// Parse `<flag> <target_path> <parent_pid>` anywhere in `args`, optionally capturing
-/// `--portable-exe <src>` and `--silent` / `-s`. Rejects `parent_pid == 0`.
+/// `--portable-exe <src>`, `--expected-sha256 <hex>`, and `--silent` / `-s`. Rejects `parent_pid == 0`.
 pub(super) fn parse_update_cli_args<I>(
     args: I,
     flag: &str,
     allow_portable_exe: bool,
-) -> Option<(PathBuf, u32, Option<PathBuf>, bool)>
+) -> Option<ParsedUpdateCliArgs>
 where
     I: IntoIterator<Item = OsString>,
 {
@@ -28,6 +36,7 @@ where
     let mut target: Option<PathBuf> = None;
     let mut parent_pid: Option<u32> = None;
     let mut portable_exe: Option<PathBuf> = None;
+    let mut expected_sha256: Option<String> = None;
     let mut relaunch_silent = false;
 
     let mut i = 0;
@@ -46,13 +55,28 @@ where
                 i += 2;
                 continue;
             }
+        } else if arg.as_ref() == "--expected-sha256" {
+            if let Some(sha) = list.get(i + 1) {
+                let s = sha.to_string_lossy().trim().to_string();
+                if qzyrium_core::atomic::is_valid_sha256_hex(&s) {
+                    expected_sha256 = Some(s);
+                }
+                i += 2;
+                continue;
+            }
         } else if matches!(arg.as_ref(), "--silent" | "-s") {
             relaunch_silent = true;
         }
         i += 1;
     }
 
-    Some((target?, parent_pid?, portable_exe, relaunch_silent))
+    Some(ParsedUpdateCliArgs {
+        target: target?,
+        parent_pid: parent_pid?,
+        portable_exe,
+        relaunch_silent,
+        expected_sha256,
+    })
 }
 
 fn remove_file_with_retry(path: &Path) {
@@ -68,14 +92,71 @@ fn remove_file_with_retry(path: &Path) {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn open_verified_update_source(
+    source_bin: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<std::fs::File> {
+    let link_meta = std::fs::symlink_metadata(source_bin)
+        .with_context(|| format!("Failed to stat update source {}", source_bin.display()))?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        bail!(
+            "Refusing symlink or non-regular update source: {}",
+            source_bin.display()
+        );
+    }
+    let mut file = std::fs::File::open(source_bin)
+        .with_context(|| format!("Failed to open update source {}", source_bin.display()))?;
+    if let Some(expected) = expected_sha256 {
+        use std::io::Seek;
+        let actual = sha256_file_handle(&mut file)?;
+        file.rewind()?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            bail!("Update source SHA-256 mismatch (expected {expected}, got {actual})");
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn sha256_file_handle(file: &mut std::fs::File) -> Result<String> {
+    use std::io::{Read, Seek};
+    file.rewind()?;
+    let mut buf = Vec::new();
+    // Bound update binary hash check at 250 MiB matching updater download cap.
+    const MAX_UPDATE_BYTES: u64 = 250 * 1024 * 1024;
+    file.take(MAX_UPDATE_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_UPDATE_BYTES {
+        bail!("Update source exceeds 250 MiB size limit");
+    }
+    Ok(qzyrium_core::atomic::sha256_hex(&buf))
+}
+
 fn replace_binary_with_extension_atomically(
     source_bin: &Path,
     target_bin: &Path,
     required_ext: &str,
 ) -> Result<()> {
-    if !source_bin.is_file() {
-        bail!("Update source executable not found: {}", source_bin.display());
+    let link_meta = std::fs::symlink_metadata(source_bin)
+        .with_context(|| format!("Update source executable not found: {}", source_bin.display()))?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        bail!(
+            "Refusing symlink or non-regular update source: {}",
+            source_bin.display()
+        );
     }
+    let mut src_file = std::fs::File::open(source_bin)
+        .with_context(|| format!("Failed to open update source {}", source_bin.display()))?;
+    replace_binary_from_handle_atomically(&mut src_file, source_bin, target_bin, required_ext)
+}
+
+fn replace_binary_from_handle_atomically(
+    src_file: &mut std::fs::File,
+    source_bin: &Path,
+    target_bin: &Path,
+    required_ext: &str,
+) -> Result<()> {
+    use std::io::Seek;
     let src_name = source_bin
         .file_name()
         .and_then(|n| n.to_str())
@@ -113,7 +194,8 @@ fn replace_binary_with_extension_atomically(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow::anyhow!("Invalid target executable filename"))?;
-    if !file_name.to_ascii_lowercase().ends_with(required_ext) {
+    let lower_target_name = file_name.to_ascii_lowercase();
+    if !lower_target_name.ends_with(required_ext) {
         bail!(
             "Refusing to overwrite non-{required_ext} target: {}",
             target_bin.display()
@@ -128,58 +210,44 @@ fn replace_binary_with_extension_atomically(
         }
     }
 
-    let tmp_path = parent.join(format!(".{file_name}.update.tmp"));
     let bak_path = parent.join(format!(".{file_name}.update.old"));
 
-    let _ = std::fs::remove_file(&tmp_path);
-    let stage_res: Result<()> = (|| {
-        let mut src_file = std::fs::File::open(source_bin)
-            .with_context(|| format!("Failed to open update source {}", source_bin.display()))?;
-        let mut tmp_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).with_context(|| {
+        format!(
+            "Failed to create secure staging file in {}",
+            parent.display()
+        )
+    })?;
+    src_file.rewind()?;
+    std::io::copy(src_file, tmp.as_file_mut()).with_context(|| {
+        format!(
+            "Failed to write updated executable into staging file in {}",
+            parent.display()
+        )
+    })?;
+    tmp.as_file().sync_all().with_context(|| {
+        format!(
+            "Failed to flush staged executable to disk in {}",
+            parent.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
             .with_context(|| {
                 format!(
-                    "Failed to stage updated executable to {}",
-                    tmp_path.display()
+                    "Failed to set executable permissions on staged file in {}",
+                    parent.display()
                 )
             })?;
-        std::io::copy(&mut src_file, &mut tmp_file).with_context(|| {
-            format!(
-                "Failed to write updated executable to {}",
-                tmp_path.display()
-            )
-        })?;
-        tmp_file.sync_all().with_context(|| {
-            format!(
-                "Failed to flush staged executable to disk: {}",
-                tmp_path.display()
-            )
-        })?;
-        drop(tmp_file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755))
-                .with_context(|| {
-                    format!(
-                        "Failed to set executable permissions on {}",
-                        tmp_path.display()
-                    )
-                })?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = stage_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e);
     }
+    let tmp_path = tmp.into_temp_path();
 
     let _ = std::fs::remove_file(&bak_path);
     if let Err(e) = rename_with_retry(target_bin, &bak_path) {
-        let _ = std::fs::remove_file(&tmp_path);
+        drop(tmp_path);
         return Err(e).with_context(|| {
             format!(
                 "Failed to move running target {} aside for update",
@@ -189,7 +257,7 @@ fn replace_binary_with_extension_atomically(
     }
 
     if let Err(e) = rename_with_retry(&tmp_path, target_bin) {
-        let _ = std::fs::remove_file(&tmp_path);
+        drop(tmp_path);
         let _ = rename_with_retry(&bak_path, target_bin);
         return Err(e).with_context(|| {
             format!(
@@ -198,7 +266,7 @@ fn replace_binary_with_extension_atomically(
             )
         });
     }
-
+    let _ = tmp_path.keep();
     remove_file_with_retry(&bak_path);
     Ok(())
 }

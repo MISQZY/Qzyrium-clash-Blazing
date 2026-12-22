@@ -224,8 +224,21 @@ impl MihomoSupervisor {
             .low_memory_mode
             .load(std::sync::atomic::Ordering::Relaxed);
         let mut cmd = build_mihomo_command(&bin, work_dir, config_path, controller_port, low_mem);
-        if let Ok(mem_limit) = std::env::var("QZYRIUM_MIHOMO_MEMLIMIT") {
-            cmd.env("GOMEMLIMIT", mem_limit);
+        if !crate::elevation::is_elevated() {
+            if let Ok(mem_limit) = std::env::var("QZYRIUM_MIHOMO_MEMLIMIT") {
+                let trimmed = mem_limit.trim();
+                let valid = trimmed
+                    .strip_suffix("GiB")
+                    .or_else(|| trimmed.strip_suffix("MiB"))
+                    .or_else(|| trimmed.strip_suffix("KiB"))
+                    .or_else(|| trimmed.strip_suffix('B'))
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                if valid {
+                    cmd.env("GOMEMLIMIT", trimmed);
+                } else {
+                    tracing::warn!(mem_limit = %trimmed, "Ignoring invalid QZYRIUM_MIHOMO_MEMLIMIT");
+                }
+            }
         }
 
         let mut child = cmd
@@ -388,7 +401,17 @@ fn spawn_mihomo_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
                     if buf.len() >= 16 {
                         buf.remove(0);
                     }
-                    buf.push(msg.payload.clone());
+                    const MAX_STDERR_LINE_BYTES: usize = 4096;
+                    let mut entry = msg.payload.clone();
+                    if entry.len() > MAX_STDERR_LINE_BYTES {
+                        let mut end = MAX_STDERR_LINE_BYTES;
+                        while end > 0 && !entry.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        entry.truncate(end);
+                        entry.push_str("...[truncated]");
+                    }
+                    buf.push(entry);
                 }
             }
             let _ = tx.send(msg);

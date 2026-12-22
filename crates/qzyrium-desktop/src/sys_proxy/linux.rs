@@ -105,6 +105,9 @@ fn gsettings_get(gsettings: &Path, schema: &str, key: &str) -> Result<String> {
 
 #[cfg(target_os = "linux")]
 fn gsettings_set(gsettings: &Path, schema: &str, key: &str, val: &str) -> Result<()> {
+    if val.starts_with('-') {
+        anyhow::bail!("Refusing gsettings value starting with '-' for {schema}.{key}");
+    }
     let status = std::process::Command::new(gsettings)
         .args(["set", schema, key, val])
         .status()?;
@@ -194,7 +197,7 @@ fn write_gnome_snapshot(gsettings: &Path, target: &ProxyRecoverySnapshot) -> Res
         if let Some(ref ovr) = target.proxy_override {
             let items: Vec<String> = parse_bypass_list(ovr)
                 .into_iter()
-                .map(|s| format!("'{}'", s.replace('\'', "")))
+                .map(|s| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")))
                 .collect();
             if !items.is_empty() {
                 let list = format!("[{}]", items.join(", "));
@@ -207,7 +210,7 @@ fn write_gnome_snapshot(gsettings: &Path, target: &ProxyRecoverySnapshot) -> Res
         if let Some(ref ovr) = target.proxy_override {
             let items: Vec<String> = parse_bypass_list(ovr)
                 .into_iter()
-                .map(|s| format!("'{}'", s.replace('\'', "")))
+                .map(|s| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")))
                 .collect();
             let list = format!("[{}]", items.join(", "));
             let _ = gsettings_set(gsettings, "org.gnome.system.proxy", "ignore-hosts", &list);
@@ -240,6 +243,9 @@ fn kde_read_key(kread: &Path, key: &str) -> Result<String> {
 
 #[cfg(target_os = "linux")]
 fn kde_write_key(kwrite: &Path, key: &str, val: &str) -> Result<()> {
+    if val.starts_with('-') {
+        anyhow::bail!("Refusing KDE proxy value starting with '-' for key {key}");
+    }
     let status = std::process::Command::new(kwrite)
         .args([
             "--file",
@@ -339,16 +345,30 @@ fn write_kde_snapshot(kwrite: &Path, target: &ProxyRecoverySnapshot) -> Result<(
         }
     }
 
-    // Notify running KDE KIO workers to reload proxy configuration immediately.
+    // Notify running KDE KIO workers to reload proxy configuration immediately (bounded wait).
     if let Some(dbus_send) = find_unix_bin(&["/usr/bin/dbus-send", "dbus-send"]) {
-        let _ = std::process::Command::new(dbus_send)
+        if let Ok(mut child) = std::process::Command::new(dbus_send)
             .args([
                 "--type=signal",
                 "/KIO/Scheduler",
                 "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
                 "string:",
             ])
-            .status();
+            .spawn()
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) if std::time::Instant::now() >= deadline => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                }
+            }
+        }
     }
     Ok(())
 }

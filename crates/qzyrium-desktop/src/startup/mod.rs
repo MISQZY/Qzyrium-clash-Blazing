@@ -60,12 +60,16 @@ fn set_auto_start_macos(enabled: bool, silent: bool) -> Result<()> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn escape_xdg_exec_path(raw: &str) -> String {
-    raw.replace('\\', "\\\\")
+fn escape_xdg_exec_path(raw: &str) -> Result<String> {
+    if raw.contains(['\r', '\n', '\0']) {
+        anyhow::bail!("Autostart executable path contains forbidden control characters");
+    }
+    Ok(raw
+        .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('$', "\\$")
         .replace('`', "\\`")
-        .replace('%', "%%")
+        .replace('%', "%%"))
 }
 
 #[cfg(target_os = "linux")]
@@ -90,7 +94,7 @@ fn set_auto_start_linux(enabled: bool, silent: bool) -> Result<()> {
         Some(appimage) => appimage,
         None => std::env::current_exe()?,
     };
-    let escaped_exe = escape_xdg_exec_path(&exe.to_string_lossy());
+    let escaped_exe = escape_xdg_exec_path(&exe.to_string_lossy())?;
     let exec_line = if silent {
         format!("\"{}\" --silent", escaped_exe)
     } else {
@@ -145,7 +149,7 @@ mod tests {
     #[test]
     fn escapes_xdg_exec_metacharacters() {
         assert_eq!(
-            escape_xdg_exec_path(r#"/opt/app "1"/$HOME/`id`/100%\bin"#),
+            escape_xdg_exec_path(r#"/opt/app "1"/$HOME/`id`/100%\bin"#).unwrap(),
             r#"/opt/app \"1\"/\$HOME/\`id\`/100%%\\bin"#
         );
     }

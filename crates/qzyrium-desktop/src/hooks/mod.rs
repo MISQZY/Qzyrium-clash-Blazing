@@ -389,6 +389,10 @@ impl DesktopHooks for DesktopBridgeHooks {
         if unsafe { libc::geteuid() } == 0 {
             anyhow::bail!("Refusing to open paths in a desktop shell while running as root");
         }
+        #[cfg(windows)]
+        if qzyrium_desktop::elevation::is_elevated() {
+            anyhow::bail!("Refusing to launch Explorer shell while running elevated");
+        }
         let target = canonical.to_string_lossy().into_owned();
         #[cfg(windows)]
         let target = target.strip_prefix(r"\\?\").unwrap_or(&target).to_string();

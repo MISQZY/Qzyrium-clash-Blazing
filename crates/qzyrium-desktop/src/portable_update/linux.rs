@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
-use super::{is_within_updates_dir, replace_appimage_atomically};
+use super::{
+    is_within_updates_dir, open_verified_update_source, replace_binary_from_handle_atomically,
+};
 #[cfg(target_os = "linux")]
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
@@ -14,6 +16,7 @@ pub struct AppImageUpdateArgs {
     pub target_appimage: PathBuf,
     pub parent_pid: u32,
     pub relaunch_silent: bool,
+    pub expected_sha256: Option<String>,
 }
 
 /// Parse `--apply-appimage-update <target_appimage> <parent_pid>` anywhere in the command line.
@@ -22,12 +25,12 @@ pub fn parse_apply_appimage_update_args<I>(args: I) -> Option<AppImageUpdateArgs
 where
     I: IntoIterator<Item = OsString>,
 {
-    let (target_appimage, parent_pid, _, relaunch_silent) =
-        super::parse_update_cli_args(args, "--apply-appimage-update", false)?;
+    let parsed = super::parse_update_cli_args(args, "--apply-appimage-update", false)?;
     Some(AppImageUpdateArgs {
-        target_appimage,
-        parent_pid,
-        relaunch_silent,
+        target_appimage: parsed.target,
+        parent_pid: parsed.parent_pid,
+        relaunch_silent: parsed.relaunch_silent,
+        expected_sha256: parsed.expected_sha256,
     })
 }
 
@@ -135,10 +138,19 @@ pub fn run_appimage_update(args: AppImageUpdateArgs, data_dir: &Path) -> Result<
         );
     }
 
+    // Open and verify the source handle BEFORE waiting for parent_pid to avoid the 30s TOCTOU window.
+    let mut source_handle =
+        open_verified_update_source(&source_appimage, args.expected_sha256.as_deref())?;
+
     wait_for_pid_exit_unix(args.parent_pid, Duration::from_secs(30));
     std::thread::sleep(Duration::from_millis(200));
 
-    if let Err(e) = replace_appimage_atomically(&source_appimage, &args.target_appimage) {
+    if let Err(e) = replace_binary_from_handle_atomically(
+        &mut source_handle,
+        &source_appimage,
+        &args.target_appimage,
+        ".appimage",
+    ) {
         if args.target_appimage.is_file() {
             let mut fallback = std::process::Command::new(&args.target_appimage);
             scrub_appimage_env(&mut fallback);

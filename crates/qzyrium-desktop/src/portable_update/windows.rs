@@ -1,5 +1,7 @@
 #[cfg(windows)]
-use super::{is_within_updates_dir, replace_executable_atomically};
+use super::{
+    is_within_updates_dir, open_verified_update_source, replace_binary_from_handle_atomically,
+};
 #[cfg(windows)]
 use anyhow::{bail, Context, Result};
 #[cfg(windows)]
@@ -17,6 +19,7 @@ pub struct PortableUpdateArgs {
     pub parent_pid: u32,
     pub portable_exe: Option<PathBuf>,
     pub relaunch_silent: bool,
+    pub expected_sha256: Option<String>,
 }
 
 /// Parse `--apply-portable-update <target_exe> <parent_pid>` anywhere in the command line
@@ -26,13 +29,13 @@ pub fn parse_apply_portable_update_args<I>(args: I) -> Option<PortableUpdateArgs
 where
     I: IntoIterator<Item = OsString>,
 {
-    let (target_exe, parent_pid, portable_exe, relaunch_silent) =
-        super::parse_update_cli_args(args, "--apply-portable-update", true)?;
+    let parsed = super::parse_update_cli_args(args, "--apply-portable-update", true)?;
     Some(PortableUpdateArgs {
-        target_exe,
-        parent_pid,
-        portable_exe,
-        relaunch_silent,
+        target_exe: parsed.target,
+        parent_pid: parsed.parent_pid,
+        portable_exe: parsed.portable_exe,
+        relaunch_silent: parsed.relaunch_silent,
+        expected_sha256: parsed.expected_sha256,
     })
 }
 
@@ -81,13 +84,22 @@ pub fn run_portable_update(args: PortableUpdateArgs, data_dir: &Path) -> Result<
         }
     };
 
+    // Open and verify the source handle BEFORE waiting for parent_pid to avoid the 30s TOCTOU window.
+    let mut source_handle =
+        open_verified_update_source(&source_exe, args.expected_sha256.as_deref())?;
+
     wait_for_pid_exit(args.parent_pid, 30_000);
     // Allow any outer NSIS portable wrapper to finish cleaning up its temp directory and release locks.
     std::thread::sleep(Duration::from_millis(300));
 
     let mut last_err = None;
     for attempt in 0..12 {
-        match replace_executable_atomically(&source_exe, &args.target_exe) {
+        match replace_binary_from_handle_atomically(
+            &mut source_handle,
+            &source_exe,
+            &args.target_exe,
+            ".exe",
+        ) {
             Ok(()) => {
                 last_err = None;
                 break;

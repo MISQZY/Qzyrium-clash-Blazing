@@ -127,10 +127,13 @@ fn read_macos_all_snapshots(
 }
 
 fn write_macos_bypass_domains(svc: &str, proxy_override: &Option<String>) -> Result<()> {
-    let bypass = proxy_override
+    let bypass: Vec<String> = proxy_override
         .as_deref()
         .map(parse_bypass_list)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| !b.starts_with('-') && !b.chars().any(char::is_control))
+        .collect();
     if bypass.is_empty() {
         run_networksetup(&["-setproxybypassdomains", svc, "Empty"])?;
     } else {

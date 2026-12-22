@@ -153,7 +153,9 @@ fn restore_windows_proxy(
 }
 
 pub(super) fn restore_if_owned_by(owner_pid: u32, recovery_dir: Option<&Path>) -> Result<bool> {
-    let _ipc_lock = SysProxyMutexGuard::acquire();
+    let Some(_ipc_lock) = SysProxyMutexGuard::acquire() else {
+        anyhow::bail!("Timed out acquiring system proxy lock");
+    };
     let dir = resolve_recovery_dir(recovery_dir)?;
     if !journal_path(&dir).try_exists()? {
         return Ok(false);
@@ -175,7 +177,9 @@ pub(super) fn apply(
     recovery_dir: Option<&Path>,
     configure: impl FnOnce(&mut ProxyRecoverySnapshot),
 ) -> Result<()> {
-    let _ipc_lock = SysProxyMutexGuard::acquire();
+    let Some(_ipc_lock) = SysProxyMutexGuard::acquire() else {
+        anyhow::bail!("Timed out acquiring system proxy lock");
+    };
     let dir = resolve_recovery_dir(recovery_dir)?;
     if !enable && !journal_path(&dir).try_exists()? {
         return Ok(());

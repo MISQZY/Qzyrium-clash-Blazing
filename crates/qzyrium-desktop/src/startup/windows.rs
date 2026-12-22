@@ -264,7 +264,13 @@ pub(super) fn refresh_auto_start_exe_path() {
         KEY_READ | KEY_SET_VALUE,
     ) {
         if let Ok(existing) = run_key.get_value::<String, _>(crate::PRODUCT_NAME) {
-            if existing.to_ascii_lowercase().contains(&legacy_norm) {
+            let trimmed = existing.trim();
+            let exe_token = if let Some(rest) = trimmed.strip_prefix('"') {
+                rest.split_once('"').map(|(p, _)| p).unwrap_or(rest)
+            } else {
+                trimmed.split_whitespace().next().unwrap_or("")
+            };
+            if normalized_win_path(exe_token) == legacy_norm {
                 let silent = existing.contains("--silent");
                 let exe_str = exe.to_string_lossy();
                 let updated = if silent {

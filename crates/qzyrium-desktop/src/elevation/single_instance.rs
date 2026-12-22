@@ -118,7 +118,10 @@ mod ipc {
                         break false;
                     }
                     match WaitForSingleObject(ev, 250) {
-                        WAIT_OBJECT_0_RAW => break true,
+                        WAIT_OBJECT_0_RAW => {
+                            let mut transferred = 0u32;
+                            break GetOverlappedResult(h, &mut ov, &mut transferred, 0) != 0;
+                        }
                         WAIT_TIMEOUT_RAW => continue,
                         _ => {
                             CancelIoEx(h, &mut ov);
@@ -191,23 +194,25 @@ mod ipc {
     /// still reach the app while running as Administrator for TUN mode).
     fn pipe_security_descriptor_for_current_user() -> Option<OwnedSecurityDescriptor> {
         let sid = current_user_sid_string()?;
-        let sddl = format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)");
+        let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)");
         OwnedSecurityDescriptor::from_sddl(&sddl).ok()
     }
 
-    fn pipe_name() -> HSTRING {
+    fn pipe_name() -> Option<HSTRING> {
         #[cfg(not(test))]
-        let scoped = match current_user_sid_string() {
-            Some(sid) => format!(r"{}-{}", PIPE_NAME, sid),
-            None => PIPE_NAME.to_string(),
+        let scoped = {
+            let sid = current_user_sid_string()?;
+            format!(r"{}-{}", PIPE_NAME, sid)
         };
         #[cfg(test)]
         let scoped = format!(r"\\.\pipe\QzyriumVPNRustIPCTest{}", std::process::id());
-        HSTRING::from(scoped)
+        Some(HSTRING::from(scoped))
     }
 
     pub fn notify(deep_link: Option<&str>) -> bool {
-        let name = pipe_name();
+        let Some(name) = pipe_name() else {
+            return false;
+        };
         let payload = match deep_link {
             Some(url) => format!("URL:{}\n", url),
             None => "ACTIVATE\n".to_string(),
@@ -241,7 +246,9 @@ mod ipc {
             return;
         };
         ctrl.stop.store(true, Ordering::SeqCst);
-        let name = pipe_name();
+        let Some(name) = pipe_name() else {
+            return;
+        };
         // Wake ConnectNamedPipe by opening & immediately closing a dummy client handle
         // until the listener thread observes `stop == true`, closes the pipe, and exits.
         for _ in 0..25 {
@@ -282,7 +289,12 @@ mod ipc {
         let finished_t = finished.clone();
         let handle = std::thread::spawn(move || {
             let _finish_guard = FinishGuard(finished_t);
-            let name = pipe_name();
+            let Some(name) = pipe_name() else {
+                tracing::error!(
+                    "Failed to resolve user SID for single-instance IPC pipe; refusing unscoped pipe name"
+                );
+                return;
+            };
             let sd = pipe_security_descriptor_for_current_user();
             let Some(ref sd_owned) = sd else {
                 tracing::error!(
@@ -310,7 +322,7 @@ mod ipc {
                         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                         1,
                         0,
-                        4096,
+                        16384,
                         2000,
                         sa_ptr,
                     )
@@ -335,7 +347,7 @@ mod ipc {
                     break;
                 }
                 if connected {
-                    let mut buf = [0u8; 4096];
+                    let mut buf = [0u8; 16384];
                     if let Some(read) = unsafe { read_pipe_with_timeout(h, &mut buf, 2000) } {
                         if read > 0 {
                             let msg = String::from_utf8_lossy(&buf[..read])
@@ -447,7 +459,9 @@ fn user_runtime_dir() -> Option<std::path::PathBuf> {
             return None;
         }
     } else {
-        if std::fs::create_dir_all(&dir).is_err() {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        if builder.create(&dir).is_err() {
             return None;
         }
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
@@ -637,7 +651,14 @@ pub fn acquire_single_instance_lock() -> Option<SingleInstanceGuard> {
     #[cfg(windows)]
     unsafe {
         #[cfg(not(test))]
-        let name = windows::core::w!("Local\\QzyriumVPNRustSingleInstance");
+        let scoped_name = match qzyrium_service::security::current_user_sid_string() {
+            Ok(sid) => windows::core::HSTRING::from(format!(
+                "Local\\QzyriumVPNRustSingleInstance-{sid}"
+            )),
+            Err(_) => windows::core::HSTRING::from("Local\\QzyriumVPNRustSingleInstance"),
+        };
+        #[cfg(not(test))]
+        let name = windows::core::PCWSTR(scoped_name.as_ptr());
         #[cfg(test)]
         let test_name =
             windows::core::HSTRING::from(format!("Local\\QzyriumLockTest{}", std::process::id()));
@@ -689,8 +710,13 @@ pub fn acquire_startup_lock() -> Option<SingleInstanceGuard> {
             .and_then(|idx| args.get(idx + 1))
             .and_then(|s| s.parse::<u32>().ok())
         {
+            let token = args
+                .iter()
+                .position(|a| a == "--elevated-ready-token")
+                .and_then(|idx| args.get(idx + 1))
+                .map(String::as_str);
             // Best-effort signal; parent may have already closed the handle after exiting
-            let _ = super::handoff::signal(pid);
+            let _ = super::handoff::signal(pid, token);
         }
     }
     wait_for_lock(elevated_restarting || update_relaunching)
