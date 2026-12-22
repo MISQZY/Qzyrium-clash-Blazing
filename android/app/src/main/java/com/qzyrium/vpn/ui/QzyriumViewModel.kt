@@ -196,6 +196,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val proxyDelayRunner = BoundedProxyDelayRunner()
     internal var allGroupsDelayJob: Job? = null
     internal val groupDelayJobs = ConcurrentHashMap<String, Job>()
+    internal val autoProbedGlobeNodes: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val manualDelayProbeCount = AtomicLong(0L)
     internal val activeImportCount = AtomicInteger(0)
 
@@ -392,6 +393,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(vpn = snap) }
                 if (isNewConnectedSession) {
                     lastConnectedSessionKey = sessionKey
+                    autoProbedGlobeNodes.clear()
                     ProfileLogoCache.clearFailed()
                     refreshLiveProxiesWithRetry()
                     refreshMihomoVersion()
@@ -416,6 +418,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     }
                 } else if (snap.state != VpnConnectionState.CONNECTED && wasConnected) {
                     lastConnectedSessionKey = null
+                    autoProbedGlobeNodes.clear()
                     cancelAllDelayTests()
                     connectionsPollJob?.cancel()
                     connectionsPollJob = null

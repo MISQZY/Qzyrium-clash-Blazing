@@ -8,10 +8,16 @@ import com.qzyrium.vpn.core.awaitResponse
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.NavDestination
+import com.qzyrium.vpn.data.ProxyGroup
+import com.qzyrium.vpn.data.ProxyNodeInfo
+import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -195,6 +201,37 @@ internal fun QzyriumViewModel.performSetDashboardGlobeVisible(visible: Boolean) 
     }
 }
 
+internal fun computeGlobeResolveSignature(
+    activeProfileId: String?,
+    mode: RoutingMode,
+    origin: GlobePoint?,
+    proxyGroups: List<ProxyGroup>,
+    proxyNodes: Map<String, ProxyNodeInfo>,
+    chains: List<List<String>>,
+): Int {
+    var sig = activeProfileId.hashCode()
+    sig = sig * 31 + mode.ordinal
+    sig = sig * 31 + (origin?.hashCode() ?: 0)
+    for (g in proxyGroups) {
+        sig = sig * 31 + g.name.hashCode()
+        sig = sig * 31 + g.now.hashCode()
+    }
+    val uniqueChains = HashSet<List<String>>(chains.size)
+    for (c in chains) {
+        if (c.isNotEmpty()) uniqueChains.add(c)
+    }
+    sig = sig * 31 + uniqueChains.hashCode()
+    var delayHash = 0
+    for ((name, info) in proxyNodes) {
+        val d = info.delay ?: 0
+        if (d > 0) {
+            delayHash = delayHash xor (name.hashCode() * 31 + d)
+        }
+    }
+    sig = sig * 31 + delayHash
+    return sig
+}
+
 internal fun QzyriumViewModel.startDashboardGlobePolling(staggerInitial: Boolean = true) {
     globePollJob?.cancel()
     if (!appInForeground || !dashboardGlobeVisible || _uiState.value.activeDestination != NavDestination.DASHBOARD) {
@@ -215,18 +252,55 @@ internal fun QzyriumViewModel.startDashboardGlobePolling(staggerInitial: Boolean
         ) {
             if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
                 val chains = apiClient.getConnectionChains(apiClient.port, apiClient.secret)
-                val st = _uiState.value
-                var sig = st.activeProfile?.id.hashCode()
-                sig = sig * 31 + st.settings.mode.ordinal
-                for (g in st.proxyGroups) {
-                    sig = sig * 31 + g.name.hashCode()
-                    sig = sig * 31 + g.now.hashCode()
+                var st = _uiState.value
+                val needsProxiesRefresh = st.proxyGroups.isEmpty() ||
+                    st.globeLocations.routes.any { (it.delay ?: 0) <= 0 }
+                if (needsProxiesRefresh) {
+                    val (freshGroups, freshNodes) = apiClient.getProxies()
+                    if (isActive && freshGroups.isNotEmpty() && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                        var changed = false
+                        _uiState.update { cur ->
+                            val mergedNodes = cur.proxyNodes.toMutableMap()
+                            for ((name, incoming) in freshNodes) {
+                                val existing = mergedNodes[name]
+                                val existingDelay = existing?.delay ?: 0
+                                val incomingDelay = incoming.delay ?: 0
+                                val merged = if (existingDelay > 0 && incomingDelay <= 0) {
+                                    incoming.copy(delay = existingDelay)
+                                } else {
+                                    incoming
+                                }
+                                if (existing != merged) {
+                                    changed = true
+                                }
+                                mergedNodes[name] = merged
+                            }
+                            if (cur.proxyGroups != freshGroups) {
+                                changed = true
+                            }
+                            if (changed) {
+                                val sel = cur.selectedGroupName?.takeIf { name -> freshGroups.any { it.name == name } }
+                                    ?: freshGroups.firstOrNull()?.name
+                                cur.copy(
+                                    proxyGroups = freshGroups,
+                                    proxyNodes = mergedNodes,
+                                    selectedGroupName = sel,
+                                )
+                            } else {
+                                cur
+                            }
+                        }
+                        st = _uiState.value
+                    }
                 }
-                val uniqueChains = HashSet<List<String>>(chains.size)
-                for (c in chains) {
-                    if (c.isNotEmpty()) uniqueChains.add(c)
-                }
-                sig = sig * 31 + uniqueChains.hashCode()
+                val sig = computeGlobeResolveSignature(
+                    activeProfileId = st.activeProfile?.id,
+                    mode = st.settings.mode,
+                    origin = cachedGlobeOrigin,
+                    proxyGroups = st.proxyGroups,
+                    proxyNodes = st.proxyNodes,
+                    chains = chains,
+                )
                 val unchanged = if (lastPollSignature == sig) {
                     globeUnchangedPolls.incrementAndGet()
                 } else {
@@ -234,6 +308,42 @@ internal fun QzyriumViewModel.startDashboardGlobePolling(staggerInitial: Boolean
                     globeUnchangedPolls.set(0)
                     recomputeGlobeLocations(liveConnectionChains = chains)
                     0
+                }
+                // One-shot per VPN session latency probe for active exit nodes lacking recorded history.
+                val missingExitNodes = _uiState.value.globeLocations.routes
+                    .asSequence()
+                    .filter { (it.delay ?: 0) <= 0 }
+                    .map { it.name.substringAfterLast(" → ").trim() }
+                    .filter { name ->
+                        name.isNotEmpty() &&
+                            (_uiState.value.proxyNodes[name]?.let { (it.delay ?: 0) <= 0 } == true)
+                    }
+                    .distinct()
+                    .take(4)
+                    .filter { autoProbedGlobeNodes.add(it) }
+                    .toList()
+                if (missingExitNodes.isNotEmpty() && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    val settings = _uiState.value.settings
+                    val probed = coroutineScope {
+                        missingExitNodes.map { exitName ->
+                            async {
+                                val ms = apiClient.testNodeDelay(
+                                    node = exitName,
+                                    testUrl = settings.delayTestUrl,
+                                    timeoutMs = settings.delayTestTimeoutMs,
+                                )
+                                exitName to ms
+                            }
+                        }.awaitAll()
+                    }
+                    if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                        val positives = probed.mapNotNull { (name, ms) ->
+                            if (ms != null && ms > 0) name to ms else null
+                        }.toMap()
+                        if (positives.isNotEmpty()) {
+                            applyProxyDelayResults(positives)
+                        }
+                    }
                 }
                 delay(GlobePollPolicy.nextIntervalMs(unchanged))
             } else {
@@ -260,19 +370,15 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnectionChains: List
         val chains = liveConnectionChains ?: st.connections.mapNotNull { c ->
             c.chains.takeIf { it.isNotEmpty() }
         }
-        // Skip JSON serialization + JNI roundtrip when routing inputs haven't changed.
-        var sig = activeId.hashCode()
-        sig = sig * 31 + st.settings.mode.ordinal
-        sig = sig * 31 + (cachedGlobeOrigin?.hashCode() ?: 0)
-        for (g in st.proxyGroups) {
-            sig = sig * 31 + g.name.hashCode()
-            sig = sig * 31 + g.now.hashCode()
-        }
-        val uniqueChains = HashSet<List<String>>(chains.size)
-        for (c in chains) {
-            if (c.isNotEmpty()) uniqueChains.add(c)
-        }
-        sig = sig * 31 + uniqueChains.hashCode()
+        // Skip JSON serialization + JNI roundtrip when routing inputs and positive delays haven't changed.
+        val sig = computeGlobeResolveSignature(
+            activeProfileId = activeId,
+            mode = st.settings.mode,
+            origin = cachedGlobeOrigin,
+            proxyGroups = st.proxyGroups,
+            proxyNodes = st.proxyNodes,
+            chains = chains,
+        )
         if (sig == lastGlobeResolveSignature && st.globeLocations.routes.isNotEmpty()) {
             return@launch
         }

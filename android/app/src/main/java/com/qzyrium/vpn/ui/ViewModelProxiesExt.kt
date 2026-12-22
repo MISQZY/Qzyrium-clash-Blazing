@@ -85,7 +85,7 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
     }
 }
 
-private fun QzyriumViewModel.applyProxyDelayResults(
+internal fun QzyriumViewModel.applyProxyDelayResults(
     results: Map<String, Int>,
     finishedGroups: Set<String> = emptySet(),
 ) {
@@ -120,7 +120,7 @@ private fun QzyriumViewModel.applyProxyDelayResults(
             manualDelayProbeCount = manualDelayProbeCount.get(),
         )
     }
-    if (finishedGroups.isNotEmpty()) {
+    if (finishedGroups.isNotEmpty() || results.values.any { it > 0 }) {
         recomputeGlobeLocations()
     }
 }
@@ -128,11 +128,25 @@ private fun QzyriumViewModel.applyProxyDelayResults(
 private fun QzyriumViewModel.applyLoadedProxies(
     groups: List<ProxyGroup>,
     nodes: Map<String, ProxyNodeInfo>,
+    preservePositiveDelays: Boolean = false,
 ) {
     _uiState.update { cur ->
         val sel = cur.selectedGroupName?.takeIf { name -> groups.any { it.name == name } }
             ?: groups.firstOrNull()?.name
-        cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
+        val finalNodes = if (preservePositiveDelays && cur.proxyNodes.isNotEmpty()) {
+            nodes.mapValues { (name, incoming) ->
+                val existingDelay = cur.proxyNodes[name]?.delay ?: 0
+                val incomingDelay = incoming.delay ?: 0
+                if (existingDelay > 0 && incomingDelay <= 0) {
+                    incoming.copy(delay = existingDelay)
+                } else {
+                    incoming
+                }
+            }
+        } else {
+            nodes
+        }
+        cur.copy(proxyGroups = groups, proxyNodes = finalNodes, selectedGroupName = sel)
     }
 }
 
@@ -309,7 +323,7 @@ internal fun QzyriumViewModel.refreshLiveProxiesWithRetry() {
             nodes = retry.second
         }
         if (groups.isNotEmpty() && isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-            applyLoadedProxies(groups, nodes)
+            applyLoadedProxies(groups, nodes, preservePositiveDelays = true)
             recomputeGlobeLocations()
         }
     }
@@ -321,7 +335,7 @@ internal fun QzyriumViewModel.performRefreshLiveProxies() {
         if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
         val (groups, nodes) = apiClient.getProxies()
         if (groups.isNotEmpty() && isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-            applyLoadedProxies(groups, nodes)
+            applyLoadedProxies(groups, nodes, preservePositiveDelays = true)
             recomputeGlobeLocations()
         }
     }

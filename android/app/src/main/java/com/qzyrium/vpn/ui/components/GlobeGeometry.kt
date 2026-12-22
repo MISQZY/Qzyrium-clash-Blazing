@@ -20,6 +20,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -154,6 +155,26 @@ internal fun computeGlobeLayout(
         cx = cx,
         cy = cy,
     )
+}
+
+internal fun computeScrollZoomScale(currentScale: Float, scrollDeltaY: Float): Float {
+    val clamped = currentScale.coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
+    if (!scrollDeltaY.isFinite() || abs(scrollDeltaY) < 1e-4f) return clamped
+    val factor = 1.18f.pow((-scrollDeltaY).coerceIn(-4f, 4f))
+    return (clamped * factor).coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
+}
+
+internal fun nextDoubleTapZoomScale(currentScale: Float): Float = when {
+    currentScale < 1.6f -> 2.0f
+    currentScale < 2.8f -> MAX_GLOBE_SCALE
+    else -> DEFAULT_GLOBE_SCALE
+}
+
+internal fun applyPinchZoomScale(currentScale: Float, rawZoom: Float): Float {
+    val clamped = currentScale.coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
+    if (!rawZoom.isFinite() || rawZoom <= 0f || abs(rawZoom - 1f) <= 0.002f) return clamped
+    val gain = rawZoom.pow(1.25f)
+    return (clamped * gain).coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
 }
 
 /**

@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -544,10 +545,22 @@ fun QzyriumGlobe(
                         physics.userTouched = true
                         physics.velPhi = 0f
                         physics.velTheta = 0f
+                        var changed = false
                         val zoom = event.calculateZoom()
                         if (zoom.isFinite() && abs(zoom - 1f) > 0.002f) {
-                            physics.targetScale = (physics.targetScale * zoom)
-                                .coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
+                            physics.targetScale = applyPinchZoomScale(physics.targetScale, zoom)
+                            changed = true
+                        }
+                        val pan = event.calculatePan()
+                        if (pan.x.isFinite() && pan.y.isFinite() && hypot(pan.x, pan.y) > 0.1f) {
+                            val zoomFactor = renderedScaleState.floatValue.coerceAtLeast(MIN_GLOBE_SCALE)
+                            val sens = 0.0058f / zoomFactor
+                            physics.targetPhi += (pan.x / density) * sens
+                            physics.targetTheta = (physics.targetTheta + (pan.y / density) * sens)
+                                .coerceIn(-MAX_THETA, MAX_THETA)
+                            changed = true
+                        }
+                        if (changed) {
                             wakeChannel.trySend(Unit)
                         }
                         event.changes.forEach { it.consume() }
@@ -605,18 +618,34 @@ fun QzyriumGlobe(
                     val dtTap = now - lastTapNanosRef[0]
                     val distPrev = hypot(downPos.x - lastTapXRef[0], downPos.y - lastTapYRef[0])
                     if (dtTap in 1L..doubleTapTimeoutNanos && distPrev < 48f * density) {
-                        // Double-tap toggles smoothly between default fit and 1.75x zoom
-                        physics.targetScale = if (abs(physics.targetScale - DEFAULT_GLOBE_SCALE) > 0.08f) {
-                            DEFAULT_GLOBE_SCALE
-                        } else {
-                            1.75f
-                        }
+                        // Double-tap cycles smoothly through zoom stops up to MAX_GLOBE_SCALE
+                        physics.targetScale = nextDoubleTapZoomScale(physics.targetScale)
                         lastTapNanosRef[0] = 0L
                         wakeChannel.trySend(Unit)
                     } else {
                         lastTapNanosRef[0] = now
                         lastTapXRef[0] = downPos.x
                         lastTapYRef[0] = downPos.y
+                    }
+                }
+            }
+        }.pointerInput("globeScroll") {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    if (event.type == PointerEventType.Scroll) {
+                        var deltaY = 0f
+                        for (change in event.changes) {
+                            deltaY += change.scrollDelta.y
+                        }
+                        if (deltaY.isFinite() && abs(deltaY) >= 1e-4f) {
+                            physics.velPhi = 0f
+                            physics.velTheta = 0f
+                            physics.userTouched = true
+                            physics.targetScale = computeScrollZoomScale(physics.targetScale, deltaY)
+                            wakeChannel.trySend(Unit)
+                            event.changes.forEach { it.consume() }
+                        }
                     }
                 }
             }
@@ -703,7 +732,7 @@ fun QzyriumGlobe(
                     val radius = layout.radius
                     val cx = layout.cx
                     val cy = layout.cy
-                    val dotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 5.2f * this.density)
+                    val dotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 6.0f * this.density)
 
                     val power = (age / REVEAL_SECONDS).coerceIn(0f, 1f)
                     val intensity = easeOutCubic(power)
