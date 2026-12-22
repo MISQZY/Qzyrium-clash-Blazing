@@ -114,14 +114,10 @@ internal fun ProxyGroupHeaderRow(
 
     val cardBg = when {
         headerFocused -> mixColor(c.primary, 0.12f, c.card)
-        item.expanded -> mixColor(c.primary, 0.04f, c.card)
+        item.expanded -> mixColor(c.primary, 0.035f, c.card)
         else -> c.card
     }
-    val borderColor = when {
-        headerFocused -> c.primary
-        item.expanded -> c.primary.copy(alpha = 0.42f)
-        else -> cardBorderColor(c)
-    }
+    val borderColor = if (headerFocused) c.primary else cardBorderColor(c)
     val borderWidth = if (headerFocused) 1.8.dp else 1.dp
 
     val headerModifier = Modifier
@@ -218,12 +214,6 @@ internal fun ProxyGroupHeaderRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (item.currentNode.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(c.primary),
-                        )
                         Text(
                             text = item.currentNode,
                             fontSize = 13.sp,
@@ -428,13 +418,6 @@ private fun ProxyNodeTile(
                     size = if (isTv) 22.dp else 20.dp,
                     cornerRadius = 5.dp,
                     proxyPort = proxyPort,
-                )
-            } else if (cell.selected) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(c.primary),
                 )
             }
             Text(

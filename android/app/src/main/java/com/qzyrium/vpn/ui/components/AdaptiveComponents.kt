@@ -460,6 +460,7 @@ fun QzyriumFocusableChip(
     icon: ImageVector? = null,
     ghost: Boolean = false,
     loading: Boolean = false,
+    cornerRadius: Dp = 10.dp,
 ) {
     val c = LocalQzyriumColors.current
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
@@ -496,7 +497,7 @@ fun QzyriumFocusableChip(
         modifier = modifier
             .dpadFocusableSurface(
                 focused = focused,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(cornerRadius),
                 backgroundColor = bgColor,
                 focusedBackgroundColor = bgColor,
                 focusedBorderColor = if (active && !ghost) c.foreground else c.primary,

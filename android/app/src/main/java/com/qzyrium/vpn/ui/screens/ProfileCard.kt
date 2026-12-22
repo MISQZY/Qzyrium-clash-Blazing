@@ -335,6 +335,7 @@ internal fun CleanProfileCard(
                         QzyriumFocusableChip(
                             label = tr("Выбрать", "Select"),
                             active = false,
+                            cornerRadius = 99.dp,
                             onClick = onSelect,
                         )
                     } else {
