@@ -3,6 +3,8 @@ package com.qzyrium.vpn.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -86,6 +88,7 @@ internal fun SettingsStartupCard(
  * - Optional "Доступна vX.Y.Z" + Download action when a newer release exists
  * - Full-width "Проверить обновления" action button
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppVersionBannerCard(
     appVersion: String,
@@ -165,17 +168,17 @@ internal fun AppVersionBannerCard(
 
             // Optional update available banner
             if (!updateVersion.isNullOrBlank()) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 ) {
                     Text(
                         text = tr("Доступно обновление v$updateVersion", "Update v$updateVersion available"),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = c.success,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                     if (!updateUrl.isNullOrBlank()) {
                         val dlLabel = if (downloading) {
@@ -191,6 +194,7 @@ internal fun AppVersionBannerCard(
                             label = dlLabel,
                             active = true,
                             onClick = { if (!downloading) onDownloadUpdate() },
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                 }

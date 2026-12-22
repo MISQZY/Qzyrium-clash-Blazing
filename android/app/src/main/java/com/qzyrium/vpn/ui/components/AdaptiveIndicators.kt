@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -322,26 +324,51 @@ fun QrCodeCanvas(
     }
 }
 
+internal enum class DelayTier {
+    NONE,
+    TIMEOUT,
+    GOOD,
+    MEDIUM,
+    HIGH,
+}
+
+internal fun classifyDelayMs(delayMs: Int?): DelayTier = when {
+    delayMs == null -> DelayTier.NONE
+    delayMs <= 0 -> DelayTier.TIMEOUT
+    delayMs < 200 -> DelayTier.GOOD
+    delayMs < 500 -> DelayTier.MEDIUM
+    else -> DelayTier.HIGH
+}
+
 @Composable
-fun DelayBadge(delayMs: Int?) {
+fun DelayBadge(
+    delayMs: Int?,
+    minWidth: Dp = 44.dp,
+) {
     val c = LocalQzyriumColors.current
     val msUnit = tr("мс", "ms")
-    val (text, color) = when {
-        delayMs == null -> "—" to c.mutedForeground.copy(alpha = 0.65f)
-        delayMs <= 0 -> tr("Таймаут", "Timeout") to c.destructive
-        delayMs < 180 -> "$delayMs $msUnit" to c.primary
-        delayMs < 450 -> "$delayMs $msUnit" to c.warning
-        else -> "$delayMs $msUnit" to c.destructive
+    val (text, color) = when (classifyDelayMs(delayMs)) {
+        DelayTier.NONE -> "—" to c.mutedForeground.copy(alpha = 0.65f)
+        DelayTier.TIMEOUT -> tr("Таймаут", "Timeout") to c.destructive
+        DelayTier.GOOD -> "$delayMs $msUnit" to c.success
+        DelayTier.MEDIUM -> "$delayMs $msUnit" to c.warning
+        DelayTier.HIGH -> "$delayMs $msUnit" to c.destructive
     }
-    Text(
-        text = text,
-        fontSize = 13.sp,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
-        color = color,
-        maxLines = 1,
-        softWrap = false,
-    )
+    Box(
+        modifier = Modifier.widthIn(min = minWidth),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 /**

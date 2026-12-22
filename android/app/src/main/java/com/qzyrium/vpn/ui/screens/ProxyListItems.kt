@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,13 +53,13 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tonalControlBg
+import com.qzyrium.vpn.ui.theme.tonalTrackBg
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
 
 private val HeaderCardShape = RoundedCornerShape(14.dp)
 private val TileCardShape = RoundedCornerShape(12.dp)
 private val TypeBadgeShape = RoundedCornerShape(6.dp)
-private val ChevronBadgeShape = RoundedCornerShape(8.dp)
 
 @Immutable
 internal data class ProxyNodeCell(
@@ -120,133 +124,176 @@ internal fun ProxyGroupHeaderRow(
     val borderColor = if (headerFocused) c.primary else cardBorderColor(c)
     val borderWidth = if (headerFocused) 1.8.dp else 1.dp
 
-    val headerModifier = Modifier
+    val containerModifier = Modifier
         .fillMaxWidth()
         .padding(top = if (item.topSpacing) 4.dp else 0.dp)
         .clip(HeaderCardShape)
         .background(cardBg)
         .border(borderWidth, borderColor, HeaderCardShape)
-        .padding(horizontal = if (isTv) 14.dp else 12.dp, vertical = if (isTv) 11.dp else 10.dp)
 
     val toggleClick = remember(item.groupName, onToggleExpand) {
         { onToggleExpand(item.groupName) }
     }
 
-    Row(
-        modifier = headerModifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val clickMod = if (isTv) {
-            Modifier
-                .weight(1f)
-                .dpadClickable(
-                    onFocusChange = { headerFocused = it },
-                    onClick = toggleClick,
-                )
-        } else {
-            Modifier
-                .weight(1f)
-                .clickable(onClick = toggleClick)
-        }
+    Box(modifier = containerModifier) {
         Row(
-            modifier = clickMod,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isTv) 14.dp else 12.dp, vertical = if (isTv) 11.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(ChevronBadgeShape)
-                    .background(if (item.expanded || headerFocused) c.primarySoft else tonalControlBg(c)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (item.expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                    contentDescription = if (item.expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
-                    tint = if (item.expanded || headerFocused) c.primary else c.mutedForeground,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            if (!item.iconUrl.isNullOrBlank() || showIconPlaceholder) {
-                ProxyIconImage(
-                    iconUrl = item.iconUrl,
-                    size = if (isTv) 36.dp else 32.dp,
-                    cornerRadius = 8.dp,
-                    proxyPort = proxyPort,
-                    showFallbackPlaceholder = showIconPlaceholder,
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Text(
-                        text = item.groupName,
-                        fontSize = if (isTv) 17.sp else 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = c.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+            val clickMod = if (isTv) {
+                Modifier
+                    .weight(1f)
+                    .dpadClickable(
+                        onFocusChange = { headerFocused = it },
+                        onClick = toggleClick,
                     )
-                    if (item.groupType.isNotBlank()) {
-                        Text(
-                            text = item.groupType,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = c.mutedForeground,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .clip(TypeBadgeShape)
-                                .background(tonalControlBg(c))
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            } else {
+                Modifier
+                    .weight(1f)
+                    .clickable(onClick = toggleClick)
+            }
+            Row(
+                modifier = clickMod,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (headerFocused) c.primarySoft else Color.Transparent),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (item.currentNode.isNotBlank()) {
+                    Icon(
+                        imageVector = if (item.expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                        contentDescription = if (item.expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
+                        tint = if (item.expanded || headerFocused) c.primary else c.mutedForeground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (!item.iconUrl.isNullOrBlank() || showIconPlaceholder) {
+                    ProxyIconImage(
+                        iconUrl = item.iconUrl,
+                        size = if (isTv) 36.dp else 32.dp,
+                        cornerRadius = 8.dp,
+                        proxyPort = proxyPort,
+                        showFallbackPlaceholder = showIconPlaceholder,
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
                         Text(
-                            text = item.currentNode,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = c.primary,
+                            text = item.groupName,
+                            fontSize = if (isTv) 17.sp else 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (item.groupType.isNotBlank()) {
+                            Text(
+                                text = item.groupType,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.mutedForeground,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(TypeBadgeShape)
+                                    .background(tonalControlBg(c))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (item.currentNode.isNotBlank()) {
+                            Text(
+                                text = item.currentNode,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = "·",
+                                fontSize = 13.sp,
+                                color = c.mutedForeground,
+                            )
+                        }
                         Text(
-                            text = "·",
+                            text = trCount(item.visibleCount, "узел", "узла", "узлов", "node", "nodes"),
                             fontSize = 13.sp,
                             color = c.mutedForeground,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = trCount(item.visibleCount, "узел", "узла", "узлов", "node", "nodes"),
-                        fontSize = 13.sp,
-                        color = c.mutedForeground,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
+
+            GroupPingButton(
+                groupName = item.groupName,
+                isTesting = item.isTesting,
+                isTv = isTv,
+                onTestGroup = onTestGroup,
+            )
         }
 
-        GroupPingButton(
-            groupName = item.groupName,
-            isTesting = item.isTesting,
-            isTv = isTv,
-            onTestGroup = onTestGroup,
-        )
+        if (item.isTesting) {
+            GroupTestingProgressBar(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupTestingProgressBar(modifier: Modifier = Modifier) {
+    val c = LocalQzyriumColors.current
+    val trackColor = tonalTrackBg(c)
+    val fillColor = c.primary
+    val transition = rememberInfiniteTransition(label = "groupTestProgress")
+    val progress by transition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "barOffset",
+    )
+    Canvas(modifier = modifier) {
+        drawRect(color = trackColor, size = size)
+        val segW = size.width * 0.35f
+        val startX = size.width * progress
+        val clampedLeft = startX.coerceAtLeast(0f)
+        val clampedRight = (startX + segW).coerceAtMost(size.width)
+        if (clampedRight > clampedLeft) {
+            drawRect(
+                color = fillColor,
+                topLeft = Offset(clampedLeft, 0f),
+                size = Size(clampedRight - clampedLeft, size.height),
+            )
+        }
     }
 }
 
@@ -427,6 +474,7 @@ private fun ProxyNodeTile(
                 color = if (cell.selected) c.primary else c.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
         Spacer(Modifier.height(6.dp))

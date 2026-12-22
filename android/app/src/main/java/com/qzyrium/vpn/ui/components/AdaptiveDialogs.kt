@@ -169,8 +169,10 @@ fun QzyriumSearchBar(
             .height(46.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(c.card)
-            .then(
-                if (focused) Modifier.border(1.2.dp, c.primary.copy(alpha = 0.65f), RoundedCornerShape(12.dp)) else Modifier,
+            .border(
+                width = if (focused) 1.2.dp else 1.dp,
+                color = if (focused) c.primary.copy(alpha = 0.65f) else cardBorderColor(c),
+                shape = RoundedCornerShape(12.dp),
             )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

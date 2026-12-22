@@ -66,6 +66,7 @@ import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.tonalTrackBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.tr
 import kotlin.math.roundToInt
@@ -253,9 +254,9 @@ internal fun SettingsInterfaceCard(
                                             .dpadFocusableSurface(
                                                 focused = rowFocused,
                                                 shape = rowShape,
-                                                backgroundColor = c.card,
+                                                backgroundColor = if (isActive) mixColor(c.primary, 0.10f, tonalWellBg(c)) else tonalWellBg(c),
                                                 focusedBackgroundColor = mixColor(c.primary, 0.14f, c.card),
-                                                borderColor = if (isActive) c.primary else c.border,
+                                                borderColor = if (isActive) c.primary.copy(alpha = 0.55f) else cardBorderColor(c),
                                                 focusedBorderColor = c.primary,
                                                 borderWidth = 1.dp,
                                                 focusedBorderWidth = 1.8.dp,
@@ -443,7 +444,7 @@ internal fun SettingsInterfaceCard(
                         colors = SliderDefaults.colors(
                             thumbColor = c.primary,
                             activeTrackColor = c.primary,
-                            inactiveTrackColor = c.border,
+                            inactiveTrackColor = tonalTrackBg(c),
                         ),
                         modifier = Modifier.weight(1f),
                     )

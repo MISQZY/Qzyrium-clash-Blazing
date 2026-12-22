@@ -1,9 +1,11 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.tr
 
 @Immutable
@@ -207,119 +211,143 @@ private fun DashboardScreenContent(
         val hasRoutes = slice.globeLocations.routes.isNotEmpty() || slice.globeLocations.pendingNodes.isNotEmpty()
         val noteText = globeStatusNoteText(slice.globeLocations.statusNote)
 
-        // Full-bleed edge-to-edge globe layout matching Desktop `dashboard/mod.rs` (`7a19ab6`).
-        Box(
+        // Full-bleed edge-to-edge globe layout matching Desktop `dashboard/mod.rs` (`b7f4642`).
+        // Fall back to stacked phone sheet when portrait tablet / foldable / split-screen is narrow.
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds(),
         ) {
-            QzyriumGlobe(
-                connected = slice.connected,
-                globeLocations = slice.globeLocations,
-                interactive = true,
-                autoRotate = false,
-                twinkleEnabled = slice.globeTwinkle,
-                highlightedRouteId = highlightedRouteId,
-                powerPreviewActive = powerPreviewActive,
-                reservedEndDp = 324.dp,
-                reservedTopDp = 56.dp,
-                reservedBottomDp = if (slice.connected && hasRoutes) 84.dp else 16.dp,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (maxWidth < 680.dp) {
+                PhoneDashboardSheetLayout(
+                    slice = slice,
+                    powerFocusRequester = powerFocusRequester,
+                    highlightedRouteId = highlightedRouteId,
+                    powerPreviewActive = powerPreviewActive,
+                    onToggleHighlightRoute = toggleHighlightRoute,
+                    onPowerPreviewChanged = { powerPreviewActive = it },
+                    onToggleVpn = onToggleVpn,
+                    onNavigate = onNavigate,
+                    onSetSheetCollapsed = onSetSheetCollapsed,
+                )
+            } else {
+                val panelWidth = (maxWidth * 0.34f).coerceIn(268.dp, 312.dp)
+                val reservedEnd = panelWidth + 20.dp
 
-            // Floating header over the globe
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SectionTitle(title = tr("Обзор", "Overview"))
-                slice.activeProfile?.let { prof ->
-                    Row(
+                QzyriumGlobe(
+                    connected = slice.connected,
+                    globeLocations = slice.globeLocations,
+                    interactive = true,
+                    autoRotate = false,
+                    twinkleEnabled = slice.globeTwinkle,
+                    highlightedRouteId = highlightedRouteId,
+                    powerPreviewActive = powerPreviewActive,
+                    reservedEndDp = reservedEnd,
+                    reservedTopDp = 56.dp,
+                    reservedBottomDp = if (slice.connected && hasRoutes) 84.dp else 16.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                // Floating header over the globe
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionTitle(
+                        title = tr("Обзор", "Overview"),
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp),
+                    )
+                    slice.activeProfile?.let { prof ->
+                        val chipShape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 220.dp)
+                                .clip(chipShape)
+                                .background(c.card.copy(alpha = 0.92f))
+                                .border(1.dp, cardBorderColor(c), chipShape)
+                                .clickable { onNavigate(NavDestination.PROFILES) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ProfileAvatar(
+                                logo = prof.logo,
+                                isRemote = !prof.url.isNullOrBlank(),
+                                size = 16.dp,
+                                proxyPort = slice.proxyPort,
+                            )
+                            Text(
+                                text = prof.name,
+                                fontSize = 14.sp,
+                                color = c.mutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // Bottom-center route pills in the unobstructed left globe area
+                if (slice.connected && hasRoutes) {
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(c.card.copy(alpha = 0.92f))
-                            .clickable { onNavigate(NavDestination.PROFILES) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = reservedEnd, bottom = 12.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        ProfileAvatar(
-                            logo = prof.logo,
-                            isRemote = !prof.url.isNullOrBlank(),
-                            size = 16.dp,
-                            proxyPort = slice.proxyPort,
-                        )
-                        Text(
-                            text = prof.name,
-                            fontSize = 14.sp,
-                            color = c.mutedForeground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        GlobeRoutesFooter(
+                            routes = slice.globeLocations.routes,
+                            pendingNodes = slice.globeLocations.pendingNodes,
+                            highlightedRouteId = highlightedRouteId,
+                            onToggleRoute = toggleHighlightRoute,
+                            horizontal = false,
                         )
                     }
                 }
-            }
 
-            // Bottom-center route pills in the unobstructed left globe area
-            if (slice.connected && hasRoutes) {
+                // Right floating Control Panel Card + quiet status note underneath
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 324.dp, bottom = 12.dp),
+                        .align(Alignment.CenterEnd)
+                        .width(reservedEnd)
+                        .fillMaxHeight()
+                        .padding(end = 20.dp, top = 56.dp, bottom = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    GlobeRoutesFooter(
-                        routes = slice.globeLocations.routes,
-                        pendingNodes = slice.globeLocations.pendingNodes,
-                        highlightedRouteId = highlightedRouteId,
-                        onToggleRoute = toggleHighlightRoute,
-                        horizontal = false,
-                    )
-                }
-            }
-
-            // Right floating Control Panel Card + quiet status note underneath
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(304.dp + 20.dp)
-                    .fillMaxHeight()
-                    .padding(end = 20.dp, top = 56.dp, bottom = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    DesktopControlPanelCard(
-                        slice = slice,
-                        powerFocusRequester = powerFocusRequester,
-                        onToggleVpn = onToggleVpn,
-                        onNavigate = onNavigate,
-                        onPowerPreviewChanged = { powerPreviewActive = it },
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth(),
-                    )
-                    if (!noteText.isNullOrBlank()) {
-                        Text(
-                            text = noteText,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = c.mutedForeground,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        DesktopControlPanelCard(
+                            slice = slice,
+                            powerFocusRequester = powerFocusRequester,
+                            onToggleVpn = onToggleVpn,
+                            onNavigate = onNavigate,
+                            onPowerPreviewChanged = { powerPreviewActive = it },
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 24.dp)
-                                .padding(top = 6.dp, start = 8.dp, end = 8.dp),
+                                .weight(1f, fill = false)
+                                .fillMaxWidth(),
                         )
+                        if (!noteText.isNullOrBlank()) {
+                            Text(
+                                text = noteText,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = c.mutedForeground,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 24.dp)
+                                    .padding(top = 6.dp, start = 8.dp, end = 8.dp),
+                            )
+                        }
                     }
                 }
             }

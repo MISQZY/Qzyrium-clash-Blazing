@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,6 +79,7 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
+import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 
@@ -258,7 +258,7 @@ internal fun AdaptiveQzyriumShell(
                                 }
                             }
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
+                        HorizontalDivider(thickness = 0.5.dp, color = dividerColor(c))
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             destinationContent()
                         }
@@ -311,7 +311,7 @@ internal fun AdaptiveQzyriumShell(
                             .background(c.sidebar)
                             .windowInsetsPadding(sidebarInsets),
                     )
-                    VerticalDivider(thickness = 1.dp, color = c.sidebarBorder)
+                    VerticalDivider(thickness = 1.dp, color = dividerColor(c))
                     contentBody(
                         Modifier
                             .weight(1f)
@@ -398,6 +398,7 @@ internal fun QzyriumDestinationContent(
             onDismissDeepLink = viewModel::dismissPendingDeepLink,
             onStartTvImport = viewModel::startTvWebImport,
             onStopTvImport = viewModel::stopTvWebImport,
+            onNotifyCopied = { viewModel.showToast(it) },
         )
         NavDestination.CONNECTIONS -> ConnectionsScreen(
             state = state,
@@ -568,7 +569,6 @@ private fun PhoneDesktopTopBar(
                         iconContentDescription = tr("Доступно обновление", "Update available"),
                         modifier = Modifier
                             .clip(RoundedCornerShape(99.dp))
-                            .border(1.dp, c.primary.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
                             .clickable(onClick = onOpenUpdate),
                     )
                 }
@@ -579,7 +579,7 @@ private fun PhoneDesktopTopBar(
                 )
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
+        HorizontalDivider(thickness = 0.5.dp, color = dividerColor(c))
     }
 }
 
@@ -597,7 +597,7 @@ private fun PhoneDesktopBottomBar(
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
+        HorizontalDivider(thickness = 0.5.dp, color = dividerColor(c))
         Row(
             modifier = Modifier
                 .fillMaxWidth()

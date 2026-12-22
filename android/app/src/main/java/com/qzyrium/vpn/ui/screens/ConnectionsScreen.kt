@@ -1,6 +1,7 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,7 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +50,7 @@ import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatIsoTimestamp
 import com.qzyrium.vpn.data.primaryProxyTarget
 import com.qzyrium.vpn.ui.QzyriumUiState
+import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
@@ -60,6 +63,9 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.cardBorderColor
+import com.qzyrium.vpn.ui.theme.dividerColor
+import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.tr
 
@@ -243,18 +249,18 @@ private fun ConnectionsScreenContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(ConnectionsListShape)
-                    .background(c.card),
-                contentPadding = PaddingValues(vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .background(c.card)
+                    .border(1.dp, cardBorderColor(c), ConnectionsListShape),
+                contentPadding = PaddingValues(vertical = 4.dp),
             ) {
-                items(
+                itemsIndexed(
                     items = filtered,
-                    key = { conn -> conn.id },
-                    contentType = { "connection-row" },
-                ) { conn ->
+                    key = { _, conn -> conn.id },
+                    contentType = { _, _ -> "connection-row" },
+                ) { idx, conn ->
                     val endpoint = if (conn.destinationPort.isNotBlank()) "${conn.host}:${conn.destinationPort}" else conn.host
-                    val chainText = remember(conn.chains, conn.network) {
-                        "${conn.network.uppercase()} · ${conn.chains.reversed().joinToString(" → ")}"
+                    val chainText = remember(conn.chains) {
+                        conn.chains.reversed().joinToString(" → ")
                     }
                     Row(
                         modifier = Modifier
@@ -281,14 +287,30 @@ private fun ConnectionsScreenContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            Spacer(Modifier.height(3.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                QzyriumBadge(
+                                    text = conn.network.uppercase(),
+                                    color = c.mutedForeground,
+                                    backgroundColor = tonalControlBg(c),
+                                    cornerRadius = 6.dp,
+                                    fontSize = 11.sp,
+                                    horizontalPadding = 6.dp,
+                                    verticalPadding = 1.dp,
+                                )
+                                Text(
+                                    text = chainText,
+                                    fontSize = 13.sp,
+                                    color = c.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
                             Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = chainText,
-                                fontSize = 13.sp,
-                                color = c.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                             Text(
                                 text = "${conn.rule} · ↓ ${formatBytes(conn.download, isRu = isRu)} ↑ ${formatBytes(conn.upload, isRu = isRu)}",
                                 fontSize = 13.sp,
@@ -304,6 +326,13 @@ private fun ConnectionsScreenContent(
                             onClick = { onCloseConnection(conn.id) },
                             size = 40.dp,
                             iconSize = 16.dp,
+                        )
+                    }
+                    if (idx < filtered.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = dividerColor(c),
+                            modifier = Modifier.padding(horizontal = 12.dp),
                         )
                     }
                 }

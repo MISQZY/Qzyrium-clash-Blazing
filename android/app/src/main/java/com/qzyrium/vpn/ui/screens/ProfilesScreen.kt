@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +30,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.core.SafeImageLoader
@@ -77,6 +81,7 @@ fun ProfilesScreen(
     onDismissDeepLink: () -> Unit,
     onStartTvImport: () -> Unit,
     onStopTvImport: () -> Unit,
+    onNotifyCopied: (String) -> Unit = {},
 ) {
     // Isolate ProfilesScreenContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
     val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
@@ -117,9 +122,11 @@ fun ProfilesScreen(
         onDismissDeepLink = onDismissDeepLink,
         onStartTvImport = onStartTvImport,
         onStopTvImport = onStopTvImport,
+        onNotifyCopied = onNotifyCopied,
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfilesScreenContent(
     slice: ProfilesUiSlice,
@@ -134,9 +141,12 @@ private fun ProfilesScreenContent(
     onDismissDeepLink: () -> Unit,
     onStartTvImport: () -> Unit,
     onStopTvImport: () -> Unit,
+    onNotifyCopied: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val copiedMsg = tr("Скопировано", "Copied")
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
     val isPhone = deviceClass == UiDeviceClass.PHONE
@@ -151,6 +161,7 @@ private fun ProfilesScreenContent(
     var addDialogError by remember { mutableStateOf<String?>(null) }
     var tvActionsProfile by remember { mutableStateOf<ProfileItem?>(null) }
     var pendingDeleteProfile by remember { mutableStateOf<ProfileItem?>(null) }
+    var qrTargetProfile by remember { mutableStateOf<ProfileItem?>(null) }
     var isLocalYamlMode by remember { mutableStateOf(false) }
     var urlInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
@@ -207,17 +218,18 @@ private fun ProfilesScreenContent(
             SectionTitle(
                 title = tr("Профили", "Profiles"),
                 subtitle = subtitle,
-                modifier = Modifier.weight(1f).padding(end = 10.dp),
+                modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp),
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
             ) {
                 if (isPhone && hasCamera) {
                     QzyriumIconButton(
                         icon = Icons.Rounded.QrCodeScanner,
                         contentDescription = "QR",
                         onClick = { showQrScanner = true },
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
                 if (isPhone) {
@@ -228,6 +240,7 @@ private fun ProfilesScreenContent(
                         onClick = {
                             if (slice.tvImportUrl == null) onStartTvImport() else onStopTvImport()
                         },
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 } else {
                     if (!isTv && hasCamera) {
@@ -236,6 +249,7 @@ private fun ProfilesScreenContent(
                             icon = Icons.Rounded.QrCodeScanner,
                             active = false,
                             onClick = { showQrScanner = true },
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                     QzyriumFocusableChip(
@@ -245,6 +259,7 @@ private fun ProfilesScreenContent(
                         onClick = {
                             if (slice.tvImportUrl == null) onStartTvImport() else onStopTvImport()
                         },
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
                 QzyriumFocusableChip(
@@ -252,6 +267,7 @@ private fun ProfilesScreenContent(
                     icon = Icons.Rounded.Add,
                     active = true,
                     onClick = { showAddDialog = true },
+                    modifier = Modifier.align(Alignment.CenterVertically),
                 )
             }
         }
@@ -305,6 +321,11 @@ private fun ProfilesScreenContent(
                         onDelete = { pendingDeleteProfile = profile },
                         onOpenSupportUrl = openSafeSupportUrl,
                         onOpenTvActions = { tvActionsProfile = profile },
+                        onCopyUrl = { url ->
+                            clipboard.setText(AnnotatedString(url))
+                            onNotifyCopied(copiedMsg)
+                        },
+                        onShowQr = { qrTargetProfile = profile },
                     )
                 }
             }
@@ -322,7 +343,25 @@ private fun ProfilesScreenContent(
             onEditYaml = { openYamlEditor(prof) },
             onDelete = { pendingDeleteProfile = prof },
             onDismiss = { tvActionsProfile = null },
+            onShowQr = if (!prof.url.isNullOrBlank()) ({ qrTargetProfile = prof }) else null,
         )
+    }
+
+    qrTargetProfile?.let { prof ->
+        val subUrl = prof.url?.trim().orEmpty()
+        if (subUrl.isNotEmpty()) {
+            ProfileQrDialog(
+                profileName = prof.name,
+                url = subUrl,
+                onCopyUrl = {
+                    clipboard.setText(AnnotatedString(subUrl))
+                    onNotifyCopied(copiedMsg)
+                },
+                onDismiss = { qrTargetProfile = null },
+            )
+        } else {
+            qrTargetProfile = null
+        }
     }
 
     pendingDeleteProfile?.let { target ->
