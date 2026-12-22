@@ -29,6 +29,7 @@ impl SettingsPageView {
             .relative()
             .w_full()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .child(tour_target_probe("restart-tour", tour_open))
@@ -126,7 +127,7 @@ impl SettingsPageView {
             .child(
                 card_frame(&p)
                     .flex_1()
-                    .min_w(px(260.0))
+                    .min_w(px(280.0))
                     .p(px(16.0))
                     .justify_between()
                     .gap(px(10.0))
@@ -282,7 +283,7 @@ impl SettingsPageView {
             .child(
                 card_frame(&p)
                     .flex_1()
-                    .min_w(px(260.0))
+                    .min_w(px(280.0))
                     .p(px(16.0))
                     .gap(px(10.0))
                     .child(
@@ -290,8 +291,12 @@ impl SettingsPageView {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(8.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_xs()
                                     .font_semibold()
                                     .text_color(p.foreground)
@@ -465,7 +470,7 @@ impl SettingsPageView {
                             cx.t("networksettings", "exportBackup"),
                         )
                         .flex_1()
-                        .min_w(px(185.0))
+                        .min_w(px(176.0))
                         .justify_center()
                         .font_medium()
                         .text_color(p.foreground)
@@ -484,7 +489,7 @@ impl SettingsPageView {
                             cx.t("networksettings", "importBackup"),
                         )
                         .flex_1()
-                        .min_w(px(185.0))
+                        .min_w(px(176.0))
                         .justify_center()
                         .text_color(p.foreground)
                         .on_click(move |_, window, cx| {
@@ -504,7 +509,7 @@ impl SettingsPageView {
                             cx.t("networksettings", "exportDiagnostics"),
                         )
                         .flex_1()
-                        .min_w(px(185.0))
+                        .min_w(px(176.0))
                         .justify_center()
                         .text_color(p.foreground)
                         .on_click(move |_, _, cx| {

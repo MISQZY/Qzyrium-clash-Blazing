@@ -358,7 +358,7 @@ impl SettingsPageView {
                                             )
                                             .child(
                                                 div()
-                                                    .min_w(px(28.0))
+                                                    .min_w(px(58.0))
                                                     .flex_shrink_0()
                                                     .whitespace_nowrap()
                                                     .text_right()

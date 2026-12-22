@@ -212,6 +212,16 @@ pub(super) fn subpage_shell(
     footer: Option<Div>,
 ) -> Div {
     let (pad, _gap) = page_spacing(window);
+    let inner = content(
+        div()
+            .w_full()
+            .max_w(px(1120.0))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .id((scroll_id, 1usize)),
+    );
     let body = div()
         .id(scroll_id)
         .w_full()
@@ -221,12 +231,12 @@ pub(super) fn subpage_shell(
         .pr(pad + px(6.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .child(inner);
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(content(body).overflow_y_scrollbar())
+        .child(body.overflow_y_scrollbar())
         .when_some(footer, |page, bar| page.child(bar))
 }
 
@@ -365,6 +375,8 @@ pub(super) fn subpage_footer_bar(
     let prim_hover = p.primary.opacity(0.9);
     let reset_btn = div()
         .id(reset_id)
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(12.0))
         .py(px(7.0))
         .rounded(px(8.0))
@@ -405,9 +417,12 @@ pub(super) fn subpage_footer_bar(
     if let Some(text) = notice {
         bar.child(warning_callout(p, text, true)).child(
             div()
-                .flex_shrink_0()
+                .min_w(px(0.0))
+                .max_w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
+                .justify_end()
                 .gap(px(8.0))
                 .child(reset_btn)
                 .child(save_btn),
@@ -426,6 +441,8 @@ pub(super) fn inline_save_btn(
     let hover_bg = p.primary.opacity(0.9);
     div()
         .id(id)
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(12.0))
         .py(px(7.0))
         .rounded(px(7.0))

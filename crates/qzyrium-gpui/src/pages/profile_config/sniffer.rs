@@ -4,7 +4,6 @@ use super::{ProfileConfigPageView, insert_non_empty_list};
 use crate::components::form::{
     checkbox_chip, join_json_string_list, multiline_field, parse_string_list,
 };
-use crate::components::card_frame;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{App, Context, Div, ParentElement, Stateful, Styled, Window, div, px};
@@ -86,10 +85,8 @@ impl ProfileConfigPageView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         col.child(
-            card_frame(p)
+            crate::components::surface_card(p, 16.0, 12.0)
                 .w_full()
-                .p(px(16.0))
-                .gap(px(12.0))
                 .child(
                     div()
                         .flex()

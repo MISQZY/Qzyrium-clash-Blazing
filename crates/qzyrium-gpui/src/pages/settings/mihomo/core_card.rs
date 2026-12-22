@@ -459,6 +459,8 @@ impl SettingsPageView {
                     .child(lucide_icon("download", px(15.0), p.primary))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex()
                             .flex_col()
                             .gap(px(1.0))
@@ -536,7 +538,8 @@ impl SettingsPageView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(240.0))
+                    .min_w(px(220.0))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -557,20 +560,21 @@ impl SettingsPageView {
                             .text_xs()
                             .font_family(mono_font(cx))
                             .text_color(p.muted_foreground)
-                            .child(div().whitespace_nowrap().child(format!(
+                            .child(div().min_w(px(0.0)).max_w_full().child(format!(
                                 "mixed-port: {} ({})",
                                 eff.mixed_port, mp_src_lbl
                             )))
                             .child(
                                 div()
-                                    .whitespace_nowrap()
+                                    .min_w(px(0.0))
+                                    .max_w_full()
                                     .child(format!(
                                         "· {}: {}",
                                         cx.t("networksettings", "coreControllerLabel"),
                                         eff.controller_port
                                     )),
                             )
-                            .child(div().whitespace_nowrap().child(format!(
+                            .child(div().min_w(px(0.0)).max_w_full().child(format!(
                                 "· log-level: {} ({})",
                                 eff.log_level, ll_src_lbl
                             ))),

@@ -2,8 +2,8 @@ use super::{SettingsPageView, admin_elevation_banner, persist_capture_settings};
 use crate::components::form::mode_card;
 use crate::components::toolbar::outline_btn;
 use crate::components::{
-    card_frame, info_tooltip_icon, lucide_icon, page_heading, page_spacing, render_switch_visual,
-    surface_card, tour_target_probe,
+    card_frame, content_viewport_size, info_tooltip_icon, lucide_icon, page_heading,
+    page_spacing_for, render_switch_visual, surface_card, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::NavTab;
@@ -155,6 +155,7 @@ impl SettingsPageView {
             self.last_tour_scroll_step = None;
         }
 
+        let pad = page_spacing_for(content_viewport_size(self.state.read(cx), window).width).0;
         div()
             .relative()
             .size_full()
@@ -164,11 +165,13 @@ impl SettingsPageView {
                     .track_scroll(&self.hub_scroll)
                     .size_full()
                     .overflow_y_scroll()
-                    .p(page_spacing(window).0)
-                    .pr(page_spacing(window).0 + px(6.0))
+                    .p(pad)
+                    .pr(pad + px(6.0))
                     .child(
                         div()
                             .w_full()
+                            .max_w(px(1120.0))
+                            .mx_auto()
                             .flex()
                             .flex_col()
                             .gap(px(10.0))
@@ -406,10 +409,10 @@ impl SettingsPageView {
                                                             )
                                                             .child(
                                                                 div()
+                                                                    .min_w(px(0.0))
                                                                     .text_size(px(11.0))
                                                                     .text_color(p.muted_foreground)
-                                                                    .overflow_hidden()
-                                                                    .whitespace_nowrap()
+                                                                    .truncate()
                                                                     .child(status_desc),
                                                             ),
                                                     ),

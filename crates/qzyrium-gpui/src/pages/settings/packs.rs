@@ -256,6 +256,7 @@ impl SettingsPageView {
                 .child(
                     div()
                         .id(SharedString::from(format!("delete-{key}-{id}")))
+                        .flex_shrink_0()
                         .p(px(4.))
                         .rounded(px(4.))
                         .cursor_pointer()
@@ -353,10 +354,15 @@ impl SettingsPageView {
                 list = list.child(header);
                 for theme in group_items {
                     let swatches = cached_theme_swatches(theme);
-                    let preview = div().flex().gap(px(4.)).children(swatches.map(|color| {
-                        div()
-                            .size(px(14.))
-                            .rounded_full()
+                    let preview = div()
+                        .flex_shrink_0()
+                        .flex()
+                        .gap(px(4.))
+                        .children(swatches.map(|color| {
+                            div()
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .rounded_full()
                             .bg(color)
                             .border_1()
                             .border_color(p.border.opacity(0.35))
@@ -394,7 +400,12 @@ impl SettingsPageView {
                     is_active,
                     Some(loc.base_language.clone()),
                     None,
-                    div().text_size(px(10.)).child(locale.clone()),
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(140.0))
+                        .truncate()
+                        .text_size(px(10.))
+                        .child(locale.clone()),
                 ));
             }
             body = body.child(maybe_scroll_box(

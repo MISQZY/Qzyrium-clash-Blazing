@@ -1,6 +1,6 @@
 use super::SettingsPageView;
 use crate::components::dialog::{
-    dialog_close_btn, dialog_footer, dialog_header, large_dialog_card,
+    dialog_close_btn, dialog_footer, dialog_header,
 };
 use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
@@ -48,10 +48,11 @@ impl SettingsPageView {
             self.preview_yaml_cache.sync(yaml.as_ref());
         }
 
+        let content_size = crate::components::content_viewport_size(self.state.read(cx), window);
         modal_backdrop(
             "cfg-prev-backdrop",
             self.state.read(cx).closing_dialog,
-            large_dialog_card(&p, window)
+            crate::components::dialog::large_dialog_card_for(&p, content_size)
             .child(
                 dialog_header(
                     div()

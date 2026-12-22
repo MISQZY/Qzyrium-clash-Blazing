@@ -10,7 +10,7 @@ mod dns;
 mod resources;
 mod sniffer;
 
-use crate::components::{page_spacing, render_switch_visual, spinning_icon, stable_label};
+use crate::components::{render_switch_visual, spinning_icon, stable_label};
 use crate::i18n::ActiveI18n;
 use crate::pages::settings::subpage_header;
 use crate::state::{AppState, NavTab};
@@ -362,7 +362,8 @@ impl ProfileConfigPageView {
 
 impl Render for ProfileConfigPageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (padding, gap) = page_spacing(window);
+        let content_w = crate::components::content_viewport_size(self.state.read(cx), window).width;
+        let (padding, gap) = crate::components::page_spacing_for(content_w);
         let p = cx.palette().clone();
         let tab = self.state.read(cx).active_tab;
         if self.loaded_tab != Some(tab) {
@@ -384,16 +385,27 @@ impl Render for ProfileConfigPageView {
             .size_full()
             .flex()
             .flex_col()
-            .p(padding)
+            .py(padding)
             .gap(gap)
-            .child(subpage_header(
-                &p,
-                title.clone(),
-                cx.t("networksettings", "backToSettings"),
-                move |cx| {
-                    st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
-                },
-            ))
+            .child(
+                div()
+                    .w_full()
+                    .px(padding)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(1120.0))
+                            .mx_auto()
+                            .child(subpage_header(
+                                &p,
+                                title.clone(),
+                                cx.t("networksettings", "backToSettings"),
+                                move |cx| {
+                                    st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
+                                },
+                            )),
+                    ),
+            )
             // Scrollable section body with visual scrollbar
             .child(
                 div()
@@ -401,10 +413,19 @@ impl Render for ProfileConfigPageView {
                     .w_full()
                     .flex_1()
                     .min_h(px(0.0))
-                    .pr(px(crate::components::SCROLLBAR_GUTTER))
+                    .pl(padding)
+                    .pr(padding + px(6.0))
                     .flex()
                     .flex_col()
-                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(1120.0))
+                            .mx_auto()
+                            .flex()
+                            .flex_col()
+                            .gap(px(16.0))
+                            .id("pc-scroll-inner")
                     // Override toggle banner (allows enabling OR disabling section override)
                     .child(
                         div()
@@ -429,6 +450,7 @@ impl Render for ProfileConfigPageView {
                                     .child(
                                         div()
                                             .id("pc-toggle-override")
+                                            .flex_shrink_0()
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 match tab {
@@ -447,6 +469,8 @@ impl Render for ProfileConfigPageView {
                                     )
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
                                             .text_color(p.foreground)
                                             .font_medium()
                                             .child(cx.t_args(
@@ -468,7 +492,8 @@ impl Render for ProfileConfigPageView {
                     // Resources Section
                     .when(tab == NavTab::Resources, |col| {
                         self.append_resources_section(col, &p, cx)
-                    })
+                    }),
+                    )
                     .overflow_y_scrollbar(),
             )
             // Floating SaveBar
@@ -484,13 +509,15 @@ impl Render for ProfileConfigPageView {
                     SaveStatus::Saved if !dirty => ("changesSaved", "circle-check", p.success),
                     _ => ("unsavedChangesNotice", "triangle-alert", p.warning),
                 };
+                let status_text = cx.t("networksettings", key);
                 let bar = div()
                     .relative()
                     .w_full()
+                    .max_w(px(1120.0))
                     .min_h(px(52.0))
                     .flex_shrink_0()
-                    .px(px(24.))
-                    .py(px(14.))
+                    .px(px(20.))
+                    .py(px(12.))
                     .rounded(px(16.))
                     .bg(p.card.opacity(0.96))
                     .border_1()
@@ -501,34 +528,57 @@ impl Render for ProfileConfigPageView {
                     })
                     .shadow_xl()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .justify_between()
                     .gap(px(10.))
-                    .child(spinning_icon(
-                        "saving",
-                        icon,
-                        busy,
-                        px(16.),
-                        color,
-                        window.is_window_active(),
-                    ))
                     .child(
                         div()
-                            .min_w(px(0.))
                             .flex_1()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_semibold()
-                            .text_color(if self.status == SaveStatus::Failed {
-                                p.destructive
-                            } else {
-                                p.foreground
-                            })
-                            .child(cx.t("networksettings", key)),
+                            .min_w(px(160.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(spinning_icon(
+                                "saving",
+                                icon,
+                                busy,
+                                px(16.),
+                                color,
+                                window.is_window_active(),
+                            ))
+                            .child(
+                                div()
+                                    .id("pc-status-msg")
+                                    .min_w(px(0.))
+                                    .flex_1()
+                                    .truncate()
+                                    .tooltip(crate::components::app_tooltip(status_text.clone()))
+                                    .text_size(px(13.))
+                                    .font_semibold()
+                                    .text_color(if self.status == SaveStatus::Failed {
+                                        p.destructive
+                                    } else {
+                                        p.foreground
+                                    })
+                                    .child(status_text),
+                            ),
                     )
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .max_w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.))
                     .when(dirty && !busy, |el| {
                         el.child(
                             div()
                                 .id("pc-discard")
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .px(px(12.))
                                 .h(px(32.))
                                 .flex()
@@ -548,6 +598,8 @@ impl Render for ProfileConfigPageView {
                     .child(
                         div()
                             .id("pc-save")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px(px(16.))
                             .h(px(32.))
                             .flex()
@@ -592,8 +644,9 @@ impl Render for ProfileConfigPageView {
                                     cx.t("networksettings", "saving"),
                                 ],
                             )),
+                    ),
                     );
-                let wrapper = div().flex().justify_center().w_full().flex_shrink_0();
+                let wrapper = div().flex().justify_center().w_full().px(padding).flex_shrink_0();
                 if crate::components::reduced_motion() {
                     page.child(wrapper.child(bar))
                 } else {

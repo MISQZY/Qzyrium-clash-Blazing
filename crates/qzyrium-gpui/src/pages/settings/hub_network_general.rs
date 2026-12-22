@@ -315,6 +315,8 @@ impl SettingsPageView {
                                     .child(
                                         div()
                                             .flex_shrink_0()
+                                            .max_w(px(160.0))
+                                            .truncate()
                                             .text_xs()
                                             .font_medium()
                                             .text_color(p.foreground)
@@ -340,6 +342,8 @@ impl SettingsPageView {
                                     .child(
                                         div()
                                             .flex_shrink_0()
+                                            .max_w(px(100.0))
+                                            .truncate()
                                             .px(px(6.0))
                                             .py(px(2.0))
                                             .rounded(px(4.0))
@@ -430,6 +434,8 @@ impl SettingsPageView {
                             .child(
                                 div()
                                     .id("reset-svc-targets")
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .px(px(10.0))
                                     .py(px(7.0))
                                     .rounded(px(7.0))

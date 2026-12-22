@@ -117,6 +117,7 @@ impl SettingsPageView {
                                 .gap(px(10.0))
                                 .child(
                                     div()
+                                        .flex_1()
                                         .min_w(px(140.0))
                                         .text_xs()
                                         .text_color(p.foreground)
@@ -124,12 +125,18 @@ impl SettingsPageView {
                                 )
                                 .child(
                                     div()
+                                        .min_w(px(0.0))
+                                        .max_w_full()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
+                                        .justify_end()
                                         .gap(px(6.0))
                                         .child(
                                             div()
                                                 .id(SharedString::from(format!("rec-sc-{}", key_static)))
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
                                                 .min_w(px(160.0))
                                                 .h(px(30.0))
                                                 .px(px(10.0))
@@ -168,6 +175,8 @@ impl SettingsPageView {
                                         .child(
                                             div()
                                                 .id(SharedString::from(format!("clr-sc-{}", *key)))
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
                                                 .px(px(8.0))
                                                 .py(px(5.0))
                                                 .rounded(px(6.0))
