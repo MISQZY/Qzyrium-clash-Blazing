@@ -5,15 +5,18 @@ import android.content.Context
 import android.graphics.Paint
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -28,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.qzyrium.vpn.data.GlobeLocations
@@ -85,8 +89,14 @@ fun QzyriumGlobe(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
 
     var points by remember { mutableStateOf(GlobeLandCache.peek() ?: FloatArray(0)) }
-    val dotLayers = remember(points) {
-        if (points.isNotEmpty()) GlobeLandCache.getOrBuildDotLayers(points) else null
+    val dotLayers by produceState<GlobeDotLayers?>(initialValue = null, points) {
+        value = if (points.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                GlobeLandCache.getOrBuildDotLayers(points)
+            }
+        } else {
+            null
+        }
     }
     LaunchedEffect(context) {
         if (points.isEmpty()) {
@@ -105,8 +115,10 @@ fun QzyriumGlobe(
 
     // Keep the last non-empty geometry during disconnect reverse-reveal animation
     val displayedGeomHolder = remember { arrayOf(CachedGlobeGeometry(null, emptyList())) }
-    if (connected && (geom.originVec != null || geom.routes.isNotEmpty())) {
-        displayedGeomHolder[0] = geom
+    SideEffect {
+        if (connected && (geom.originVec != null || geom.routes.isNotEmpty())) {
+            displayedGeomHolder[0] = geom
+        }
     }
 
     val physics = remember { GlobePhysicsState() }
@@ -132,20 +144,31 @@ fun QzyriumGlobe(
     }
     val powerSaveCache = remember { longArrayOf(0L, 0L) } // [lastCheckMs, isPowerSave(0/1)]
     val prevRouteIdsHolder = remember { arrayOf<List<String>>(emptyList()) }
-    if (wasConnectedRef[0] && !connected) {
-        retractStartAgeRef[0] = routeRevealState.floatValue.coerceAtLeast(0.01f)
+    SideEffect {
+        if (wasConnectedRef[0] && !connected) {
+            retractStartAgeRef[0] = routeRevealState.floatValue.coerceAtLeast(0.01f)
+        }
+        wasConnectedRef[0] = connected
+        connectedRef[0] = connected
+        hasRoutesRef[0] = geom.routes.isNotEmpty()
+        autoRotateRef[0] = autoRotate
+        twinkleEnabledRef[0] = twinkleEnabled
+        windowFocusedRef[0] = windowFocused
     }
-    wasConnectedRef[0] = connected
-    connectedRef[0] = connected
-    hasRoutesRef[0] = geom.routes.isNotEmpty()
-    autoRotateRef[0] = autoRotate
-    twinkleEnabledRef[0] = twinkleEnabled
-    windowFocusedRef[0] = windowFocused
-    animatorsEnabledRef[0] = areSystemAnimatorsEnabled(context.applicationContext)
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                animatorsEnabledRef[0] = areSystemAnimatorsEnabled(context.applicationContext)
+                wakeChannel.trySend(Unit)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Replay smooth tunnel reveal when routes arrive/change, and gently frame the first active tunnel
     // if the user hasn't manually spun the globe yet.
-    LaunchedEffect(connected, globeLocations.routes) {
+    LaunchedEffect(connected, geom) {
         val nextIds = globeLocations.routes.map { it.id }
         if (connected && nextIds.isNotEmpty() && prevRouteIdsHolder[0] != nextIds) {
             routeRevealState.floatValue = 0f
@@ -271,7 +294,7 @@ fun QzyriumGlobe(
                     if (isAuto) {
                         delay(32L)
                     } else if (twinkleLoopActive) {
-                        val nowMs = System.currentTimeMillis()
+                        val nowMs = SystemClock.elapsedRealtime()
                         if (nowMs - powerSaveCache[0] >= 10_000L || powerSaveCache[0] == 0L) {
                             powerSaveCache[0] = nowMs
                             powerSaveCache[1] = if (powerManager?.isPowerSaveMode == true) 1L else 0L
@@ -343,8 +366,8 @@ fun QzyriumGlobe(
                         displayedGeomHolder[0] = CachedGlobeGeometry(null, emptyList())
                     }
 
-                    // 5. Gentle dash motion along active tunnels while animating
-                    if (connectedRef[0] && hasRoutesRef[0]) {
+                    // 5. Gentle dash motion along active tunnels while animating (skip during idle twinkle)
+                    if (connectedRef[0] && hasRoutesRef[0] && (cameraMoving || revealing || activePulse)) {
                         dashPhaseState.floatValue = (dashPhaseState.floatValue + dt * 16f) % 20f
                     }
 

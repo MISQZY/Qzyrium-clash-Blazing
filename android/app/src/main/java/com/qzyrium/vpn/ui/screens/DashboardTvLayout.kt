@@ -22,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +57,8 @@ import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 
 private const val TV_GLOBE_IDLE_TIMEOUT_MS = 60_000L
 
@@ -93,16 +94,26 @@ internal fun TvDashboardLayout(
 
     // Pause TV globe auto-rotation when VPN is disconnected or after 60s of remote inactivity
     // so low-end Android TV sticks do not continuously render 30 FPS idle frames.
-    var tvActivityTick by remember { mutableIntStateOf(0) }
+    val tvActivityFlow = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     var globeAutoRotateActive by remember { mutableStateOf(connected) }
-    LaunchedEffect(connected, slice.globeLocations.routes, tvActivityTick) {
+    LaunchedEffect(connected, slice.globeLocations.routes) {
         if (!connected) {
             globeAutoRotateActive = false
             return@LaunchedEffect
         }
         globeAutoRotateActive = true
-        delay(TV_GLOBE_IDLE_TIMEOUT_MS)
-        globeAutoRotateActive = false
+        var idleJob = launch {
+            delay(TV_GLOBE_IDLE_TIMEOUT_MS)
+            globeAutoRotateActive = false
+        }
+        tvActivityFlow.collect {
+            globeAutoRotateActive = true
+            idleJob.cancel()
+            idleJob = launch {
+                delay(TV_GLOBE_IDLE_TIMEOUT_MS)
+                globeAutoRotateActive = false
+            }
+        }
     }
 
     Column(
@@ -110,7 +121,7 @@ internal fun TvDashboardLayout(
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
                 if (connected && event.type == KeyEventType.KeyDown) {
-                    tvActivityTick++
+                    tvActivityFlow.tryEmit(Unit)
                 }
                 false
             }

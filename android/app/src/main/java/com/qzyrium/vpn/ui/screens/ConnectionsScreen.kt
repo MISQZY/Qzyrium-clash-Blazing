@@ -28,8 +28,11 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +66,25 @@ import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 
 private val ConnectionsListShape = RoundedCornerShape(14.dp)
+
+private fun filterConnections(
+    connections: List<ConnectionEntry>,
+    query: String,
+    protoFilter: String,
+): List<ConnectionEntry> {
+    val q = query.trim().lowercase()
+    val seenIds = HashSet<String>(connections.size)
+    return connections.filter { conn ->
+        val idOk = seenIds.add(conn.id)
+        val protoOk = protoFilter == "all" || conn.network.equals(protoFilter, ignoreCase = true)
+        val textOk = q.isEmpty() ||
+            conn.host.lowercase().contains(q) ||
+            conn.destinationIp.lowercase().contains(q) ||
+            conn.rule.lowercase().contains(q) ||
+            conn.chains.any { it.lowercase().contains(q) }
+        idOk && protoOk && textOk
+    }
+}
 
 @Immutable
 private data class ConnectionsUiSlice(
@@ -144,18 +166,14 @@ private fun ConnectionsScreenContent(
         else -> "all"
     }
 
-    val filtered = remember(slice.connections, query, protoFilter) {
-        val q = query.trim().lowercase()
-        val seenIds = HashSet<String>(slice.connections.size)
-        slice.connections.filter { conn ->
-            val idOk = seenIds.add(conn.id)
-            val protoOk = protoFilter == "all" || conn.network.equals(protoFilter, ignoreCase = true)
-            val textOk = q.isEmpty() ||
-                conn.host.lowercase().contains(q) ||
-                conn.destinationIp.lowercase().contains(q) ||
-                conn.rule.lowercase().contains(q) ||
-                conn.chains.any { it.lowercase().contains(q) }
-            idOk && protoOk && textOk
+    val filtered by produceState(initialValue = emptyList<ConnectionEntry>(), slice.connections, query, protoFilter) {
+        val list = slice.connections
+        value = if (list.size <= 64) {
+            filterConnections(list, query, protoFilter)
+        } else {
+            withContext(Dispatchers.Default) {
+                filterConnections(list, query, protoFilter)
+            }
         }
     }
 

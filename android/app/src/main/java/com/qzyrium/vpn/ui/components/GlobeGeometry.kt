@@ -191,7 +191,6 @@ internal fun buildGlobeDotLayers(points: FloatArray): GlobeDotLayers {
 
         if (staticLen + 3 > staticTmp.size) {
             // Unlikely fallback if distribution deviates slightly.
-            val expanded = staticPosAppend(staticTmp, staticLen, x, y, z)
             return buildGlobeDotLayersFallback(points)
         }
         staticTmp[staticLen++] = x
@@ -207,13 +206,6 @@ internal fun buildGlobeDotLayers(points: FloatArray): GlobeDotLayers {
         twinkleIsSpark = sparkTmp.copyOf(twinkleCount),
     )
 }
-
-private fun staticPosAppend(arr: FloatArray, len: Int, x: Float, y: Float, z: Float): FloatArray =
-    arr.copyOf(len + 3).also {
-        it[len] = x
-        it[len + 1] = y
-        it[len + 2] = z
-    }
 
 private fun buildGlobeDotLayersFallback(points: FloatArray): GlobeDotLayers {
     val staticList = ArrayList<Float>(points.size)

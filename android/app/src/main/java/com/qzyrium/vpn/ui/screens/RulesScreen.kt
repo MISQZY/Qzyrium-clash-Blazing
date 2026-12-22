@@ -89,8 +89,13 @@ fun RulesScreen(
     val activeProfile = state.activeProfile
     val isRu = state.settings.language.equals("ru", ignoreCase = true)
 
+    var loadedRulesProfileId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeProfile?.id, activeProfile?.customRules, activeProfile?.updatedAt) {
         val pid = activeProfile?.id
+        if (pid != loadedRulesProfileId) {
+            mergedProfileRules = emptyList()
+            loadedRulesProfileId = pid
+        }
         mergedProfileRules = if (pid != null) onLoadMergedRules(pid) else emptyList()
     }
 

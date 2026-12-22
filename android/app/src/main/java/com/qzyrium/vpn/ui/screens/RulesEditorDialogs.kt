@@ -367,7 +367,7 @@ fun SplitTunnelAppsDialog(
         mutableStateOf(if (isTv) SplitAppFilter.ALL else SplitAppFilter.USER)
     }
     // Keep edits in a local draft so toggling multiple apps produces a single VPN reload on Apply.
-    var draftSelected by remember(selectedPackages) { mutableStateOf(selectedPackages) }
+    var draftSelected by remember { mutableStateOf(selectedPackages) }
     // Snapshot initial selection order on open so toggling checkboxes never jumps rows mid-interaction.
     val initialSelected = remember { selectedPackages }
     // Snapshot selection when switching into the SELECTED tab so unchecked rows stay visible
@@ -382,9 +382,11 @@ fun SplitTunnelAppsDialog(
         }
     }
 
-    // Automatically reload if list was evicted by onTrimMemory while dialog remained open
-    LaunchedEffect(installedApps.isEmpty()) {
-        if (installedApps.isEmpty() && !loadingInstalledApps) {
+    // One-shot load guard if list was empty on open
+    var didRequestReload by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!didRequestReload && installedApps.isEmpty() && !loadingInstalledApps) {
+            didRequestReload = true
             onReloadApps()
         }
     }

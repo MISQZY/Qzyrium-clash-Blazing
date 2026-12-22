@@ -39,17 +39,19 @@ internal fun QzyriumViewModel.performSelectThemeId(themeId: String) {
 internal fun QzyriumViewModel.performSelectAppIcon(iconId: String) {
     val style = AppIconStyle.fromId(iconId)
     if (_uiState.value.settings.appIcon.equals(style.id, ignoreCase = true)) return
-    val ok = AppIconManager.applyIcon(getApplication(), style.id)
-    if (ok) {
-        updateSettings { it.copy(appIcon = style.id) }
-        showToast(
-            msg(
-                "Иконка изменена на «${style.labelRu}». Лаунчер обновит её через пару секунд.",
-                "Icon changed to \"${style.labelEn}\". Your launcher will refresh shortly.",
-            ),
-        )
-    } else {
-        showToast(msg("Не удалось сменить иконку приложения", "Failed to change app icon"))
+    viewModelScope.launch(Dispatchers.IO) {
+        val ok = AppIconManager.applyIcon(getApplication(), style.id)
+        if (ok) {
+            updateSettings { it.copy(appIcon = style.id) }
+            showToast(
+                msg(
+                    "Иконка изменена на «${style.labelRu}». Лаунчер обновит её через пару секунд.",
+                    "Icon changed to \"${style.labelEn}\". Your launcher will refresh shortly.",
+                ),
+            )
+        } else {
+            showToast(msg("Не удалось сменить иконку приложения", "Failed to change app icon"))
+        }
     }
 }
 

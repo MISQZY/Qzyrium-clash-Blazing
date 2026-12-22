@@ -227,10 +227,13 @@ internal fun SettingsMihomoCoreCard(
 
         Spacer(Modifier.height(10.dp))
 
-        val tunEngineOptions = listOf(
-            "hev" to tr("HEV (Стабильный)", "HEV (Stable)"),
-            "direct" to tr("Direct Mihomo TUN (Рекомендуемый)", "Direct Mihomo TUN (Recommended)"),
-        )
+        val isRuLocale = LocalIsRussian.current
+        val tunEngineOptions = remember(isRuLocale) {
+            listOf(
+                "hev" to if (isRuLocale) "HEV (Стабильный)" else "HEV (Stable)",
+                "direct" to if (isRuLocale) "Direct Mihomo TUN (Рекомендуемый)" else "Direct Mihomo TUN (Recommended)",
+            )
+        }
         DesktopSelectSettingRow(
             title = tr("Движок TUN", "TUN Engine"),
             hint = tr(
@@ -246,11 +249,13 @@ internal fun SettingsMihomoCoreCard(
 
         if (s.tunEngine == TunEngine.MIHOMO_DIRECT) {
             Spacer(Modifier.height(8.dp))
-            val tunStackOptions = listOf(
-                TunStack.GVISOR.wireValue to tr("gVisor (Рекомендуемый)", "gVisor (Recommended)"),
-                TunStack.MIXED.wireValue to tr("Mixed (TCP ядро + UDP gVisor)", "Mixed (System TCP + gVisor UDP)"),
-                TunStack.SYSTEM.wireValue to tr("System (Ядро ОС)", "System (OS Kernel)"),
-            )
+            val tunStackOptions = remember(isRuLocale) {
+                listOf(
+                    TunStack.GVISOR.wireValue to if (isRuLocale) "gVisor (Рекомендуемый)" else "gVisor (Recommended)",
+                    TunStack.MIXED.wireValue to if (isRuLocale) "Mixed (TCP ядро + UDP gVisor)" else "Mixed (System TCP + gVisor UDP)",
+                    TunStack.SYSTEM.wireValue to if (isRuLocale) "System (Ядро ОС)" else "System (OS Kernel)",
+                )
+            }
             DesktopSelectSettingRow(
                 title = tr("Стек Direct TUN", "Direct TUN Stack"),
                 hint = tr(
@@ -280,11 +285,13 @@ internal fun SettingsMihomoCoreCard(
 
         Spacer(Modifier.height(8.dp))
 
-        val intervalOptions = listOf(
-            "600" to tr("10 мин", "10 min"),
-            "1800" to tr("30 мин", "30 min"),
-            "3600" to tr("60 мин", "60 min"),
-        )
+        val intervalOptions = remember(isRuLocale) {
+            listOf(
+                "600" to if (isRuLocale) "10 мин" else "10 min",
+                "1800" to if (isRuLocale) "30 мин" else "30 min",
+                "3600" to if (isRuLocale) "60 мин" else "60 min",
+            )
+        }
         val normalizedInterval = when {
             s.autoTestIntervalSec >= 3600 -> "3600"
             s.autoTestIntervalSec >= 1800 -> "1800"
@@ -303,12 +310,14 @@ internal fun SettingsMihomoCoreCard(
 
         Spacer(Modifier.height(8.dp))
 
-        val maxNodesOptions = listOf(
-            "0" to tr("Все", "All"),
-            "8" to "8",
-            "16" to "16",
-            "32" to "32",
-        )
+        val maxNodesOptions = remember(isRuLocale) {
+            listOf(
+                "0" to if (isRuLocale) "Все" else "All",
+                "8" to "8",
+                "16" to "16",
+                "32" to "32",
+            )
+        }
         val normalizedMaxNodes = when (s.autoTestMaxNodes) {
             8, 16, 32 -> s.autoTestMaxNodes.toString()
             else -> "0"

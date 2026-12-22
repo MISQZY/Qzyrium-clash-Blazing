@@ -141,6 +141,9 @@ internal fun AdaptiveQzyriumShell(
             viewModel.selectDestination(NavDestination.DASHBOARD)
         }
     }
+    BackHandler(enabled = deviceClass == UiDeviceClass.PHONE && state.activeDestination != NavDestination.DASHBOARD) {
+        viewModel.selectDestination(NavDestination.DASHBOARD)
+    }
 
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage

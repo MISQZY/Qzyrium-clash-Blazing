@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -180,7 +181,7 @@ private fun ProxiesListContent(
     var sortMode by remember { mutableIntStateOf(0) } // 0 = Default, 1 = Latency, 2 = Name
     var onlyAvailable by remember { mutableStateOf(false) }
     var expandedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var didAutoExpandFirst by remember { mutableStateOf(false) }
+    var didAutoExpandFirst by rememberSaveable { mutableStateOf(false) }
 
     val visibleGroups = remember(slice.proxyGroups, slice.routingMode) {
         slice.proxyGroups.visibleGroups(slice.routingMode)
