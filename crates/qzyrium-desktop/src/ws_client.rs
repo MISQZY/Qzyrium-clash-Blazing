@@ -88,8 +88,29 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                     state_changed = true;
                     None
                 }
-                res = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(&url)) => {
-                    res.ok().and_then(|r| r.ok())
+                res = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio_tungstenite::connect_async_with_config(
+                        &url,
+                        Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+                            max_message_size: Some(1024 * 1024),
+                            max_frame_size: Some(1024 * 1024),
+                            ..Default::default()
+                        }),
+                        false,
+                    ),
+                ) => {
+                    match res {
+                        Ok(Ok(pair)) => Some(pair),
+                        Ok(Err(e)) => {
+                            tracing::debug!("WS connect error for {url}: {e}");
+                            None
+                        }
+                        Err(_) => {
+                            tracing::debug!("WS connect timeout for {url}");
+                            None
+                        }
+                    }
                 }
             };
 
@@ -101,7 +122,7 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                             if changed.is_err() {
                                 return;
                             }
-                            let _ = ws.close(None).await;
+                            let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
                             state_changed = true;
                             break;
                         }
@@ -110,23 +131,35 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                                 return;
                             }
                             if !*active_rx.borrow_and_update() {
-                                let _ = ws.close(None).await;
+                                let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
                                 state_changed = true;
                                 break;
                             }
                         }
-                        frame = ws.next() => {
+                        frame = tokio::time::timeout(Duration::from_secs(45), ws.next()) => {
                             match frame {
-                                Some(Ok(Message::Text(text))) => {
+                                Ok(Some(Ok(Message::Text(text)))) => {
                                     if matches!(on_text(text.to_string()).await, WsControl::Stop) {
                                         return;
                                     }
                                 }
-                                Some(Ok(Message::Ping(payload))) => {
-                                    let _ = ws.send(Message::Pong(payload)).await;
+                                Ok(Some(Ok(Message::Ping(payload)))) => {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(2),
+                                        ws.send(Message::Pong(payload)),
+                                    )
+                                    .await;
                                 }
-                                Some(Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_))) => {}
-                                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                                Ok(Some(Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_)))) => {}
+                                Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+                                Ok(Some(Err(e))) => {
+                                    tracing::debug!("WS stream error for {url}: {e}");
+                                    break;
+                                }
+                                Err(_) => {
+                                    tracing::debug!("WS idle timeout for {url}; reconnecting");
+                                    break;
+                                }
                             }
                         }
                     }

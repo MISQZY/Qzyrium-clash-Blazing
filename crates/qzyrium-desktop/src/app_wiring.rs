@@ -44,7 +44,7 @@ fn install_app_quit_cleanup(
     // Run bounded synchronous proxy/core cleanup + log flush inside `on_app_quit` (guarded
     // by `cleanup_done` so Windows/Linux post-`app.run()` cleanup never runs twice).
     cx.on_app_quit(move |_cx| {
-        if !cleanup_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !cleanup_done.load(std::sync::atomic::Ordering::SeqCst) {
             let res = tokio_handle.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
@@ -53,7 +53,9 @@ fn install_app_quit_cleanup(
                 .await
             });
             match res {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => {
+                    cleanup_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 Ok(Err(e)) => warn!("Cleanup on app quit reported error: {e}"),
                 Err(_) => warn!("Cleanup on app quit timed out after 5s"),
             }
@@ -203,8 +205,9 @@ pub(crate) fn run_app() -> Result<()> {
         let s = settings.get_value().await;
         let cp = s["kernel"]["controllerPort"]
             .as_u64()
-            .unwrap_or(u64::from(qzyrium_core::settings::DEFAULT_CONTROLLER_PORT))
-            as u16;
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(qzyrium_core::settings::DEFAULT_CONTROLLER_PORT);
         let sec = s["kernel"]["controllerSecret"].as_str().map(String::from);
         let lang = s["general"]["language"]
             .as_str()

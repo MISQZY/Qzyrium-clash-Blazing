@@ -78,10 +78,13 @@ pub mod win_hover {
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
 
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+
     // `Win32_UI_HiDpi` is not enabled in `crates/qzyrium-desktop/Cargo.toml` (`--locked`).
     #[link(name = "user32")]
     extern "system" {
         fn GetDpiForSystem() -> u32;
+        fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
     }
 
     pub fn system_scale_factor() -> f32 {
@@ -98,7 +101,6 @@ pub mod win_hover {
         use windows::core::{s, w};
         use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-        const MONITOR_DEFAULTTONEAREST: u32 = 2;
         const MDT_EFFECTIVE_DPI: i32 = 0;
 
         type GetDpiForMonitorFn = unsafe extern "system" fn(
@@ -107,11 +109,6 @@ pub mod win_hover {
             dpi_x: *mut u32,
             dpi_y: *mut u32,
         ) -> i32;
-
-        #[link(name = "user32")]
-        extern "system" {
-            fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
-        }
 
         static GET_DPI_FOR_MONITOR: OnceLock<Option<GetDpiForMonitorFn>> = OnceLock::new();
         let get_dpi = *GET_DPI_FOR_MONITOR.get_or_init(|| unsafe {
@@ -178,11 +175,9 @@ pub mod win_hover {
             rc_work: RECT,
             dw_flags: u32,
         }
-        const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
         #[link(name = "user32")]
         extern "system" {
-            fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
             fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfo) -> i32;
         }
 

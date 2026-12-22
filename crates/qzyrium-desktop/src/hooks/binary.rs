@@ -126,15 +126,18 @@ fn rollback_staged_install_files(
     dest: &Path,
     backup: &Path,
     had_user_binary: bool,
-) {
+) -> bool {
     if !candidate.exists() {
         if had_user_binary {
-            let _ = rename_with_retry(backup, dest);
+            rename_with_retry(backup, dest).is_ok()
         } else {
-            let _ = rename_with_retry(dest, candidate);
+            rename_with_retry(dest, candidate).is_ok()
         }
     } else if had_user_binary {
         let _ = std::fs::remove_file(backup);
+        true
+    } else {
+        true
     }
 }
 
@@ -222,6 +225,8 @@ impl DesktopBridgeHooks {
             let cand_rb = candidate.clone();
             let dest_rb = dest.clone();
             let bak_rb = backup.clone();
+            let rollback_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let rb_flag = rollback_ok.clone();
             let swap_res = self
                 .transactional_binary_swap(
                     "Update",
@@ -234,20 +239,25 @@ impl DesktopBridgeHooks {
                         Ok(())
                     },
                     move || async move {
-                        let _ = tokio::task::spawn_blocking(move || {
+                        let ok = tokio::task::spawn_blocking(move || {
                             rollback_staged_install_files(
                                 &cand_rb,
                                 &dest_rb,
                                 &bak_rb,
                                 had_user_binary,
-                            );
+                            )
                         })
-                        .await;
+                        .await
+                        .unwrap_or(false);
+                        rb_flag.store(ok, std::sync::atomic::Ordering::SeqCst);
                     },
                 )
                 .await;
             if let Err(err) = swap_res {
-                if had_user_binary {
+                if had_user_binary
+                    && rollback_ok.load(std::sync::atomic::Ordering::SeqCst)
+                    && dest.exists()
+                {
                     let _ = tokio::fs::remove_file(&backup).await;
                 }
                 return Err(err);

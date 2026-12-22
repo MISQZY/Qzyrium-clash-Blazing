@@ -33,7 +33,7 @@ fn extract_host_header(raw_req: &str) -> Option<&str> {
 /// Lightweight local HTTP server serving `/proxy.pac`.
 pub struct PacServer {
     port: u16,
-    script: Arc<RwLock<String>>,
+    script: Arc<RwLock<Arc<str>>>,
     _shutdown: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -41,7 +41,7 @@ impl PacServer {
     pub async fn start(initial_script: String) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let script = Arc::new(RwLock::new(initial_script));
+        let script: Arc<RwLock<Arc<str>>> = Arc::new(RwLock::new(Arc::from(initial_script)));
         let script_ref = script.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -63,7 +63,7 @@ impl PacServer {
                             let _ = stream.shutdown().await;
                             continue;
                         };
-                        let body = script_ref.read().map(|s| s.clone()).unwrap_or_default();
+                        let script_for_req = script_ref.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
                             let mut buf = [0u8; 2048];
@@ -96,6 +96,10 @@ impl PacServer {
                             let resp = if !host_ok {
                                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
                             } else if matches!(method, "GET" | "HEAD") && path == "/proxy.pac" {
+                                let body: Arc<str> = script_for_req
+                                    .read()
+                                    .map(|s| Arc::clone(&*s))
+                                    .unwrap_or_else(|_| Arc::from(""));
                                 let head = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
                                     body.len()
@@ -134,7 +138,7 @@ impl PacServer {
 
     pub fn update_script(&self, new_script: String) {
         if let Ok(mut guard) = self.script.write() {
-            *guard = new_script;
+            *guard = Arc::from(new_script);
         }
     }
 }

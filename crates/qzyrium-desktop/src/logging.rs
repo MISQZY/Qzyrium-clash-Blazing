@@ -106,13 +106,13 @@ impl LogRuntimeConfig {
         };
         Self {
             app_enabled: g["appLogEnabled"].as_bool().unwrap_or(true),
-            app_max_mb: g["appLogMaxSizeMb"].as_u64().unwrap_or(10),
-            app_archives: g["appLogArchives"].as_u64().unwrap_or(20) as usize,
-            app_retention_days: g["appLogRetentionDays"].as_u64().unwrap_or(30),
+            app_max_mb: g["appLogMaxSizeMb"].as_u64().unwrap_or(10).clamp(1, 512),
+            app_archives: g["appLogArchives"].as_u64().unwrap_or(20).clamp(1, 50) as usize,
+            app_retention_days: g["appLogRetentionDays"].as_u64().unwrap_or(30).clamp(1, 365),
             conn_enabled: g["connectionLogEnabled"].as_bool().unwrap_or(true),
-            conn_max_mb: g["connectionLogMaxSizeMb"].as_u64().unwrap_or(10),
-            conn_archives: g["connectionLogArchives"].as_u64().unwrap_or(20) as usize,
-            conn_retention_days: g["connectionLogRetentionDays"].as_u64().unwrap_or(30),
+            conn_max_mb: g["connectionLogMaxSizeMb"].as_u64().unwrap_or(10).clamp(1, 512),
+            conn_archives: g["connectionLogArchives"].as_u64().unwrap_or(20).clamp(1, 50) as usize,
+            conn_retention_days: g["connectionLogRetentionDays"].as_u64().unwrap_or(30).clamp(1, 365),
             mihomo_log_level,
         }
     }
@@ -164,8 +164,10 @@ async fn record_and_forward(
 }
 
 pub(crate) fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new("info"))
+        .with(filter)
         .with(tracing_subscriber::fmt::layer())
         .with(AppTracingLayer)
         .init();
@@ -188,15 +190,24 @@ pub(crate) fn install_panic_hook() {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&log_dir, std::fs::Permissions::from_mode(0o700));
         }
+        let panic_log = log_dir.join("panic.log");
+        let append = std::fs::metadata(&panic_log)
+            .map(|m| m.len() < 1024 * 1024)
+            .unwrap_or(true);
         let mut opts = std::fs::OpenOptions::new();
-        opts.create(true).append(true);
+        opts.create(true);
+        if append {
+            opts.append(true);
+        } else {
+            opts.write(true).truncate(true);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
         let _ = opts
-            .open(log_dir.join("panic.log"))
+            .open(&panic_log)
             .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
     }));
 }

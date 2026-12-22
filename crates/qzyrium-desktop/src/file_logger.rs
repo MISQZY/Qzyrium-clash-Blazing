@@ -67,7 +67,8 @@ impl StreamWriter {
         max_archives: usize,
         retention_days: u64,
     ) {
-        let max_bytes = max_size_mb.max(1) * 1024 * 1024;
+        let clamped_mb = max_size_mb.clamp(1, 512);
+        let max_bytes = clamped_mb.saturating_mul(1024 * 1024);
         let can_try_rotate = self
             .next_rotation_retry
             .is_none_or(|until| Instant::now() >= until);
@@ -85,11 +86,20 @@ impl StreamWriter {
             if fs::rename(&path, archived).is_ok() {
                 self.bytes_written = 0;
                 self.next_rotation_retry = None;
-                prune_archives(&self.dir, self.prefix, max_archives.max(1), retention_days);
+                prune_archives(
+                    &self.dir,
+                    self.prefix,
+                    max_archives.clamp(1, 50),
+                    retention_days.clamp(1, 365),
+                );
             } else {
                 // Avoid per-line close/reopen thrashing when a viewer locks the active log on Windows
                 self.next_rotation_retry = Some(Instant::now() + Duration::from_secs(30));
             }
+        }
+        // Hard ceiling when rotation is blocked (e.g., file locked on Windows): skip non-error lines above 2x max size.
+        if self.bytes_written >= max_bytes.saturating_mul(2) && msg.log_type != "error" {
+            return;
         }
 
         if self.writer.is_none() {
@@ -255,7 +265,8 @@ impl FileLogger {
 
 impl Drop for FileLogger {
     fn drop(&mut self) {
-        let _ = self.tx.send(LoggerCmd::Shutdown);
+        // Non-blocking shutdown enqueue prevents hanging if the 4096-item channel is full during a disk stall.
+        let _ = self.tx.try_send(LoggerCmd::Shutdown);
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();

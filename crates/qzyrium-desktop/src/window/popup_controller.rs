@@ -144,8 +144,9 @@ pub(super) fn open_tray_popup(
         let _ = tx_close.send(UiWindowCmd::HidePopup);
     });
 
-    let popup_view_slot: Arc<std::sync::Mutex<Option<gpui::Entity<tray_popup::TrayPopupView>>>> =
-        Arc::new(std::sync::Mutex::new(None));
+    let popup_view_slot: std::rc::Rc<
+        std::cell::RefCell<Option<gpui::Entity<tray_popup::TrayPopupView>>>,
+    > = std::rc::Rc::new(std::cell::RefCell::new(None));
     let slot_for_open = popup_view_slot.clone();
     let win_res = cx
         .open_window(opts, |window, cx| {
@@ -157,13 +158,11 @@ pub(super) fn open_tray_popup(
             let view = cx.new(|cx| {
                 tray_popup::TrayPopupView::new(state, shutting_down, on_open, on_close, cx)
             });
-            if let Ok(mut g) = slot_for_open.lock() {
-                *g = Some(view.clone());
-            }
+            *slot_for_open.borrow_mut() = Some(view.clone());
             cx.new(|cx| Root::new(view, window, cx))
         })
         .ok();
-    let view_ent = popup_view_slot.lock().ok().and_then(|mut g| g.take());
+    let view_ent = popup_view_slot.borrow_mut().take();
     win_res.zip(view_ent)
 }
 
