@@ -61,7 +61,7 @@ impl SmoothScrollCore {
             return None;
         }
         let dt = if self.first_tick {
-            dt_secs.max(MIN_FIRST_DT).min(MAX_DT)
+            dt_secs.clamp(MIN_FIRST_DT, MAX_DT)
         } else {
             dt_secs.clamp(0.001, MAX_DT)
         };

@@ -397,6 +397,7 @@ fn edge_fade_strength(clearance: f32) -> f32 {
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn dot_edge_alpha(
     sx: f32,
     sy: f32,
