@@ -208,15 +208,9 @@ impl SettingsPageView {
                 .bg(if active {
                     crate::theme::mix_hsla(p.primary, 0.14, p.card)
                 } else {
-                    p.card
+                    p.muted.opacity(0.45)
                 })
-                .rounded(px(6.))
-                .border_1()
-                .border_color(if active {
-                    p.primary.opacity(0.6)
-                } else {
-                    p.border
-                })
+                .rounded(px(10.))
                 .cursor_pointer()
                 .hover(move |el| {
                     el.bg(crate::theme::mix_hsla(p_row.muted, 0.65, p_row.card))
@@ -365,7 +359,7 @@ impl SettingsPageView {
                             .rounded_full()
                             .bg(color)
                             .border_1()
-                            .border_color(p.border)
+                            .border_color(p.border.opacity(0.35))
                     }));
                     let is_active = active_theme_id == theme.id;
                     list = list.child(row(

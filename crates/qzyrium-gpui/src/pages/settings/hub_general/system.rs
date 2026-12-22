@@ -226,14 +226,13 @@ impl SettingsPageView {
                             .id("btn-enter-core-only")
                             .px(px(12.0))
                             .py(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(p.muted)
-                            .border_1()
-                            .border_color(p.border)
+                            .rounded(px(10.0))
+                            .bg(p.secondary.opacity(0.68))
                             .text_xs()
                             .font_medium()
                             .text_color(p.foreground)
                             .cursor_pointer()
+                            .hover(move |st| st.bg(p.muted))
                             .on_click(move |_, _, cx| {
                                 st_co.update(cx, |s, cx| s.enter_core_only(cx));
                             })
