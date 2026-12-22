@@ -218,9 +218,8 @@ internal object CoreErrorLocalizer {
                 "Не удалось сохранить фоновое изображение"
 
             // AppRepository backup / profile / subscription errors
-            trimmed == "Backup file exceeds 20 MiB limit" ->
-                "Файл резервной копии превышает лимит 20 МБ"
-            trimmed.contains("exceeds 100 MiB size limit") ->
+            trimmed == "Backup file exceeds 100 MiB limit" ||
+                trimmed.contains("exceeds 100 MiB size limit") ->
                 "Размер резервной копии превышает лимит 100 МБ"
             trimmed == "Backup encryption password must not be empty" ->
                 "Пароль шифрования резервной копии не может быть пустым"

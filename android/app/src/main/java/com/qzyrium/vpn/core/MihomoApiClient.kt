@@ -39,10 +39,29 @@ import java.util.concurrent.TimeUnit
  * Mihomo Clash External Controller REST + WebSocket client.
  */
 class MihomoApiClient(
-    @Volatile var port: Int = AppConstants.DEFAULT_CONTROLLER_PORT,
-    @Volatile var secret: String = NetworkClients.sessionControllerSecret,
+    port: Int = AppConstants.DEFAULT_CONTROLLER_PORT,
+    secret: String = NetworkClients.sessionControllerSecret,
 ) {
+    private data class EndpointConfig(val port: Int, val secret: String)
+
+    @Volatile
+    private var endpoint: EndpointConfig = EndpointConfig(port, secret)
+
+    var port: Int
+        get() = endpoint.port
+        set(value) = synchronized(this) {
+            endpoint = endpoint.copy(port = value)
+        }
+
+    var secret: String
+        get() = endpoint.secret
+        set(value) = synchronized(this) {
+            endpoint = endpoint.copy(secret = value)
+        }
+
     companion object {
+        private const val TAG = "MihomoApiClient"
+        private const val MAX_JSON_RESPONSE_BYTES = 16L * 1024L * 1024L
         @Serializable
         private data class ConnectionsTotalsEnvelope(
             val downloadTotal: Long = 0L,
@@ -221,18 +240,19 @@ class MihomoApiClient(
             .apply { segments.forEach(::addPathSegment) }
             .build()
 
-    private fun Request.Builder.withAuth(secret: String = this@MihomoApiClient.secret): Request.Builder {
-        if (secret.isNotBlank()) {
-            header("Authorization", "Bearer $secret")
-        }
+    private fun Request.Builder.withAuth(secret: String = endpoint.secret): Request.Builder {
+        require(secret.isNotBlank()) { "Mihomo controller secret must not be blank" }
+        header("Authorization", "Bearer $secret")
         return this
     }
 
-    private fun requestBuilder(url: HttpUrl, secret: String = this.secret): Request.Builder =
+    private fun requestBuilder(url: HttpUrl, secret: String = endpoint.secret): Request.Builder =
         Request.Builder().url(url).withAuth(secret)
 
-    private fun requestBuilder(vararg segments: String): Request.Builder =
-        requestBuilder(loopbackUrl(port, *segments))
+    private fun requestBuilder(vararg segments: String): Request.Builder {
+        val cfg = endpoint
+        return requestBuilder(loopbackUrl(cfg.port, *segments), cfg.secret)
+    }
 
     private fun delayUrl(
         prefix: String,
@@ -241,7 +261,7 @@ class MihomoApiClient(
         timeoutMs: Int,
         expectedStatus: String? = null,
     ): HttpUrl =
-        loopbackUrl(port, prefix, target, "delay").newBuilder()
+        loopbackUrl(endpoint.port, prefix, target, "delay").newBuilder()
             .addQueryParameter("url", testUrl)
             .addQueryParameter("timeout", timeoutMs.toString())
             .apply {
@@ -274,8 +294,10 @@ class MihomoApiClient(
         parse: (JsonObject) -> T,
     ): T = executeRequest(request, default, httpClient) { resp ->
         if (!resp.isSuccessful) return@executeRequest default
-        val body = resp.body?.string() ?: return@executeRequest default
-        parse(json.decodeFromString<JsonObject>(body))
+        val bodyBytes = resp.body?.byteStream()?.use { stream ->
+            FileIoUtils.readBytesBounded(stream, MAX_JSON_RESPONSE_BYTES)
+        } ?: return@executeRequest default
+        parse(json.decodeFromString<JsonObject>(bodyBytes.toString(Charsets.UTF_8)))
     }
 
     private suspend fun executeSuccess(
@@ -455,8 +477,10 @@ class MihomoApiClient(
         }.sortedBy { it.name.lowercase() }
     }
 
-    suspend fun refreshProxyProvider(name: String): Boolean =
-        putProvider(port, secret, "proxies", name)
+    suspend fun refreshProxyProvider(name: String): Boolean {
+        val cfg = endpoint
+        return putProvider(cfg.port, cfg.secret, "proxies", name)
+    }
 
     suspend fun getRuleProviders(): List<RuleProviderInfo> = executeJson(
         request = requestBuilder("providers", "rules").get().build(),
@@ -480,8 +504,10 @@ class MihomoApiClient(
         }.sortedBy { it.name.lowercase() }
     }
 
-    suspend fun refreshRuleProvider(name: String): Boolean =
-        putProvider(port, secret, "rules", name)
+    suspend fun refreshRuleProvider(name: String): Boolean {
+        val cfg = endpoint
+        return putProvider(cfg.port, cfg.secret, "rules", name)
+    }
 
     suspend fun getTrafficTotals(): Pair<Long, Long>? = executeRequest(
         request = requestBuilder("connections").get().build(),
@@ -532,6 +558,8 @@ class MihomoApiClient(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching {
                     onSample(webSocket, json.decodeFromString<TrafficSample>(text))
+                }.onFailure { err ->
+                    android.util.Log.w(TAG, "Failed to parse traffic sample: ${err.message}")
                 }
             }
 

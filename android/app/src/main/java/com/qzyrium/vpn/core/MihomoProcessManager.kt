@@ -13,6 +13,8 @@ import com.qzyrium.vpn.data.sanitizeLogLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.add
@@ -220,6 +222,7 @@ class MihomoProcessManager(private val context: Context) {
     }
 
     private val lock = Any()
+    private val startMutex = Mutex()
     private val stopGen = AtomicLong(0L)
 
     @Volatile
@@ -246,11 +249,7 @@ class MihomoProcessManager(private val context: Context) {
 
     fun resolveCoreBinary(): File {
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val nativeBin = File(nativeDir, "libmihomo.so")
-        if (nativeBin.exists() && nativeBin.canExecute()) return nativeBin
-        val fallbackBin = File(context.filesDir, "mihomo")
-        if (fallbackBin.exists() && fallbackBin.canExecute()) return fallbackBin
-        return nativeBin
+        return File(nativeDir, "libmihomo.so")
     }
 
     private fun isProcessAlive(proc: Process): Boolean {
@@ -308,6 +307,7 @@ class MihomoProcessManager(private val context: Context) {
         shouldAcceptVerboseLogs: () -> Boolean = { true },
         onUnexpectedExit: ((exitCode: Int) -> Unit)? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        startMutex.withLock {
         runCatchingCancellable {
             coroutineContext.ensureActive()
             val startGen = stopGen.get()
@@ -376,7 +376,12 @@ class MihomoProcessManager(private val context: Context) {
                         targetFd = DIRECT_TUN_INHERITED_FD,
                     ).getOrThrow()
                     val stdoutPfd = ParcelFileDescriptor.adoptFd(res.stdoutFd)
-                    ManagedProcess.NativeFdProcess(pid = res.pid, stdoutPfd = stdoutPfd)
+                    try {
+                        ManagedProcess.NativeFdProcess(pid = res.pid, stdoutPfd = stdoutPfd)
+                    } catch (t: Throwable) {
+                        runCatching { stdoutPfd.close() }
+                        throw t
+                    }
                 } else {
                     val pb = ProcessBuilder(listOf(binary.absolutePath) + args)
                     pb.redirectErrorStream(true)
@@ -389,7 +394,9 @@ class MihomoProcessManager(private val context: Context) {
                 pidFileRef = pidFile
                 val pid = mp.pid
                 if (pid != null && pid > 1) {
-                    runCatching { pidFile.writeText(pid.toString(), Charsets.UTF_8) }
+                    runCatching {
+                        FileIoUtils.writeTextAtomic(pidFile, pid.toString(), allowCopyFallback = true)
+                    }
                 } else {
                     runCatching { pidFile.delete() }
                 }
@@ -445,6 +452,7 @@ class MihomoProcessManager(private val context: Context) {
                 }
             }
             Unit
+        }
         }
     }
 

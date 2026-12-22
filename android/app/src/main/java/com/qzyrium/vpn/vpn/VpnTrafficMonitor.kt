@@ -42,6 +42,7 @@ internal class VpnTrafficMonitor(
 
     private var socketOpenedAtMs: Long? = null
     private var accumulatedActiveMs: Long = 0L
+    private var reconnectAttempt: Int = 0
 
     val hasOpenSocket: Boolean
         get() = trafficSocket != null
@@ -71,6 +72,7 @@ internal class VpnTrafficMonitor(
             trafficSyncJob = null
             trafficReconnectJob?.cancel()
             trafficReconnectJob = null
+            reconnectAttempt = 0
             flushActiveWindowLocked()
             prev = trafficSocket
             trafficSocket = null
@@ -109,15 +111,16 @@ internal class VpnTrafficMonitor(
             flushActiveWindowLocked()
             prev = trafficSocket
             trafficSocket = null
-            val nowMs = clockMs()
-            socketOpenedAtMs = nowMs
-            trafficSocket = openStream(
+            val ws = openStream(
                 { ws: WebSocket, sample: TrafficSample ->
                     if (ws !== trafficSocket) return@openStream
                     if (!isConnected()) return@openStream
                     if (!isUiActive()) {
                         close("UI backgrounded")
                         return@openStream
+                    }
+                    synchronized(trafficSocketLock) {
+                        reconnectAttempt = 0
                     }
                     val cur = currentTraffic()
                     publishTraffic(
@@ -137,8 +140,11 @@ internal class VpnTrafficMonitor(
                         trafficSocket = null
                         if (isUiActive() && isCoreConnected()) {
                             trafficReconnectJob?.cancel()
+                            val attempt = reconnectAttempt
+                            reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(4)
+                            val backoffMs = (2000L shl attempt).coerceAtMost(30_000L)
                             trafficReconnectJob = scope.launch {
-                                delay(2000L)
+                                delay(backoffMs)
                                 if (isActive && isUiActive() && isCoreConnected()) {
                                     open()
                                 }
@@ -147,6 +153,8 @@ internal class VpnTrafficMonitor(
                     }
                 },
             )
+            trafficSocket = ws
+            socketOpenedAtMs = clockMs()
         }
         prev?.close(1000, "Reopening")
     }

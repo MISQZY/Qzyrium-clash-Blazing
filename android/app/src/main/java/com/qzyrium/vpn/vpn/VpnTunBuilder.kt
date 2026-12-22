@@ -129,9 +129,10 @@ internal object VpnTunBuilder {
                     // route back into tun0 while protected outbound sockets bypass via VpnService.protect().
                     runCatching { builder.addAllowedApplication(packageName) }
                 }
-            } else if (excludeSelf) {
-                // No valid installed apps added -> fallback to excluding self so VPN never loops.
-                runCatching { builder.addDisallowedApplication(packageName) }
+            } else {
+                // Fail closed instead of silently tunneling all device apps when none of the
+                // selected split-tunnel packages are installed or allowed.
+                error("None of the selected split-tunnel applications are available")
             }
         } else {
             for (pkg in filterPlan.disallowPackages) {

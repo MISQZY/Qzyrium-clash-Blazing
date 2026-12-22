@@ -628,10 +628,11 @@ class QzyriumVpnService : VpnService() {
 
     override fun onRevoke() {
         isStopping.set(true)
-        val myGen = transitionGen.incrementAndGet()
+        transitionGen.incrementAndGet()
         cancelCrashRecovery()
         activeTransitionJob?.cancel()
-        // Synchronously reset state & tile before super.onRevoke() -> stopSelf() -> onDestroy() cancels scope.
+        crashRetryCount = 0
+        // Synchronously reset state, tile & foreground notification before super.onRevoke() -> stopSelf() -> onDestroy().
         val cur = _snapshot.value
         if (cur.state != VpnConnectionState.DISCONNECTED) {
             publishTraffic(VpnTrafficSnapshot())
@@ -644,12 +645,8 @@ class QzyriumVpnService : VpnService() {
             )
             QzyriumTileService.requestTileSync(applicationContext)
         }
-        activeTransitionJob = scope.launch {
-            lifecycleMutex.withLock {
-                crashRetryCount = 0
-                stopTunnelLocked(stopSelfService = true, expectedGen = myGen, stopStartId = latestStartId)
-            }
-        }
+        appendLog("info", "Qzyrium VPN stopped", "app")
+        stopForeground(STOP_FOREGROUND_REMOVE)
         super.onRevoke()
     }
 
@@ -1320,7 +1317,7 @@ class QzyriumVpnService : VpnService() {
                     } else {
                         null
                     }
-                    val restartResult: Result<Unit> = if (wantDirectTun) {
+                    val (restartResult, usedDirectTun): Pair<Result<Unit>, Boolean> = if (wantDirectTun) {
                         val directRes = if (existingDirectPfd != null) {
                             val needProtect = activeDirectTunStack != TunStack.GVISOR
                             val serverRes: Result<VpnProtectServer?> = if (needProtect) {
@@ -1396,33 +1393,37 @@ class QzyriumVpnService : VpnService() {
                             )
                         }
                         if (directRes.isSuccess) {
-                            directRes
+                            directRes to true
                         } else {
                             val err = directRes.exceptionOrNull()
                             if (err is CancellationException) throw err
+                            activeTunEngineName = ""
                             stopProtectServerLocked()
                             appendLog(
                                 "warning",
                                 "Direct Mihomo TUN restart failed (${err?.message}); falling back to HevTunBridge",
                                 "app",
                             )
-                            startMihomoAndAwaitControllerLocked(
+                            val hevRes = startMihomoAndAwaitControllerLocked(
                                 yaml = yaml,
                                 settings = settings,
                                 customRules = profile.customRules,
                                 expectedGen = expectedGen,
                                 directTunFd = null,
                             )
+                            hevRes to false
                         }
                     } else {
+                        activeTunEngineName = ""
                         stopProtectServerLocked()
-                        startMihomoAndAwaitControllerLocked(
+                        val hevRes = startMihomoAndAwaitControllerLocked(
                             yaml = yaml,
                             settings = settings,
                             customRules = profile.customRules,
                             expectedGen = expectedGen,
                             directTunFd = null,
                         )
+                        hevRes to false
                     }
                     if (restartResult.isSuccess) {
                         if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
@@ -1431,7 +1432,7 @@ class QzyriumVpnService : VpnService() {
                             return@withLock
                         }
                         if (settings.enableTun) {
-                            val usingDirect = activeTunEngineName.startsWith("direct-tun") && synchronized(tunLock) {
+                            val usingDirect = usedDirectTun && synchronized(tunLock) {
                                 vpnInterface != null && !HevTunBridge.isRunning
                             }
                             if (!usingDirect) {

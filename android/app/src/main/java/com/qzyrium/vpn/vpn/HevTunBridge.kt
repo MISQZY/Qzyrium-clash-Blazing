@@ -1,6 +1,7 @@
 package com.qzyrium.vpn.vpn
 
 import com.qzyrium.vpn.core.AppConstants
+import com.qzyrium.vpn.core.FileIoUtils
 import hev.htproxy.TProxyService
 import java.io.File
 
@@ -67,7 +68,7 @@ object HevTunBridge {
         return runCatching {
             runDir.mkdirs()
             val configFile = File(runDir, "hev-tun.yaml")
-            configFile.writeText(cfg, Charsets.UTF_8)
+            FileIoUtils.writeTextAtomic(configFile, cfg, allowCopyFallback = true)
             val started = TProxyService.TProxyStartService(configFile.absolutePath, tunFd)
             isRunning = started
             started
