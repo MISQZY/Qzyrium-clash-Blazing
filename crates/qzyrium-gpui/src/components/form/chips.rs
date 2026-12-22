@@ -25,6 +25,7 @@ fn checkbox_chip_inner(
     let hover_fg = p.foreground;
     div()
         .id(id)
+        .flex_shrink_0()
         .px(px(if compact { 9.0 } else { 11.0 }))
         .py(px(if compact { 5.0 } else { 6.0 }))
         .rounded(px(if compact { 8.0 } else { 10.0 }))
@@ -114,6 +115,8 @@ pub fn mode_card(
     let hover_fg = p.foreground;
     div()
         .id(id)
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(8.0))
@@ -169,6 +172,8 @@ pub fn popover_menu_item(
     };
     div()
         .id(id)
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(10.0))
         .py(px(7.0))
         .rounded(px(8.0))
@@ -199,6 +204,7 @@ pub fn accent_chip(
     let hover_fg = p.foreground;
     div()
         .id(id)
+        .flex_shrink_0()
         .px(px(12.0))
         .py(px(6.0))
         .rounded(px(10.0))
@@ -237,11 +243,15 @@ pub fn pill_choice_row(
 ) -> Div {
     let on_select = Rc::new(on_select);
     div()
+        .min_w(px(0.0))
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(8.0))
         .child(
             div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_xs()
                 .text_color(p.muted_foreground)
                 .child(format!("{label}:")),
@@ -251,6 +261,8 @@ pub fn pill_choice_row(
             let on_select = on_select.clone();
             div()
                 .id(gpui::SharedString::from(format!("{id_prefix}-{val}")))
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .px(px(12.0))
                 .py(px(6.0))
                 .rounded(px(10.0))

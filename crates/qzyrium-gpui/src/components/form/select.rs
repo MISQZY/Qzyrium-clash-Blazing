@@ -73,13 +73,19 @@ fn attach_select_menu<T: Clone + 'static>(
     row_prefix: &'static str,
     items: Vec<(T, String, Option<&'static str>, bool)>,
     menu_min_w: Pixels,
+    menu_max_w: Option<Pixels>,
     menu_max_h: Pixels,
     scrollable: bool,
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_select = Rc::new(on_select);
-    btn.dropdown_menu(move |mut menu, _, _| {
-        menu = menu.min_w(menu_min_w).max_h(menu_max_h);
+    btn.dropdown_menu(move |mut menu, window, _| {
+        let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
+            .clamp(160.0, f32::from(menu_max_h).max(160.0)));
+        menu = menu.min_w(menu_min_w).max_h(clamped_h);
+        if let Some(mw) = menu_max_w {
+            menu = menu.max_w(mw);
+        }
         if scrollable {
             menu = menu.scrollable(true);
         }
@@ -187,6 +193,8 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
         build: move |colors, cx| {
             let btn = tonal_select_button(id, colors, false, cx)
                 .w(px(220.))
+                .max_w_full()
+                .flex_shrink_0()
                 .h(px(32.))
                 .px(px(10.))
                 .dropdown_caret(true)
@@ -217,7 +225,7 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
                                 .child(trigger_label),
                         ),
                 );
-            attach_select_menu(btn, id, menu_items, px(240.), px(340.), true, on_change)
+            attach_select_menu(btn, id, menu_items, px(240.), Some(px(340.)), px(340.), true, on_change)
                 .into_any_element()
         },
     }
@@ -282,6 +290,7 @@ pub struct SelectConfig {
     pub min_width: Option<Pixels>,
     pub height: Pixels,
     pub menu_min_w: Pixels,
+    pub menu_max_w: Option<Pixels>,
     pub menu_max_h: Pixels,
     pub scrollable: bool,
     pub disabled: bool,
@@ -295,6 +304,7 @@ impl Default for SelectConfig {
             min_width: None,
             height: px(32.0),
             menu_min_w: px(160.0),
+            menu_max_w: Some(px(340.0)),
             menu_max_h: px(280.0),
             scrollable: true,
             disabled: false,
@@ -354,8 +364,8 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
                         .child(label),
                 );
             let btn = match cfg.width {
-                Some(w) => btn.w(w).flex_shrink_0(),
-                None if cfg.min_width.is_some() => btn.flex_shrink_0(),
+                Some(w) => btn.w(w).max_w_full().flex_shrink_0(),
+                None if cfg.min_width.is_some() => btn.max_w_full().flex_shrink_0(),
                 None => btn.w_full(),
             };
             let btn = match cfg.min_width {
@@ -370,6 +380,7 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
                 row_prefix,
                 menu_items,
                 cfg.menu_min_w,
+                cfg.menu_max_w,
                 cfg.menu_max_h,
                 cfg.scrollable,
                 on_select,
@@ -415,8 +426,8 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
                 .px(px(10.))
                 .dropdown_caret(true);
             let btn = match cfg.width {
-                Some(w) => btn.w(w).flex_shrink_0(),
-                None if cfg.min_width.is_some() => btn.flex_shrink_0(),
+                Some(w) => btn.w(w).max_w_full().flex_shrink_0(),
+                None if cfg.min_width.is_some() => btn.max_w_full().flex_shrink_0(),
                 None => btn.w_full(),
             };
             let btn = match cfg.min_width {
@@ -436,8 +447,13 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
             if cfg.disabled {
                 return btn.disabled(true).into_any_element();
             }
-            btn.dropdown_menu(move |mut menu, _, _| {
-                menu = menu.min_w(cfg.menu_min_w).max_h(cfg.menu_max_h);
+            btn.dropdown_menu(move |mut menu, window, _| {
+                let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
+                    .clamp(160.0, f32::from(cfg.menu_max_h).max(160.0)));
+                menu = menu.min_w(cfg.menu_min_w).max_h(clamped_h);
+                if let Some(mw) = cfg.menu_max_w {
+                    menu = menu.max_w(mw);
+                }
                 if cfg.scrollable {
                     menu = menu.scrollable(true);
                 }
@@ -450,9 +466,12 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
                             div()
+                                .flex_1()
+                                .w_full()
                                 .flex()
                                 .items_center()
                                 .min_w(px(0.))
+                                .overflow_hidden()
                                 .text_xs()
                                 .child(render_emoji_text(&item_label, &emoji_item, 13.0))
                         })

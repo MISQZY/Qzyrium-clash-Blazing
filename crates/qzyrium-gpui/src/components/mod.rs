@@ -87,7 +87,11 @@ pub fn render_emoji_text(
                         .object_fit(ObjectFit::Contain),
                 );
             } else {
-                row = row.child(qzyrium_core::converter::flag_code(&seg).unwrap_or(seg));
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .child(qzyrium_core::converter::flag_code(&seg).unwrap_or(seg)),
+                );
             }
         } else {
             row = row.child(div().min_w(px(0.)).truncate().child(seg));
@@ -106,6 +110,55 @@ pub fn flag_text(text: &str) -> gpui::AnyElement {
         return text.to_owned().into_any_element();
     }
     render_emoji_text(text, &HashMap::new(), 13.0).into_any_element()
+}
+
+/// Multi-line wrapping variant of `flag_text` so messages/errors containing flags
+/// wrap naturally instead of collapsing onto a single clipped line.
+pub fn flag_text_wrap(text: &str) -> gpui::AnyElement {
+    if !has_flag(text) {
+        return text.to_owned().into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .min_w(px(0.0))
+        .max_w_full()
+        .gap(px(2.0))
+        .children(text.lines().map(|line| {
+            if !has_flag(line) {
+                return div()
+                    .min_w(px(0.0))
+                    .max_w_full()
+                    .whitespace_normal()
+                    .child(line.to_owned())
+                    .into_any_element();
+            }
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .min_w(px(0.0))
+                .max_w_full()
+                .gap_x(px(4.0))
+                .children(line.split_whitespace().map(|word| {
+                    if has_flag(word) {
+                        div()
+                            .max_w_full()
+                            .min_w(px(0.0))
+                            .child(flag_text(word))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .min_w(px(0.0))
+                            .max_w_full()
+                            .whitespace_normal()
+                            .child(word.to_owned())
+                            .into_any_element()
+                    }
+                }))
+                .into_any_element()
+        }))
+        .into_any_element()
 }
 
 /// Invisible overlay probe that records its parent element's exact window bounds
@@ -197,11 +250,33 @@ pub fn modal_backdrop(
     closing_id: Option<&str>,
     panel: impl IntoElement + Styled + 'static,
 ) -> Stateful<gpui::Div> {
+    modal_backdrop_at(id, closing_id, 0.0, panel)
+}
+
+/// Root-level modal backdrop that starts below the 37px TitleBar so window controls stay accessible.
+pub fn root_modal_backdrop(
+    id: &'static str,
+    closing_id: Option<&str>,
+    panel: impl IntoElement + Styled + 'static,
+) -> Stateful<gpui::Div> {
+    modal_backdrop_at(id, closing_id, 37.0, panel)
+}
+
+fn modal_backdrop_at(
+    id: &'static str,
+    closing_id: Option<&str>,
+    top_inset: f32,
+    panel: impl IntoElement + Styled + 'static,
+) -> Stateful<gpui::Div> {
     let closing = closing_id == Some(id);
     div()
         .id(id)
         .absolute()
-        .inset_0()
+        .top(px(top_inset))
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .overflow_hidden()
         .occlude()
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -880,6 +955,8 @@ pub fn empty_state(
 ) -> Div {
     div()
         .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
         .size_full()
         .flex()
         .flex_col()
@@ -892,6 +969,7 @@ pub fn empty_state(
                 .size(px(48.0))
                 .rounded_full()
                 .bg(p.card)
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -904,11 +982,18 @@ pub fn empty_state(
             div()
                 .text_sm()
                 .font_semibold()
+                .text_center()
                 .text_color(p.foreground)
                 .child(title.into()),
         )
         .when_some(subtitle.filter(|s| !s.is_empty()), |el, sub| {
-            el.child(div().text_xs().text_color(p.muted_foreground).child(sub))
+            el.child(
+                div()
+                    .text_xs()
+                    .text_center()
+                    .text_color(p.muted_foreground)
+                    .child(sub),
+            )
         })
         .when_some(action, |el, act| el.child(div().mt(px(4.0)).child(act)))
 }
@@ -950,10 +1035,14 @@ pub fn maybe_scroll_box(
         div()
             .id(wrap_id)
             .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .h(height)
             .occlude()
             .child(
                 inner
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
                     .h(height)
                     .pr(px(SCROLLBAR_GUTTER))
                     .overflow_y_scrollbar()
@@ -1166,17 +1255,40 @@ pub fn proxy_target_colors(p: &QzyriumPalette, proxy: &str) -> (Hsla, Hsla) {
     }
 }
 
-pub fn page_spacing(window: &Window) -> (Pixels, Pixels) {
-    let w = window.viewport_size().width;
-    if w <= px(900.) {
-        (px(18.), px(16.))
-    } else if w <= px(1440.) {
-        (px(24.), px(20.))
-    } else if w <= px(1920.) {
-        (px(28.), px(22.))
+/// Available page content size inside the titlebar (37px), workspace header (44px),
+/// and active sidebar rail (`256px` open / `64px` collapsed vertical, `48px` horizontal).
+pub fn content_viewport_size(
+    state: &crate::state::AppState,
+    window: &Window,
+) -> gpui::Size<Pixels> {
+    let vp = window.viewport_size();
+    let (sidebar_w, sidebar_h) = if state.sidebar_position.is_horizontal() {
+        (0.0, 48.0)
+    } else if state.sidebar_open {
+        (256.0, 0.0)
     } else {
-        (px(32.), px(24.))
+        (64.0, 0.0)
+    };
+    let w = (f32::from(vp.width) - sidebar_w).max(320.0);
+    let h = (f32::from(vp.height) - 37.0 - 44.0 - sidebar_h).max(240.0);
+    gpui::size(px(w), px(h))
+}
+
+/// Content-width-aware `(padding, gap)` for page containers.
+pub fn page_spacing_for(content_w: Pixels) -> (Pixels, Pixels) {
+    if content_w <= px(720.) {
+        (px(16.), px(14.))
+    } else if content_w <= px(1180.) {
+        (px(22.), px(18.))
+    } else if content_w <= px(1660.) {
+        (px(26.), px(20.))
+    } else {
+        (px(30.), px(22.))
     }
+}
+
+pub fn page_spacing(window: &Window) -> (Pixels, Pixels) {
+    page_spacing_for(window.viewport_size().width)
 }
 
 /// Render a label whose container width stays locked to the widest variant string

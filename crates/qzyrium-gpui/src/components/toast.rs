@@ -88,17 +88,35 @@ pub fn render_toasts(
         return div().into_any_element();
     }
     let p = cx.palette().clone();
-    let toasts = state_entity.read(cx).toasts.clone();
+    let (toasts, sidebar_pos, sidebar_open) = {
+        let s = state_entity.read(cx);
+        (s.toasts.clone(), s.sidebar_position, s.sidebar_open)
+    };
+    let bottom_offset = if sidebar_pos == crate::state::SidebarPosition::Bottom {
+        64.0
+    } else {
+        16.0
+    };
+    let right_offset = if sidebar_pos == crate::state::SidebarPosition::Right {
+        if sidebar_open { 272.0 } else { 80.0 }
+    } else {
+        16.0
+    };
+    let max_stack_h = (f32::from(window.viewport_size().height) - 37.0 - bottom_offset - 16.0)
+        .max(180.0);
 
     div()
         .absolute()
-        .bottom(px(16.0))
-        .right(px(16.0))
+        .bottom(px(bottom_offset))
+        .right(px(right_offset))
+        .max_h(px(max_stack_h))
+        .overflow_hidden()
         .flex()
         .flex_col()
+        .justify_end()
         .gap(px(8.0))
         .w(px(384.0))
-        .max_w(window.viewport_size().width - px(32.0))
+        .max_w(window.viewport_size().width - px(right_offset + 16.0))
         .children(toasts.into_iter().map(|toast| {
             let (accent, icon_name) = match toast.kind {
                 ToastKind::Success => (p.success, "circle-check"),
@@ -253,7 +271,13 @@ pub fn render_toasts(
                         .font_semibold()
                         .text_color(accent)
                         .child(lucide_icon(icon_name, px(16.0), accent))
-                        .child(crate::components::flag_text(&title)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .child(crate::components::flag_text(&title)),
+                        ),
                 )
                 .child(
                     div()
@@ -286,7 +310,7 @@ pub fn render_toasts(
                                 .line_height(px(19.5))
                                 .text_color(p.foreground)
                                 .when(long, |el| el.line_clamp(2).overflow_hidden())
-                                .child(crate::components::flag_text(&message)),
+                                .child(crate::components::flag_text_wrap(&message)),
                         )
                     },
                 )
@@ -299,6 +323,8 @@ pub fn render_toasts(
                             .max(1);
                         let content = div()
                             .w_full()
+                            .min_w(px(0.0))
+                            .overflow_x_hidden()
                             .p(px(8.0))
                             .rounded(px(8.0))
                             .bg(super::tonal_well_bg(&p))
@@ -306,7 +332,7 @@ pub fn render_toasts(
                             .line_height(px(17.875))
                             .font_family(crate::theme::mono_font(cx))
                             .text_color(p.foreground)
-                            .child(crate::components::flag_text(det));
+                            .child(crate::components::flag_text_wrap(det));
                         let det_box = maybe_scroll_box(
                             ("toast-details-wrap", tid as usize),
                             ("toast-details", tid as usize),

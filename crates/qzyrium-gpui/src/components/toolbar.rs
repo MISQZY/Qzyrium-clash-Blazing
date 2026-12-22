@@ -228,6 +228,8 @@ pub fn search_toolbar(
         )
         .child(
             div()
+                .min_w(px(0.0))
+                .max_w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()

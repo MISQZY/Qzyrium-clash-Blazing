@@ -308,8 +308,7 @@ fn render_sidebar_toggle(frame: &SidebarFrame, _window: &mut Window, cx: &mut Ap
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .opacity(frame.label_alpha)
                             .child(collapse_label),
                     )
@@ -398,8 +397,7 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .opacity(frame.label_alpha)
                     .child(dl_label),
             )
@@ -453,6 +451,7 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
         let fg = if active { p.primary } else { p.muted_foreground };
         div()
             .id(id)
+            .flex_shrink_0()
             .when(busy, |b| b.opacity(0.5))
             .flex()
             .items_center()
@@ -504,6 +503,9 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
             div()
                 .id("sidebar-vpn-status")
                 .flex()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
                 .items_center()
                 .gap(px(8.0))
                 .min_h(px(36.0))
@@ -516,12 +518,13 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                 .when(frame.show_labels && !frame.compact_vertical, |b| {
                     b.child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .text_size(px(11.0))
                             .line_height(px(14.0))
                             .text_color(p.muted_foreground)
                             .max_w(px(115.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .opacity(frame.label_alpha)
                             .child(status_text),
                     )
@@ -532,12 +535,12 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
             div()
                 .relative()
                 .flex()
+                .flex_shrink_0()
                 .gap(px(2.0))
                 .p(px(3.0))
                 .rounded(px(9.0))
                 .bg(super::tonal_track_bg(p))
                 .when(frame.compact_vertical, |r| r.flex_col())
-                .relative()
                 .child(tour_target_probe("routing", frame.tour_open))
                 .when(rule_active || global_active, |r| {
                     let vertical = frame.compact_vertical;
@@ -699,8 +702,7 @@ pub fn render_sidebar(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .truncate()
                         .opacity(label_alpha)
                         .child(label),
                 )
@@ -760,7 +762,7 @@ pub fn render_sidebar(
                     if is_horizontal {
                         nav.flex_row().items_center().gap(px(8.0))
                     } else {
-                        nav.flex_col().pt(px(8.0)).pb(px(12.0))
+                        nav.flex_col().pt(px(8.0)).pb(px(12.0)).overflow_y_scroll()
                     }
                 })
                 .child(

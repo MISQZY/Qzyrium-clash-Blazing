@@ -19,6 +19,7 @@ pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, 
     div()
         .w(width)
         .max_w_full()
+        .max_h_full()
         .overflow_hidden()
         .p(pad)
         .rounded(px(r))
@@ -32,18 +33,22 @@ pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, 
 }
 
 /// Large responsive viewport-sized modal card for YAML / diff viewers and editors.
+pub fn large_dialog_card_for(p: &QzyriumPalette, content_size: gpui::Size<Pixels>) -> Div {
+    let pad = if content_size.width < px(640.0) {
+        16.0
+    } else {
+        20.0
+    };
+    dialog_card(p, px(1152.0), 14.0, px(pad), px(12.0))
+        .w_full()
+        .max_w(px(1152.0))
+        .h_full()
+        .max_h(px(900.0))
+}
+
+/// Large responsive viewport-sized modal card using the window viewport size.
 pub fn large_dialog_card(p: &QzyriumPalette, window: &Window) -> Div {
-    let vw = window.viewport_size().width;
-    let vh = window.viewport_size().height;
-    dialog_card(
-        p,
-        (vw * 0.96).min(px(1152.0)),
-        14.0,
-        px(if vw < px(640.0) { 16.0 } else { 20.0 }),
-        px(12.0),
-    )
-    .h(vh * 0.92)
-    .max_h_full()
+    large_dialog_card_for(p, window.viewport_size())
 }
 
 /// Borderless circular ghost modal close (`X`) button matching Android `QzyriumIconButton`.
@@ -72,6 +77,7 @@ pub fn dialog_close_btn(
 /// Modal header row with left title element and right action bar.
 pub fn dialog_header(title: impl IntoElement, actions: impl IntoElement) -> Div {
     div()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_between()
@@ -255,6 +261,8 @@ pub fn discard_confirm_footer_controls(
 ) -> [AnyElement; 3] {
     [
         div()
+            .min_w(px(0.0))
+            .max_w_full()
             .px(px(10.0))
             .py(px(6.0))
             .rounded(px(10.0))
@@ -266,7 +274,7 @@ pub fn discard_confirm_footer_controls(
             .font_medium()
             .text_color(p.warning)
             .child(lucide_icon("triangle-alert", px(13.0), p.warning))
-            .child(warning_label.into())
+            .child(div().flex_1().min_w(px(0.0)).child(warning_label.into()))
             .into_any_element(),
         dialog_action_btn(p, keep_id, keep_label, DialogBtnTone::Secondary, on_keep)
             .into_any_element(),

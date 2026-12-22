@@ -273,7 +273,10 @@ fn render_tour_card(
         // Title & description
         .child(
             div()
-                .flex_shrink_0()
+                .id("tour-card-body")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -287,7 +290,7 @@ fn render_tour_card(
                 )
                 .child(
                     div()
-                        .min_h(px(117.0))
+                        .min_h(px(104.0))
                         .text_xs()
                         .line_height(px(19.5))
                         .text_color(p.muted_foreground)
@@ -561,9 +564,9 @@ pub fn render_tour_overlay(
         });
 
     let card_w = (win_w - 24.0).clamp(1.0, 360.0);
-    // Two borders, padding, counter, title, six 19.5px lines, progress, controls and gaps.
+    // Two borders, padding, counter, title, description, progress, controls and gaps.
     let max_height = (win_h - titlebar_bottom - 24.0).max(1.0);
-    let card_h = 300.0_f32.min(max_height);
+    let card_h = 336.0_f32.min(max_height);
     let min_top = titlebar_bottom + 12.0;
     let clamp_x = |v: f32| v.clamp(12.0, (win_w - card_w - 12.0).max(12.0));
     let clamp_y = |v: f32| v.clamp(min_top, (win_h - card_h - 12.0).max(min_top));
@@ -648,7 +651,7 @@ pub fn render_tour_overlay(
     let card_box = move_tour_box(window, cx, "tour-card-motion", card_box);
     let mascot_box = mascot_box.map(|b| move_tour_box(window, cx, "tour-mascot-motion", b));
     let spotlight = target_box.map(|b| move_tour_box(window, cx, "tour-spotlight-motion", b));
-    let card_el = render_tour_card(&p, &state_entity, idx, card_w, max_height, &mascot_name, cx);
+    let card_el = render_tour_card(&p, &state_entity, idx, card_w, card_h, &mascot_name, cx);
 
     // Full-viewport overlay starting below TitleBar (y = 37px) so window controls stay usable,
     // painting a 4-quadrant dimmed cutout around the live target bounds + glowing 2px primary ring.

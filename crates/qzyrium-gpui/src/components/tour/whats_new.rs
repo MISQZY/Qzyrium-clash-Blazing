@@ -3,7 +3,7 @@
 use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
 };
-use crate::components::{app_tooltip, lucide_icon, modal_backdrop};
+use crate::components::{app_tooltip, lucide_icon, root_modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::ActiveQzyriumPalette;
@@ -37,12 +37,12 @@ pub fn render_whats_new_dialog(
     let current_ver = state_entity.read(cx).services.app_version.clone();
     let has_releases = !releases.is_empty();
 
-    modal_backdrop(
+    root_modal_backdrop(
         "whats-new-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(540.0), 14.0, px(22.0), px(14.0))
             .id("whats-new-modal")
-            .max_h((window.viewport_size().height - px(32.0)).min(px(580.0)))
+            .max_h((window.viewport_size().height - px(69.0)).min(px(580.0)))
             .child(dialog_header(
                 div()
                     .flex()
@@ -184,7 +184,7 @@ pub fn render_smart_clipboard_banner(
         .id("smart-clipboard-banner")
         .absolute()
         .bottom(px(20.0))
-        .right(px(20.0))
+        .left(px(20.0))
         .w_full()
         .max_w(px(360.0))
         .occlude()
@@ -211,6 +211,7 @@ pub fn render_smart_clipboard_banner(
                         .text_xs()
                         .font_semibold()
                         .text_color(p.foreground)
+                        .truncate()
                         .child(title_lbl),
                 )
                 .child(
@@ -218,8 +219,7 @@ pub fn render_smart_clipboard_banner(
                         .text_size(px(10.5))
                         .font_family(crate::theme::mono_font(cx))
                         .text_color(p.muted_foreground)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .truncate()
                         .child(short),
                 ),
         )

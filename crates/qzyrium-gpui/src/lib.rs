@@ -251,11 +251,12 @@ impl Render for QzyriumRootView {
         let st_header_refresh = self.state.clone();
 
         // 44px Workspace Header Bar matching Electron `.workspace-header` 1-to-1
+        let content_w = components::content_viewport_size(self.state.read(cx), window).width;
         let workspace_header = div()
             .relative()
             .h(px(44.0))
             .flex_shrink_0()
-            .px(components::page_spacing(window).0)
+            .px(components::page_spacing_for(content_w).0)
             .gap(px(12.))
             .bg(p.background)
             .border_b_1()
@@ -336,11 +337,17 @@ impl Render for QzyriumRootView {
                     } else {
                         lucide_icon("tabler/files", px(14.), p.muted_foreground).into_any_element()
                     })
-                    .child(components::render_emoji_text(
-                        &profile_label,
-                        &self.state.read(cx).emoji_paths,
-                        13.,
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .child(components::render_emoji_text(
+                                &profile_label,
+                                &self.state.read(cx).emoji_paths,
+                                13.,
+                            )),
+                    )
                     .child({
                         let is_just_updated_active = refresh_id.as_deref().is_some_and(|id| {
                             self.state
@@ -392,6 +399,7 @@ impl Render for QzyriumRootView {
             div()
                 .relative()
                 .flex_shrink_0()
+                .min_h(px(0.0))
                 .child(sidebar_el)
                 .when(page_modal_open, |sb| {
                     sb.child(components::dialog::modal_guard(
