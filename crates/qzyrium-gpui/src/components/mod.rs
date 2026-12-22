@@ -323,16 +323,12 @@ pub fn lucide_icon(name: &str, size: Pixels, color: Hsla) -> impl IntoElement {
         .text_color(color)
 }
 
-/// Exact Electron shadcn/ui `Switch` (`36x20px` pill with `16px` thumb).
+/// Clean borderless switch matching Android `DesktopSwitch` (`36x20px` pill, `16px` thumb).
 pub fn render_switch_visual(checked: bool, p: &QzyriumPalette) -> impl IntoElement {
     SwitchVisual {
         checked,
-        track: [crate::theme::mix_hsla(p.muted, 0.72, p.border), p.primary],
-        border: [p.border, p.primary],
-        thumb: [
-            crate::theme::mix_hsla(p.foreground, 0.88, p.card),
-            p.primary_foreground,
-        ],
+        track: [p.muted, p.primary],
+        thumb: [p.muted_foreground, p.primary_foreground],
     }
 }
 
@@ -340,7 +336,6 @@ pub fn render_switch_visual(checked: bool, p: &QzyriumPalette) -> impl IntoEleme
 struct SwitchVisual {
     checked: bool,
     track: [Hsla; 2],
-    border: [Hsla; 2],
     thumb: [Hsla; 2],
 }
 
@@ -368,12 +363,6 @@ impl RenderOnce for SwitchVisual {
             .h(px(20.))
             .rounded_full()
             .flex_shrink_0()
-            .border_1()
-            .border_color(crate::theme::mix_hsla(
-                self.border[1],
-                progress,
-                self.border[0],
-            ))
             .bg(crate::theme::mix_hsla(
                 self.track[1],
                 progress,
@@ -385,13 +374,12 @@ impl RenderOnce for SwitchVisual {
                 div()
                     .size(px(16.))
                     .rounded_full()
-                    .shadow_md()
                     .bg(crate::theme::mix_hsla(
                         self.thumb[1],
                         progress,
                         self.thumb[0],
                     ))
-                    .ml(px(1. + 16. * progress)),
+                    .ml(px(2. + 16. * progress)),
             )
     }
 }
@@ -438,11 +426,8 @@ pub fn render_checkbox_visual_sized(
     CheckboxVisual {
         checked,
         box_px,
-        bg: [crate::theme::mix_hsla(p.muted, 0.50, p.card), p.primary],
-        border: [
-            crate::theme::mix_hsla(p.foreground, 0.26, p.border),
-            p.primary,
-        ],
+        bg: [p.muted.opacity(0.75), p.primary],
+        border: [p.border.opacity(0.7), p.primary],
         check: p.primary_foreground,
     }
 }
@@ -474,7 +459,7 @@ impl RenderOnce for CheckboxVisual {
         if progress != target {
             window.request_animation_frame();
         }
-        let radius = if self.box_px <= 14.5 { 3.5 } else { 4.0 };
+        let radius = if self.box_px <= 14.5 { 4.0 } else { 5.0 };
         let draw = ((progress - 0.12) / 0.88).clamp(0.0, 1.0);
         let alpha = (progress * 1.4).clamp(0.0, 1.0);
         let check_color = self.check;
@@ -901,11 +886,11 @@ pub fn empty_state(
             div()
                 .size(px(48.0))
                 .rounded_full()
-                .bg(p.muted.opacity(0.6))
+                .bg(p.card)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(lucide_icon(icon, px(24.0), p.muted_foreground))
+                .child(lucide_icon(icon, px(22.0), p.muted_foreground))
                 .into_any_element()
         } else {
             lucide_icon(icon, px(32.0), p.muted_foreground).into_any_element()
@@ -1010,7 +995,7 @@ impl From<(Hsla, Hsla)> for BadgeTone {
     }
 }
 
-/// Compact inline pill badge accepting any `IntoElement` child (e.g. `flag_text` or `render_emoji_text`).
+/// Compact borderless inline pill badge accepting any `IntoElement` child.
 pub fn badge_pill_el(
     p: &QzyriumPalette,
     child: impl IntoElement,
@@ -1018,19 +1003,19 @@ pub fn badge_pill_el(
     monospace: bool,
 ) -> Div {
     let (bg, fg) = match tone {
-        BadgeTone::Muted => (p.muted, p.foreground),
-        BadgeTone::MutedSubtle => (p.muted, p.muted_foreground),
+        BadgeTone::Muted => (p.muted.opacity(0.75), p.foreground),
+        BadgeTone::MutedSubtle => (p.muted.opacity(0.75), p.muted_foreground),
         BadgeTone::Primary => (p.primary.opacity(0.14), p.primary),
-        BadgeTone::Success => (p.success.opacity(0.15), p.success),
-        BadgeTone::Warning => (p.warning.opacity(0.15), p.warning),
-        BadgeTone::Destructive => (p.destructive.opacity(0.15), p.destructive),
+        BadgeTone::Success => (p.success.opacity(0.14), p.success),
+        BadgeTone::Warning => (p.warning.opacity(0.14), p.warning),
+        BadgeTone::Destructive => (p.destructive.opacity(0.14), p.destructive),
         BadgeTone::Custom(bg, fg) => (bg, fg),
     };
     div()
         .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded(px(4.0))
+        .px(px(7.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
         .bg(bg)
         .text_size(px(10.0))
         .whitespace_nowrap()
@@ -1051,13 +1036,13 @@ pub fn badge_pill(
     badge_pill_el(p, label.into(), tone, monospace)
 }
 
-/// Standard rounded card frame (`rounded(12)`, `bg(p.card)`, `border_1`, `border_color(p.border)`, vertical flex column).
+/// Clean tonal card container matching Android `QzyriumGroupedSurface` (subtle border, no shadow).
 pub fn card_frame(p: &QzyriumPalette) -> Div {
     div()
-        .rounded(px(12.0))
+        .rounded(px(14.0))
         .bg(p.card)
         .border_1()
-        .border_color(p.border)
+        .border_color(p.border.opacity(0.45))
         .flex()
         .flex_col()
 }
@@ -1076,11 +1061,11 @@ pub fn quota_health_color(p: &QzyriumPalette, state: Option<qzyrium_core::QuotaH
     }
 }
 
-/// 6px rounded subscription quota progress bar.
+/// Sleek 4px rounded subscription quota progress bar matching Android `UsageProgressBar`.
 pub fn quota_progress_bar(p: &QzyriumPalette, pct: f64, bar_color: Hsla) -> Div {
     div()
         .w_full()
-        .h(px(6.0))
+        .h(px(4.0))
         .rounded_full()
         .bg(p.muted)
         .overflow_hidden()

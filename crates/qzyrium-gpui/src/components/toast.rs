@@ -21,8 +21,8 @@ fn render_toast_countdown_canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
             let radii = Corners {
-                top_left: px(7.0),
-                top_right: px(7.0),
+                top_left: px(13.0),
+                top_right: px(13.0),
                 bottom_left: px(0.0),
                 bottom_right: px(0.0),
             };
@@ -189,20 +189,20 @@ pub fn render_toasts(
                 .flex_col()
                 .gap(px(8.0))
                 .p(px(14.0))
-                .rounded(px(8.0))
-                .bg(p.card)
+                .rounded(px(14.0))
+                .bg(p.popover)
                 .border_1()
                 .border_color(if matches!(toast.kind, ToastKind::Info) {
-                    p.border
+                    p.border.opacity(0.45)
                 } else {
-                    accent.opacity(0.40)
+                    accent.opacity(0.30)
                 })
-                .shadow_xl()
+                .shadow_lg()
                 .on_hover(move |hovered, _, cx| {
                     entity_hover.update(cx, |s, cx| s.set_toast_hovered(tid, *hovered, cx));
                 })
                 .when(show_countdown, |card| {
-                    let card_bg = p.card;
+                    let card_bg = p.popover;
                     let bar_wrap = div()
                         .absolute()
                         .top(px(0.0))
@@ -246,7 +246,7 @@ pub fn render_toasts(
                         .items_center()
                         .gap(px(6.0))
                         .border_b_1()
-                        .border_color(p.border.opacity(0.4))
+                        .border_color(p.foreground.opacity(0.06))
                         .pb(px(6.0))
                         .pr(px(28.0))
                         .text_xs()
@@ -261,10 +261,13 @@ pub fn render_toasts(
                         .absolute()
                         .top(px(10.0))
                         .right(px(10.0))
-                        .p(px(4.0))
-                        .rounded(px(6.0))
+                        .size(px(24.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.muted.opacity(0.6)))
+                        .hover(move |s| s.bg(p.muted.opacity(0.75)))
                         .on_click(move |_, _, cx| {
                             entity_close.update(cx, |s, cx| s.dismiss_toast(tid, cx));
                         })
@@ -294,10 +297,8 @@ pub fn render_toasts(
                         let content = div()
                             .w_full()
                             .p(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(p.muted.opacity(0.4))
-                            .border_1()
-                            .border_color(p.border.opacity(0.5))
+                            .rounded(px(8.0))
+                            .bg(p.muted.opacity(0.45))
                             .text_size(px(11.0))
                             .line_height(px(17.875))
                             .font_family(crate::theme::mono_font(cx))

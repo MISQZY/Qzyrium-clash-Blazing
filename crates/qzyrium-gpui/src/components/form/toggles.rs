@@ -93,14 +93,19 @@ pub fn disclosure_toggle(
     open: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let hover_bg = p.muted.opacity(0.55);
     div()
         .id(id)
         .flex()
         .items_center()
         .gap(px(5.0))
+        .px(px(6.0))
+        .py(px(3.0))
+        .rounded(px(8.0))
         .text_xs()
         .text_color(p.muted_foreground)
         .cursor_pointer()
+        .hover(move |st| st.bg(hover_bg))
         .on_click(on_click)
         .child(lucide_icon(
             if open { "chevron-down" } else { "chevron-right" },

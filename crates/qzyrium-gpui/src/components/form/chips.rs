@@ -15,26 +15,20 @@ fn checkbox_chip_inner(
     compact: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_checked_bg = p.primary.opacity(0.18);
+    let hover_checked_bg = p.primary.opacity(0.20);
     let active_checked_bg = p.primary.opacity(0.26);
-    let hover_unchecked_bg = p.muted;
-    let active_unchecked_bg = crate::theme::mix_hsla(p.muted, 0.85, p.background);
+    let hover_unchecked_bg = p.secondary.opacity(0.85);
+    let active_unchecked_bg = p.secondary;
     let hover_fg = p.foreground;
     div()
         .id(id)
-        .px(px(if compact { 8.0 } else { 10.0 }))
-        .py(px(if compact { 4.0 } else { 6.0 }))
-        .rounded(px(if compact { 6.0 } else { 7.0 }))
+        .px(px(if compact { 9.0 } else { 11.0 }))
+        .py(px(if compact { 5.0 } else { 6.0 }))
+        .rounded(px(if compact { 8.0 } else { 10.0 }))
         .bg(if checked {
-            p.primary.opacity(0.12)
+            p.primary.opacity(0.14)
         } else {
-            p.background.opacity(0.65)
-        })
-        .border_1()
-        .border_color(if checked {
-            p.primary.opacity(0.55)
-        } else {
-            p.border
+            p.secondary.opacity(0.55)
         })
         .flex()
         .items_center()
@@ -112,23 +106,16 @@ pub fn mode_card(
     } else {
         p.muted_foreground
     };
-    let p_h = p.clone();
-    let p_a = p.clone();
+    let hover_bg = p.card.opacity(0.45);
+    let hover_fg = p.foreground;
     div()
         .id(id)
         .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
-        .when(active, |el| el.bg(p.background).shadow_sm())
+        .py(px(5.0))
+        .rounded(px(8.0))
+        .when(active, |el| el.bg(p.card))
         .when(!active, |el| {
-            el.hover(move |st| {
-                st.bg(crate::theme::mix_hsla(p_h.background, 0.55, p_h.muted))
-                    .text_color(p_h.foreground)
-            })
-            .active(move |st| {
-                st.bg(crate::theme::mix_hsla(p_a.background, 0.78, p_a.muted))
-                    .text_color(p_a.foreground)
-            })
+            el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         })
         .flex()
         .items_center()
@@ -167,20 +154,20 @@ pub fn popover_menu_item(
         p.muted_foreground
     };
     let hover_bg = if destructive {
-        crate::theme::mix_hsla(p.destructive, 0.22, p.card)
+        p.destructive.opacity(0.14)
     } else {
-        p.muted
+        p.muted.opacity(0.70)
     };
     let active_bg = if destructive {
-        crate::theme::mix_hsla(p.destructive, 0.32, p.card)
+        p.destructive.opacity(0.22)
     } else {
-        crate::theme::mix_hsla(p.muted, 0.85, p.background)
+        p.muted
     };
     div()
         .id(id)
         .px(px(10.0))
         .py(px(7.0))
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -203,21 +190,19 @@ pub fn accent_chip(
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted;
-    let active_bg = crate::theme::mix_hsla(p.muted, 0.85, p.background);
+    let hover_bg = p.secondary.opacity(0.85);
+    let active_bg = p.secondary;
     let hover_fg = p.foreground;
     div()
         .id(id)
-        .px(px(10.0))
+        .px(px(12.0))
         .py(px(6.0))
-        .rounded(px(7.0))
+        .rounded(px(10.0))
         .bg(if active {
             p.primary.opacity(0.16)
         } else {
-            p.background
+            p.secondary.opacity(0.55)
         })
-        .border_1()
-        .border_color(if active { p.primary } else { p.border })
         .flex()
         .items_center()
         .whitespace_nowrap()
@@ -262,11 +247,16 @@ pub fn pill_choice_row(
             let on_select = on_select.clone();
             div()
                 .id(gpui::SharedString::from(format!("{id_prefix}-{val}")))
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .bg(if active { p.primary } else { p.muted })
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(10.0))
+                .bg(if active {
+                    p.primary
+                } else {
+                    p.secondary.opacity(0.65)
+                })
                 .text_xs()
+                .font_medium()
                 .text_color(if active {
                     p.primary_foreground
                 } else {
