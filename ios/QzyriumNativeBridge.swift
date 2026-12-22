@@ -505,6 +505,56 @@ public enum QzyriumNativeBridge {
         } ?? #"{"ok":false,"error":"Failed to fetch subscription"}"#
     }
 
+    public static func convertSubscriptionWithOptions(
+        _ input: String,
+        includeAutoGroup: Bool = true,
+        autoIntervalSecs: UInt64 = 300,
+        autoMaxCandidates: Int = 0
+    ) -> String? {
+        guard autoMaxCandidates >= 0 else { return nil }
+        return callC(input) {
+            qzyrium_convert_subscription_with_options(
+                $0,
+                includeAutoGroup,
+                autoIntervalSecs,
+                autoMaxCandidates
+            )
+        }
+    }
+
+    public static func fetchSubscriptionWithOptions(
+        url: String,
+        userAgent: String = "",
+        hwidSalt: String = "",
+        proxyUrl: String = "",
+        includeAutoGroup: Bool = true,
+        autoIntervalSecs: UInt64 = 300,
+        autoMaxCandidates: Int = 0
+    ) -> String {
+        guard autoMaxCandidates >= 0, !containsInteriorNul(url, userAgent, hwidSalt, proxyUrl) else {
+            return invalidInputJson
+        }
+        return url.withCString { cUrl in
+            userAgent.withCString { cUa in
+                hwidSalt.withCString { cSalt in
+                    proxyUrl.withCString { cProxy in
+                        takeCString(
+                            qzyrium_fetch_subscription_with_options(
+                                cUrl,
+                                cUa,
+                                cSalt,
+                                cProxy,
+                                includeAutoGroup,
+                                autoIntervalSecs,
+                                autoMaxCandidates
+                            )
+                        )
+                    }
+                }
+            }
+        } ?? #"{"ok":false,"error":"Failed to fetch subscription"}"#
+    }
+
     public static func fetchProfileLogo(url: String, cacheDir: String) -> String {
         callC(url, cacheDir, fallback: #"{"ok":false,"error":"Failed to fetch profile logo"}"#, nulFallback: invalidInputJson) {
             qzyrium_fetch_profile_logo($0, $1)

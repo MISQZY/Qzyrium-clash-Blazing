@@ -33,7 +33,10 @@ mod jni_exports {
         }
         match env.new_string(s) {
             Ok(out) => out.into_raw(),
-            Err(_) => std::ptr::null_mut(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                std::ptr::null_mut()
+            }
         }
     }
 
@@ -372,8 +375,8 @@ mod jni_exports {
     ) -> jstring {
         jni_catch_string!(env, {
             let raw = jni_req_str!(env, input);
-            let interval = u64::try_from(auto_interval_secs).unwrap_or(600);
-            let max_nodes = usize::try_from(auto_max_candidates).unwrap_or(0);
+            let interval = u64::try_from(auto_interval_secs).ok()?;
+            let max_nodes = usize::try_from(auto_max_candidates).ok()?;
             bridge_convert_subscription_with_options(
                 &raw,
                 include_auto_group != 0,
@@ -404,8 +407,8 @@ mod jni_exports {
             let ua = jni_str_arg!(env, user_agent);
             let salt = jni_str_arg!(env, hwid_salt);
             let proxy = jni_str_arg!(env, proxy_url);
-            let interval = u64::try_from(auto_interval_secs).unwrap_or(600);
-            let max_nodes = usize::try_from(auto_max_candidates).unwrap_or(0);
+            let interval = u64::try_from(auto_interval_secs).ok()?;
+            let max_nodes = usize::try_from(auto_max_candidates).ok()?;
             Some(bridge_fetch_subscription_with_options(
                 &u,
                 &ua,
@@ -431,7 +434,7 @@ mod jni_exports {
         jni_catch_string!(env, {
             let node = jni_str_arg!(env, node_name);
             let targets = jni_str_arg!(env, targets_json);
-            let port = u16::try_from(mixed_port).unwrap_or(0);
+            let port = u16::try_from(mixed_port).ok().filter(|&p| p > 0)?;
             Some(bridge_run_service_checks_result(port, &node, &targets))
         })
     }

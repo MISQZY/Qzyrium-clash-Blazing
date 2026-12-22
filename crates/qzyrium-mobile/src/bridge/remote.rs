@@ -26,7 +26,7 @@ fn subscription_err_json(msg: &str, security_policy: bool) -> String {
     }
 }
 
-pub(super) fn parse_local_proxy_port(proxy_url: &str) -> Result<Option<u16>, String> {
+fn parse_local_proxy_endpoint(proxy_url: &str) -> Result<Option<(String, u16)>, String> {
     let trimmed = proxy_url.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -38,7 +38,7 @@ pub(super) fn parse_local_proxy_port(proxy_url: &str) -> Result<Option<u16>, Str
         if port == 0 {
             return Err("Invalid local proxy port: 0".to_string());
         }
-        return Ok(Some(port));
+        return Ok(Some(("127.0.0.1".to_string(), port)));
     }
     let parsed = Url::parse(trimmed).map_err(|e| format!("Invalid local proxy URL: {e}"))?;
     if parsed.scheme() != "http" {
@@ -58,11 +58,21 @@ pub(super) fn parse_local_proxy_port(proxy_url: &str) -> Result<Option<u16>, Str
         .port()
         .filter(|&p| p != 0)
         .ok_or_else(|| "Local proxy URL must specify a non-zero port".to_string())?;
-    Ok(Some(port))
+    Ok(Some((host, port)))
+}
+
+pub(super) fn parse_local_proxy_port(proxy_url: &str) -> Result<Option<u16>, String> {
+    Ok(parse_local_proxy_endpoint(proxy_url)?.map(|(_, p)| p))
 }
 
 pub(super) fn normalize_local_proxy_url(proxy_url: &str) -> Result<Option<String>, String> {
-    Ok(parse_local_proxy_port(proxy_url)?.map(|port| format!("http://127.0.0.1:{port}")))
+    Ok(parse_local_proxy_endpoint(proxy_url)?.map(|(host, port)| {
+        if host == "::1" {
+            format!("http://[::1]:{port}")
+        } else {
+            format!("http://127.0.0.1:{port}")
+        }
+    }))
 }
 
 /// Fetches the caller's real direct origin geolocation (intentionally bypassing any proxy).
@@ -177,8 +187,9 @@ pub fn bridge_fetch_profile_logo(url: &str, cache_dir: &str) -> String {
     if dir_trimmed.is_empty() {
         return err_json("Cache directory must not be empty");
     }
-    if !url_trimmed.starts_with("data:image/") {
-        if !url_trimmed.starts_with("https://") {
+    let lower = url_trimmed.to_ascii_lowercase();
+    if !lower.starts_with("data:image/") {
+        if !lower.starts_with("https://") {
             return err_json(
                 "Unsupported profile logo URL scheme (only https:// and data:image/ are allowed)",
             );

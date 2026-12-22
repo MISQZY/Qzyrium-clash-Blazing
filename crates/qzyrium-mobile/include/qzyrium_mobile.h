@@ -110,6 +110,21 @@ char *qzyrium_fetch_subscription(
     const char *hwid_salt,
     const char *proxy_url
 );
+char *qzyrium_convert_subscription_with_options(
+    const char *input,
+    bool include_auto_group,
+    uint64_t auto_interval_secs,
+    size_t auto_max_candidates
+);
+char *qzyrium_fetch_subscription_with_options(
+    const char *url,
+    const char *user_agent,
+    const char *hwid_salt,
+    const char *proxy_url,
+    bool include_auto_group,
+    uint64_t auto_interval_secs,
+    size_t auto_max_candidates
+);
 char *qzyrium_fetch_profile_logo(const char *url, const char *cache_dir);
 char *qzyrium_download_and_sanitize_background(
     const char *url,

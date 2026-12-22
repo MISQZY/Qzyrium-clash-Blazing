@@ -28,8 +28,8 @@ pub fn parse_spawn_request(
     if binary.is_empty() {
         return Err("binary_path must not be empty".to_string());
     }
-    if source_fd < 0 {
-        return Err(format!("invalid source_fd: {source_fd}"));
+    if source_fd < 3 {
+        return Err(format!("invalid source_fd (must be >= 3): {source_fd}"));
     }
     if target_fd < 3 {
         return Err(format!("invalid target_fd (must be >= 3): {target_fd}"));
@@ -72,6 +72,7 @@ pub fn bridge_spawn_process_with_inherited_fd(
     source_fd: i32,
     target_fd: i32,
 ) -> String {
+    use std::os::unix::io::{FromRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::Command;
 
@@ -81,19 +82,31 @@ pub fn bridge_spawn_process_with_inherited_fd(
     };
 
     let mut pipe_fds = [-1i32; 2];
-    if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let pipe_rc = unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let pipe_rc = unsafe { libc::pipe(pipe_fds.as_mut_ptr()) };
+    if pipe_rc != 0 {
         return spawn_err(format!(
             "pipe() failed: {}",
             std::io::Error::last_os_error()
         ));
     }
-    let pipe_read = pipe_fds[0];
-    let pipe_write = pipe_fds[1];
-
+    let pipe_read = unsafe { OwnedFd::from_raw_fd(pipe_fds[0]) };
+    let pipe_write = unsafe { OwnedFd::from_raw_fd(pipe_fds[1]) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     unsafe {
-        libc::fcntl(pipe_read, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(pipe_write, libc::F_SETFD, libc::FD_CLOEXEC);
+        if libc::fcntl(pipe_fds[0], libc::F_SETFD, libc::FD_CLOEXEC) < 0
+            || libc::fcntl(pipe_fds[1], libc::F_SETFD, libc::FD_CLOEXEC) < 0
+        {
+            return spawn_err(format!(
+                "fcntl(FD_CLOEXEC) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
     }
+    let read_raw = pipe_fds[0];
+    let write_raw = pipe_fds[1];
 
     let mut cmd = Command::new(&req.binary_path);
     cmd.args(&req.args);
@@ -106,9 +119,9 @@ pub fn bridge_spawn_process_with_inherited_fd(
     unsafe {
         cmd.pre_exec(move || {
             // Async-signal-safe libc calls only (no allocations, no mutexes).
-            libc::close(pipe_read);
+            libc::close(read_raw);
 
-            let mut write_fd = pipe_write;
+            let mut write_fd = write_raw;
             if write_fd == dst {
                 let moved = libc::fcntl(write_fd, libc::F_DUPFD_CLOEXEC, dst + 1);
                 if moved < 0 {
@@ -151,27 +164,23 @@ pub fn bridge_spawn_process_with_inherited_fd(
     }
 
     let spawn_res = cmd.spawn();
-    unsafe {
-        libc::close(pipe_write);
-    }
+    drop(pipe_write);
 
     match spawn_res {
         Ok(child) => {
-            let pid = child.id() as i32;
+            let Ok(pid) = i32::try_from(child.id()) else {
+                return spawn_err("Spawned child PID exceeds i32 range");
+            };
+            let stdout_fd = pipe_read.into_raw_fd();
             // Dropping Child does not kill the process; caller reaps via bridge_wait_process_exit(pid).
             serde_json::to_string(&json!({
                 "ok": true,
                 "pid": pid,
-                "stdoutFd": pipe_read,
+                "stdoutFd": stdout_fd,
             }))
             .unwrap_or_else(|_| spawn_err("Serialization failed"))
         }
-        Err(e) => {
-            unsafe {
-                libc::close(pipe_read);
-            }
-            spawn_err(format!("spawn failed: {e}"))
-        }
+        Err(e) => spawn_err(format!("spawn failed: {e}")),
     }
 }
 
@@ -256,6 +265,7 @@ mod tests {
 
         assert!(parse_spawn_request("", "[]", "{}", 42, 3).is_err());
         assert!(parse_spawn_request("/bin/sh", "[]", "{}", -1, 3).is_err());
+        assert!(parse_spawn_request("/bin/sh", "[]", "{}", 2, 3).is_err());
         assert!(parse_spawn_request("/bin/sh", "[]", "{}", 42, 2).is_err());
         assert!(parse_spawn_request("/bin/sh", "not-json", "{}", 42, 3).is_err());
         assert!(parse_spawn_request("/bin/sh", "[]", "not-json", 42, 3).is_err());

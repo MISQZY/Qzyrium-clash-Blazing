@@ -390,3 +390,53 @@ pub unsafe extern "C" fn qzyrium_run_service_checks(
         Some(bridge_run_service_checks_result(mixed_port, node, targets))
     })
 }
+
+/// # Safety
+/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_convert_subscription_with_options(
+    input: *const c_char,
+    include_auto_group: bool,
+    auto_interval_secs: u64,
+    auto_max_candidates: usize,
+) -> *mut c_char {
+    c_catch_ptr!({
+        let raw = c_req_str!(input);
+        crate::bridge::bridge_convert_subscription_with_options(
+            raw,
+            include_auto_group,
+            auto_interval_secs,
+            auto_max_candidates,
+        )
+        .ok()
+    })
+}
+
+/// # Safety
+/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_fetch_subscription_with_options(
+    url: *const c_char,
+    user_agent: *const c_char,
+    hwid_salt: *const c_char,
+    proxy_url: *const c_char,
+    include_auto_group: bool,
+    auto_interval_secs: u64,
+    auto_max_candidates: usize,
+) -> *mut c_char {
+    c_catch_ptr!({
+        let u = c_opt_str!(url);
+        let ua = c_opt_str!(user_agent);
+        let salt = c_opt_str!(hwid_salt);
+        let proxy = c_opt_str!(proxy_url);
+        Some(crate::bridge::bridge_fetch_subscription_with_options(
+            u,
+            ua,
+            salt,
+            proxy,
+            include_auto_group,
+            auto_interval_secs,
+            auto_max_candidates,
+        ))
+    })
+}
