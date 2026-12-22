@@ -1,10 +1,21 @@
 use super::mrs::RuleProviderIndex;
 use super::parser::{get_logical_rule_clauses, split_rule_line};
 use crate::models::RuleItem;
-use regex::Regex;
+use regex::RegexBuilder;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const MAX_LOGICAL_DEPTH: usize = 8;
+const MAX_RULE_REGEX_SIZE: usize = 256 * 1024;
+
+fn compile_rule_regex(pattern: &str) -> Option<regex::Regex> {
+    if pattern.is_empty() {
+        return None;
+    }
+    RegexBuilder::new(pattern)
+        .size_limit(MAX_RULE_REGEX_SIZE)
+        .build()
+        .ok()
+}
 
 /// Normalize both YAML kebab-case (`DOMAIN-SUFFIX`, `PROCESS-NAME-REGEX`, `RULE-SET`) and
 /// Mihomo `/rules` PascalCase (`DomainSuffix`, `ProcessNameRegex`, `RuleSet`, `IPCIDR`) into
@@ -249,7 +260,7 @@ pub(super) fn eval_rule_with_providers(
         "DOMAINREGEX" => Some(
             !p.is_empty()
                 && !q.domain.is_empty()
-                && Regex::new(p).is_ok_and(|re| re.is_match(&q.domain)),
+                && compile_rule_regex(p).is_some_and(|re| re.is_match(&q.domain)),
         ),
         "IPCIDR" => {
             let (cidr, no_resolve) = split_payload_and_no_resolve(p);
@@ -339,14 +350,14 @@ pub(super) fn eval_rule_with_providers(
             !p.is_empty()
                 && q.process.is_some_and(|proc| {
                     let base = process_basename(proc);
-                    Regex::new(p).is_ok_and(|re| re.is_match(base))
+                    compile_rule_regex(p).is_some_and(|re| re.is_match(base))
                 }),
         ),
         "PROCESSPATH" => Some(q.process.is_some_and(|proc| proc.eq_ignore_ascii_case(p))),
         "PROCESSPATHREGEX" => Some(
             !p.is_empty()
                 && q.process
-                    .is_some_and(|proc| Regex::new(p).is_ok_and(|re| re.is_match(proc))),
+                    .is_some_and(|proc| compile_rule_regex(p).is_some_and(|re| re.is_match(proc))),
         ),
         "AND" => eval_logical_and(p, q, providers, depth),
         "OR" => eval_logical_or(p, q, providers, depth),
@@ -457,16 +468,16 @@ fn eval_logical_not(
 /// Glob matching supporting `*` (0+ characters, crossing dots per Mihomo `DOMAIN-WILDCARD`)
 /// and `?` (any single character).
 fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_pi, mut star_ti) = (None, 0usize);
 
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
             pi += 1;
             ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+        } else if pi < p.len() && p[pi] == b'*' {
             star_pi = Some(pi);
             star_ti = ti;
             pi += 1;
@@ -479,7 +490,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
         }
     }
 
-    while pi < p.len() && p[pi] == '*' {
+    while pi < p.len() && p[pi] == b'*' {
         pi += 1;
     }
     pi == p.len()
@@ -1047,5 +1058,13 @@ mod tests {
         assert_eq!(dom_hit.proxy, "FALLBACK");
         // SRC-GEOIP + GEOIP,LAN + GEOIP,PRIVATE are unknown on domain query; GEOIP,CN,no-resolve is false.
         assert_eq!(dom_hit.skipped_dynamic_rules, 3);
+    }
+
+    #[test]
+    fn oversized_regex_is_rejected() {
+        assert!(compile_rule_regex("a{1000}{1000}").is_none());
+        let rules = vec![rule("DOMAIN-REGEX", "a{1000}{1000}", "BAD"), rule("MATCH", "", "OK")];
+        let res = match_rules(&rules, &parse_match_target("aaaa.example")).expect("fallback");
+        assert_eq!(res.proxy, "OK");
     }
 }

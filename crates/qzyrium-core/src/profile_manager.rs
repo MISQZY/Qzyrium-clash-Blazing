@@ -943,13 +943,14 @@ fn apply_remote_title_if_not_manual(
 
 pub(crate) fn validate_yaml(text: &str) -> Result<()> {
     let cleaned = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut doc: serde_yaml::Value =
-        serde_yaml::from_str(cleaned).context("Invalid profile YAML")?;
-    doc.apply_merge().context("Invalid profile YAML")?;
-    if !doc.is_mapping() {
-        bail!("Profile YAML must be a non-empty document with a mapping");
-    }
-    Ok(())
+    crate::config_builder::parse_yaml_to_json(cleaned)
+        .context("Invalid profile YAML")
+        .and_then(|json| {
+            if !json.is_object() {
+                bail!("Profile YAML must be a non-empty document with a mapping");
+            }
+            Ok(())
+        })
 }
 
 /// Effective auto-update interval in minutes: explicit per-profile override ->

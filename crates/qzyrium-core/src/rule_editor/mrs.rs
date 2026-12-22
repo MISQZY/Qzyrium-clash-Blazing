@@ -175,7 +175,7 @@ impl MrsDomainSet {
     /// Returns true if `domain` (case-insensitive, trailing `.` ignored) matches this trie.
     pub fn matches(&self, domain: &str) -> bool {
         let trimmed = domain.trim().trim_end_matches('.');
-        if trimmed.is_empty() || !trimmed.is_ascii() {
+        if trimmed.is_empty() || trimmed.len() > 253 || !trimmed.is_ascii() {
             return false;
         }
         let mut rev = trimmed.as_bytes().to_vec();
@@ -554,6 +554,17 @@ pub enum MrsRuleData {
     IpCidr(MrsIpCidrSet),
 }
 
+fn read_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(limit).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    Some(buf)
+}
+
 fn load_single_provider(
     spec: &serde_yaml::Mapping,
     base_dir: &Path,
@@ -597,11 +608,7 @@ fn load_single_provider(
             .is_some_and(|e| e.eq_ignore_ascii_case("mrs"));
 
     if is_mrs {
-        let meta = std::fs::metadata(&resolved).ok()?;
-        if meta.len() as usize > MAX_MRS_DECOMPRESSED_BYTES {
-            return None;
-        }
-        let bytes = std::fs::read(&resolved).ok()?;
+        let bytes = read_file_bounded(&resolved, MAX_MRS_DECOMPRESSED_BYTES)?;
         let (_, parsed) = parse_mrs_bytes(&bytes)?;
         return match parsed {
             MrsRuleData::Domain(trie) => Some(RuleProviderSet::Domain(DomainProvider::Mrs(trie))),
@@ -609,11 +616,8 @@ fn load_single_provider(
         };
     }
 
-    let meta = std::fs::metadata(&resolved).ok()?;
-    if meta.len() as usize > MAX_TEXT_PROVIDER_BYTES {
-        return None;
-    }
-    let text = std::fs::read_to_string(&resolved).ok()?;
+    let raw_bytes = read_file_bounded(&resolved, MAX_TEXT_PROVIDER_BYTES)?;
+    let text = String::from_utf8(raw_bytes).ok()?;
     let is_text_fmt = format == "text"
         || resolved
             .extension()
@@ -686,7 +690,18 @@ fn resolve_safe_provider_path(base_dir: &Path, raw: &str) -> Option<PathBuf> {
     if clean.as_os_str().is_empty() {
         return None;
     }
-    Some(base_dir.join(clean))
+    let candidate = base_dir.join(clean);
+    // Reject symlinks/reparse points and verify canonical confinement inside base_dir.
+    let link_meta = std::fs::symlink_metadata(&candidate).ok()?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return None;
+    }
+    let canon_base = std::fs::canonicalize(base_dir).ok()?;
+    let canon_target = std::fs::canonicalize(&candidate).ok()?;
+    if !canon_target.starts_with(&canon_base) {
+        return None;
+    }
+    Some(canon_target)
 }
 
 fn match_domain_pattern(domain: &str, raw_pattern: &str) -> bool {
@@ -947,5 +962,29 @@ rule-providers:
         let mut index = RuleProviderIndex::default();
         index.load_providers_from_yaml(yaml, dir.path());
         assert_eq!(index.provider_count(), 0);
+    }
+
+    #[test]
+    fn domain_set_rejects_overlong_domains() {
+        let set = MrsDomainSet {
+            leaves: vec![1],
+            label_bitmap: vec![0],
+            lb_rank: vec![0],
+            labels: Vec::new(),
+        };
+        let huge = format!("{}.com", "a".repeat(300));
+        assert!(!set.matches(&huge));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_safe_provider_path_rejects_symlinks() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("secret.txt");
+        std::fs::write(&target, "secret").unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let link = base.path().join("escape.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(resolve_safe_provider_path(base.path(), "escape.txt").is_none());
     }
 }

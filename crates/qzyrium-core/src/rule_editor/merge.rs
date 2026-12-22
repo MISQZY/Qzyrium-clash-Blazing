@@ -321,6 +321,19 @@ pub fn normalize_moved_flags(rule_items: &mut [VisualRuleItem], base_rules: &[Vi
         return;
     }
 
+    // Fast path: clear all candidates in a single merge pass when none affect visual ordering.
+    for &idx in &candidates {
+        rule_items[idx].is_moved = false;
+    }
+    let batch_merged = merge_rule_overrides(base_rules, &to_custom_rules(rule_items));
+    if visual_rule_seq_eq(&batch_merged, rule_items) {
+        return;
+    }
+
+    // Otherwise restore flags and test each candidate individually.
+    for &idx in &candidates {
+        rule_items[idx].is_moved = true;
+    }
     for idx in candidates {
         rule_items[idx].is_moved = false;
         let merged = merge_rule_overrides(base_rules, &to_custom_rules(rule_items));
