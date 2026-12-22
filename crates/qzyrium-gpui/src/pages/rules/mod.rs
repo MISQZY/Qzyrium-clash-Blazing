@@ -241,10 +241,8 @@ impl Render for RulesPageView {
                                     .id("rules-matcher-btn")
                                     .h(px(32.0))
                                     .px(px(11.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
+                                    .rounded(px(10.0))
+                                    .bg(p.secondary.opacity(0.45))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
@@ -358,11 +356,11 @@ impl Render for RulesPageView {
                     // Sticky Table Header
                     .child(
                         div()
-                            .rounded_t(px(11.0))
+                            .rounded_t(px(13.0))
                             .py(px(12.0))
-                            .bg(p.muted)
+                            .bg(p.muted.opacity(0.45))
                             .border_b_1()
-                            .border_color(p.border)
+                            .border_color(p.foreground.opacity(0.06))
                             .flex()
                             .items_center()
                             .text_size(px(11.0))
@@ -404,7 +402,7 @@ impl Render for RulesPageView {
                                         .id("rules-empty-start-core")
                                         .h(px(32.0))
                                         .px(px(14.0))
-                                        .rounded(px(8.0))
+                                        .rounded(px(10.0))
                                         .bg(p.primary)
                                         .text_color(p.primary_foreground)
                                         .flex()
@@ -469,7 +467,7 @@ impl Render for RulesPageView {
                                                     .py(px(12.0))
                                                     .line_height(px(16.0))
                                                     .border_b_1()
-                                                    .border_color(p_c.border)
+                                                    .border_color(p_c.foreground.opacity(0.06))
                                                     .when(is_highlighted, |r| {
                                                         r.bg(crate::theme::mix_hsla(
                                                             p_c.primary,
@@ -478,14 +476,12 @@ impl Render for RulesPageView {
                                                         ))
                                                     })
                                                     .when(pos + 1 == filtered_count, |r| {
-                                                        r.rounded_b(px(11.0)).border_b_0()
+                                                        r.rounded_b(px(13.0)).border_b_0()
                                                     })
                                                     .flex()
                                                     .items_center()
                                                     .hover(move |st| {
-                                                        st.bg(crate::theme::mix_hsla(
-                                                            p_h.muted, 0.45, p_h.card,
-                                                        ))
+                                                        st.bg(p_h.muted.opacity(0.35))
                                                     })
                                                     .when(is_highlighted, |r| {
                                                         r.child(

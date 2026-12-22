@@ -306,10 +306,8 @@ impl Render for LogsPageView {
                                 div()
                                     .id("logs-copy-redacted-btn")
                                     .size(px(32.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.success.opacity(0.45))
+                                    .rounded_full()
+                                    .bg(p.success.opacity(0.14))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -356,10 +354,8 @@ impl Render for LogsPageView {
                                 div()
                                     .id("logs-copy-btn")
                                     .size(px(32.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.success.opacity(0.45))
+                                    .rounded_full()
+                                    .bg(p.success.opacity(0.14))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -415,28 +411,18 @@ impl Render for LogsPageView {
                             )
                             .child(if total_count > 0 {
                                 let dest = p.destructive;
-                                let card = p.card;
-                                let dest_active = crate::theme::mix_hsla(dest, 0.32, card);
                                 div()
                                     .id("logs-clear-btn")
                                     .size(px(32.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
+                                    .rounded_full()
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .flex_shrink_0()
                                     .cursor_pointer()
                                     .tooltip(app_tooltip(cx.t("logs", "clearLogs")))
-                                    .hover(move |st| {
-                                        st.bg(crate::theme::mix_hsla(dest, 0.22, card))
-                                            .border_color(dest.opacity(0.45))
-                                    })
-                                    .active(move |st| {
-                                        st.bg(dest_active).border_color(dest.opacity(0.55))
-                                    })
+                                    .hover(move |st| st.bg(dest.opacity(0.14)))
+                                    .active(move |st| st.bg(dest.opacity(0.22)))
                                     .on_click(move |_, _, cx| {
                                         st_clear.update(cx, |s, cx| s.clear_logs(cx));
                                     })
@@ -557,7 +543,7 @@ impl Render for LogsPageView {
                                             .line_height(px(19.5))
                                             .px(px(16.0))
                                             .border_b_1()
-                                            .border_color(p_c.border.opacity(0.4))
+                                            .border_color(p_c.foreground.opacity(0.05))
                                             .font_family(crate::theme::mono_font(cx))
                                             .text_size(px(12.0))
                                             .flex()
@@ -565,11 +551,7 @@ impl Render for LogsPageView {
                                             .gap(px(12.0))
                                             .cursor_pointer()
                                             .hover(move |st| {
-                                                st.bg(crate::theme::mix_hsla(
-                                                    p_h.muted,
-                                                    0.38,
-                                                    p_h.card,
-                                                ))
+                                                st.bg(p_h.muted.opacity(0.30))
                                             })
                                             .on_click(move |_, _, cx| {
                                                 copy_with_feedback(
