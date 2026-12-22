@@ -60,6 +60,7 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.tr
 
 private val ConnectionsListShape = RoundedCornerShape(14.dp)
@@ -581,7 +582,7 @@ private fun ConnectionDetailRow(
                 onClick = onClick,
                 focusableWhenReadOnly = isTv,
                 cornerRadius = 10.dp,
-                baseColor = c.muted.copy(alpha = 0.34f),
+                baseColor = tonalWellBg(c),
                 surfaceColor = c.popover,
                 focusedBorderWidth = 1.5.dp,
             )

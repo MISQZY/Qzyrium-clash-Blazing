@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -47,6 +48,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -61,6 +63,7 @@ import com.qzyrium.vpn.ui.components.QzyriumGlobe
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
+import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
@@ -78,6 +81,10 @@ import kotlin.math.roundToInt
 internal fun PhoneDashboardSheetLayout(
     slice: DashboardUiSlice,
     powerFocusRequester: FocusRequester,
+    highlightedRouteId: String?,
+    powerPreviewActive: Boolean,
+    onToggleHighlightRoute: (String) -> Unit,
+    onPowerPreviewChanged: (Boolean) -> Unit,
     onToggleVpn: () -> Unit,
     onNavigate: (NavDestination) -> Unit,
     onSetSheetCollapsed: (Boolean) -> Unit,
@@ -94,7 +101,6 @@ internal fun PhoneDashboardSheetLayout(
             .coerceAtLeast(minPanelHeight)
             .coerceAtMost(508.dp)
         val travelDp = (maxPanelHeight - minPanelHeight).coerceAtLeast(1.dp)
-        val globeMaxHeight = (totalHeight - minPanelHeight).coerceAtLeast(140.dp)
 
         val density = LocalDensity.current
         val travelPx = with(density) { travelDp.toPx() }
@@ -150,24 +156,18 @@ internal fun PhoneDashboardSheetLayout(
             }
         }
 
-        // Globe stays fixed full-size in place while the bottom sheet slides cleanly over it
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(globeMaxHeight)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            QzyriumGlobe(
-                connected = slice.connected,
-                globeLocations = slice.globeLocations,
-                interactive = true,
-                autoRotate = false,
-                twinkleEnabled = slice.globeTwinkle,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        // Full-bleed 3D Globe so deep pinch-to-zoom expands seamlessly behind the bottom sheet
+        QzyriumGlobe(
+            connected = slice.connected,
+            globeLocations = slice.globeLocations,
+            interactive = true,
+            autoRotate = false,
+            twinkleEnabled = slice.globeTwinkle,
+            highlightedRouteId = highlightedRouteId,
+            powerPreviewActive = powerPreviewActive,
+            reservedBottomDp = minPanelHeight + if (slice.connected && slice.globeLocations.routes.isNotEmpty()) 40.dp else 0.dp,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         val isCollapsedLayerVisible by remember {
             derivedStateOf { sheetProgress.floatValue < 0.45f }
@@ -176,6 +176,43 @@ internal fun PhoneDashboardSheetLayout(
             derivedStateOf { sheetProgress.floatValue > 0.02f }
         }
         val bodyScrollState = rememberScrollState()
+
+        // Horizontal globe route pills (or quiet status note) sitting cleanly above the collapsed sheet
+        val hasRoutes = slice.globeLocations.routes.isNotEmpty() || slice.globeLocations.pendingNodes.isNotEmpty()
+        val noteText = globeStatusNoteText(slice.globeLocations.statusNote)
+        if (isCollapsedLayerVisible && (slice.connected && hasRoutes || !noteText.isNullOrBlank())) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(bottom = minPanelHeight + 8.dp)
+                    .graphicsLayer {
+                        val p = sheetProgress.floatValue
+                        alpha = (1f - p * 2.2f).coerceIn(0f, 1f)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (slice.connected && hasRoutes) {
+                    GlobeRoutesFooter(
+                        routes = slice.globeLocations.routes,
+                        pendingNodes = slice.globeLocations.pendingNodes,
+                        highlightedRouteId = highlightedRouteId,
+                        onToggleRoute = onToggleHighlightRoute,
+                        horizontal = true,
+                    )
+                } else if (!noteText.isNullOrBlank()) {
+                    Text(
+                        text = noteText,
+                        fontSize = 11.sp,
+                        color = c.mutedForeground,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
+        }
 
         val settleSheet: (Float) -> Unit = { velY ->
             userDragging = false
@@ -255,6 +292,7 @@ internal fun PhoneDashboardSheetLayout(
         }
 
         // Sheet keeps fixed maxPanelHeight and moves via placement-only IntOffset (zero re-layout!)
+        val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -262,8 +300,9 @@ internal fun PhoneDashboardSheetLayout(
                 .height(maxPanelHeight)
                 .offset { IntOffset(0, ((1f - sheetProgress.floatValue) * travelPx).roundToInt()) }
                 .padding(horizontal = 10.dp)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(c.card)
+                .clip(sheetShape)
+                .background(c.card.copy(alpha = 0.96f))
+                .border(1.dp, cardBorderColor(c), sheetShape)
                 .nestedScroll(sheetNestedScroll)
                 .draggable(
                     state = sheetDragState,
@@ -318,6 +357,7 @@ internal fun PhoneDashboardSheetLayout(
                             onNavigate = onNavigate,
                             compact = true,
                             liveMetricsActive = isExpandedLayerActive,
+                            onPowerPreviewChanged = onPowerPreviewChanged,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(bodyScrollState, enabled = true),
@@ -342,6 +382,7 @@ internal fun PhoneDashboardSheetLayout(
                             slice = slice,
                             onToggleVpn = onToggleVpn,
                             onExpand = { animateSheetTo(true, 0f) },
+                            onPowerPreviewChanged = onPowerPreviewChanged,
                         )
                     }
                 }
@@ -355,6 +396,7 @@ private fun CollapsedControlBar(
     slice: DashboardUiSlice,
     onToggleVpn: () -> Unit,
     onExpand: () -> Unit,
+    onPowerPreviewChanged: (Boolean) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     val running = slice.connected
@@ -436,6 +478,7 @@ private fun CollapsedControlBar(
             state = slice.vpnState,
             onClick = onToggleVpn,
             size = 64.dp,
+            onInteractionPreviewChanged = onPowerPreviewChanged,
         )
     }
 }

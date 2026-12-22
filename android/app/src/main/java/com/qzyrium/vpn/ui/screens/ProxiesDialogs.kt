@@ -43,6 +43,8 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.tonalControlBg
+import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
 import java.util.Locale
@@ -143,7 +145,7 @@ internal fun ServiceCheckModal(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(ServiceIpBoxShape)
-                    .background(c.muted.copy(alpha = 0.45f))
+                    .background(tonalWellBg(c))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -192,7 +194,7 @@ internal fun ServiceCheckModal(
                             QzyriumBadge(
                                 text = ip.asn,
                                 color = c.mutedForeground,
-                                backgroundColor = c.muted.copy(alpha = 0.75f),
+                                backgroundColor = tonalControlBg(c),
                                 fontSize = 11.sp,
                             )
                         }
@@ -255,7 +257,7 @@ internal fun ServiceCheckModal(
                         .tvFocusableListRow(
                             focusableWhenReadOnly = isTv,
                             cornerRadius = 8.dp,
-                            baseColor = c.muted.copy(alpha = 0.28f),
+                            baseColor = tonalWellBg(c),
                             surfaceColor = c.popover,
                             focusedBorderWidth = 1.5.dp,
                         )
@@ -424,14 +426,14 @@ private fun ProviderItemRow(
                     Modifier.tvFocusableListRow(
                         focusableWhenReadOnly = isTv,
                         cornerRadius = 10.dp,
-                        baseColor = c.muted.copy(alpha = 0.32f),
+                        baseColor = tonalWellBg(c),
                         surfaceColor = c.popover,
                         focusedBorderWidth = 1.5.dp,
                     )
                 } else {
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(c.muted.copy(alpha = 0.32f))
+                        .background(tonalWellBg(c))
                 },
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -458,7 +460,7 @@ private fun ProviderItemRow(
                 QzyriumBadge(
                     text = vehicleType,
                     color = c.mutedForeground,
-                    backgroundColor = c.muted.copy(alpha = 0.78f),
+                    backgroundColor = tonalControlBg(c),
                     fontSize = 11.sp,
                 )
                 if (!extraBadge.isNullOrBlank()) {

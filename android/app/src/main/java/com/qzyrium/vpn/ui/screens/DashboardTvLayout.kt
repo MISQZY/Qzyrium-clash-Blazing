@@ -54,6 +54,7 @@ import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
+import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
@@ -69,6 +70,8 @@ private const val TV_GLOBE_IDLE_TIMEOUT_MS = 60_000L
 internal fun TvDashboardLayout(
     slice: DashboardUiSlice,
     powerFocusRequester: FocusRequester,
+    powerPreviewActive: Boolean,
+    onPowerPreviewChanged: (Boolean) -> Unit,
     onToggleVpn: () -> Unit,
     onSelectMode: (RoutingMode) -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -128,7 +131,7 @@ internal fun TvDashboardLayout(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(c.card)
-                    .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                    .border(1.dp, cardBorderColor(c), RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -180,6 +183,7 @@ internal fun TvDashboardLayout(
                     interactive = false,
                     autoRotate = globeAutoRotateActive,
                     twinkleEnabled = slice.globeTwinkle,
+                    powerPreviewActive = powerPreviewActive,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -211,6 +215,7 @@ internal fun TvDashboardLayout(
                             onClick = onToggleVpn,
                             size = 112.dp,
                             focusRequester = powerFocusRequester,
+                            onInteractionPreviewChanged = onPowerPreviewChanged,
                         )
 
                         Column(

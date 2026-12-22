@@ -16,6 +16,7 @@ import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.TrafficSample
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
@@ -185,12 +186,17 @@ object VpnIpcContract {
  */
 object VpnIpcClient {
     private const val TAG = "VpnIpcClient"
+    const val TRAFFIC_HISTORY_CAPACITY = 60
 
     private val _snapshot = MutableStateFlow(VpnServiceSnapshot())
     val snapshot: StateFlow<VpnServiceSnapshot> = _snapshot.asStateFlow()
 
     private val _traffic = MutableStateFlow(VpnTrafficSnapshot())
     val traffic: StateFlow<VpnTrafficSnapshot> = _traffic.asStateFlow()
+
+    private val trafficRing = ArrayDeque<TrafficSample>(TRAFFIC_HISTORY_CAPACITY)
+    private val _trafficHistory = MutableStateFlow<List<TrafficSample>>(emptyList())
+    val trafficHistory: StateFlow<List<TrafficSample>> = _trafficHistory.asStateFlow()
 
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
@@ -272,12 +278,20 @@ object VpnIpcClient {
                 _snapshot.value = snap
                 if (snap.state != VpnConnectionState.CONNECTED) {
                     _traffic.value = VpnTrafficSnapshot()
+                    trafficRing.clear()
+                    _trafficHistory.value = emptyList()
                 }
                 true
             }
             VpnIpcContract.MSG_TRAFFIC -> {
                 val data = msg.data ?: return@Handler true
-                _traffic.value = VpnIpcContract.bundleToTraffic(data)
+                val snap = VpnIpcContract.bundleToTraffic(data)
+                _traffic.value = snap
+                if (trafficRing.size >= TRAFFIC_HISTORY_CAPACITY) {
+                    trafficRing.removeFirst()
+                }
+                trafficRing.addLast(TrafficSample(up = snap.up, down = snap.down))
+                _trafficHistory.value = ArrayList(trafficRing)
                 true
             }
             VpnIpcContract.MSG_LOGS_SNAPSHOT -> {
@@ -458,6 +472,10 @@ object VpnIpcClient {
 
     private fun resetToDisconnected() {
         _traffic.value = VpnTrafficSnapshot()
+        mainHandler.post {
+            trafficRing.clear()
+            _trafficHistory.value = emptyList()
+        }
         _snapshot.update { cur ->
             if (cur.state.isActive) {
                 VpnServiceSnapshot(

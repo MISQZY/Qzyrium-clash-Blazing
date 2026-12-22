@@ -47,8 +47,10 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.ensureReadableContrast
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.tonalControlBg
 
 /**
  * Unified Touch + Android TV D-Pad interactive modifier.
@@ -258,7 +260,7 @@ fun QzyriumGroupedSurface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(cornerRadius),
         color = c.card,
-        border = BorderStroke(1.dp, c.border.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, cardBorderColor(c)),
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
     }
@@ -402,7 +404,7 @@ fun QzyriumFocusableCard(
         val borderColor = when {
             focused -> c.primary
             selected -> c.primary.copy(alpha = 0.55f)
-            else -> c.border.copy(alpha = 0.55f)
+            else -> cardBorderColor(c)
         }
         val targetBg = when {
             focused -> mixColor(c.primary, 0.10f, c.card)
@@ -430,7 +432,7 @@ fun QzyriumFocusableCard(
     } else {
         val bgColor = if (selected) mixColor(c.primary, 0.07f, c.card) else c.card
         val borderWidth = if (selected) 1.2.dp else 1.dp
-        val borderColor = if (selected) c.primary.copy(alpha = 0.55f) else c.border.copy(alpha = 0.55f)
+        val borderColor = if (selected) c.primary.copy(alpha = 0.55f) else cardBorderColor(c)
         Column(
             modifier = modifier
                 .clip(shape)
@@ -479,7 +481,7 @@ fun QzyriumFocusableChip(
         focused -> c.primary.copy(alpha = 0.18f)
         ghost -> Color.Transparent
         accentColor != null -> accentColor.copy(alpha = 0.12f)
-        else -> c.secondary.copy(alpha = 0.65f)
+        else -> tonalControlBg(c)
     }
     val fgColor = when {
         active && ghost -> activeBg

@@ -46,7 +46,9 @@ import com.qzyrium.vpn.ui.components.ProxyIconImage
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
 
@@ -118,7 +120,7 @@ internal fun ProxyGroupHeaderRow(
     val borderColor = when {
         headerFocused -> c.primary
         item.expanded -> c.primary.copy(alpha = 0.42f)
-        else -> c.border.copy(alpha = 0.85f)
+        else -> cardBorderColor(c)
     }
     val borderWidth = if (headerFocused) 1.8.dp else 1.dp
 
@@ -160,7 +162,7 @@ internal fun ProxyGroupHeaderRow(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(ChevronBadgeShape)
-                    .background(if (item.expanded || headerFocused) c.primarySoft else c.muted.copy(alpha = 0.72f)),
+                    .background(if (item.expanded || headerFocused) c.primarySoft else tonalControlBg(c)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -206,7 +208,7 @@ internal fun ProxyGroupHeaderRow(
                             softWrap = false,
                             modifier = Modifier
                                 .clip(TypeBadgeShape)
-                                .background(c.muted.copy(alpha = 0.78f))
+                                .background(tonalControlBg(c))
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                         )
                     }
@@ -289,7 +291,7 @@ private fun GroupPingButton(
     val bg = when {
         focused -> c.primary.copy(alpha = 0.20f)
         isTesting -> c.primarySoft
-        else -> c.muted.copy(alpha = 0.65f)
+        else -> tonalControlBg(c)
     }
     val tint = if (focused || isTesting) c.primary else c.mutedForeground
     val onClick = remember(groupName, onTestGroup) {
@@ -390,7 +392,7 @@ private fun ProxyNodeTile(
     val borderColor = when {
         isTv && focused -> c.primary
         cell.selected -> c.primary.copy(alpha = 0.60f)
-        else -> c.border.copy(alpha = 0.55f)
+        else -> cardBorderColor(c)
     }
     val borderWidth = when {
         isTv && focused -> 2.dp

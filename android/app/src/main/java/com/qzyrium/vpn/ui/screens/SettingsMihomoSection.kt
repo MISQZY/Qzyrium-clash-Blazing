@@ -63,6 +63,7 @@ import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
@@ -128,7 +129,7 @@ internal fun SettingsMihomoCoreCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(c.muted.copy(alpha = 0.42f))
+                .background(tonalWellBg(c))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -170,7 +171,7 @@ internal fun SettingsMihomoCoreCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(c.muted.copy(alpha = 0.28f))
+                .background(tonalWellBg(c))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -414,7 +415,7 @@ private fun GeoDatabasesSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(c.muted.copy(alpha = 0.36f))
+                    .background(tonalWellBg(c))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -548,7 +549,7 @@ internal fun RenderedConfigPreviewDialog(
                             .fillMaxWidth()
                             .heightIn(min = 160.dp, max = 380.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(c.muted.copy(alpha = 0.45f)),
+                            .background(tonalWellBg(c)),
                         contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {

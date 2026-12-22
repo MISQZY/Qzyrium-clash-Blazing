@@ -106,14 +106,108 @@ internal object GlobeLandCache {
 
 internal const val DEFAULT_PHI = -1.95f
 internal const val DEFAULT_THETA = 0.55f
+internal const val DEFAULT_GLOBE_SCALE = 1.0f
+internal const val MIN_GLOBE_SCALE = 0.65f
+internal const val MAX_GLOBE_SCALE = 3.2f
 internal const val INERTIA_FRICTION = 3.2f
 internal const val CAMERA_LERP_SPEED = 22.0f
+internal const val SCALE_LERP_SPEED = 16.0f
 internal const val MAX_THETA = 1.45f
 internal const val AUTO_ROTATE_SPEED = 0.11f // ~57s per full revolution on Android TV
 internal const val REVEAL_SECONDS = 2.2f
 internal const val ARC_SEGS = 24
 internal const val TWINKLE_IDLE_DELAY_MS = 120L
 internal const val TWINKLE_POWER_SAVER_DELAY_MS = 240L
+internal const val EDGE_FADE_TRIGGER_DP = 24f
+internal const val HIGHLIGHT_DASH_DURATION_SECS = 4.8f
+
+internal data class GlobeViewportLayout(
+    val availableW: Float,
+    val availableH: Float,
+    val baseRadius: Float,
+    val radius: Float,
+    val cx: Float,
+    val cy: Float,
+)
+
+internal fun computeGlobeLayout(
+    w: Float,
+    h: Float,
+    density: Float,
+    reservedEndPx: Float,
+    reservedTopPx: Float,
+    reservedBottomPx: Float,
+    scale: Float,
+): GlobeViewportLayout {
+    val availableW = (w - reservedEndPx).coerceAtLeast(120f * density)
+    val availableH = (h - reservedTopPx - reservedBottomPx).coerceAtLeast(120f * density)
+    val baseRadius = (kotlin.math.min(availableW, availableH) * 0.43f).coerceAtLeast(40f * density)
+    val radius = (baseRadius * scale.coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE))
+        .coerceAtLeast(40f * density)
+    val cx = availableW * 0.5f
+    val cy = reservedTopPx + availableH * 0.5f
+    return GlobeViewportLayout(
+        availableW = availableW,
+        availableH = availableH,
+        baseRadius = baseRadius,
+        radius = radius,
+        cx = cx,
+        cy = cy,
+    )
+}
+
+/**
+ * Matches Desktop `crates/qzyrium-gpui/src/components/globe/mod.rs::effective_globe_intensity`.
+ * Returns `(dotIntensity, glowIntensity)`.
+ */
+internal fun effectiveGlobeIntensity(
+    powerIntensity: Float,
+    hoverPreview: Float,
+    running: Boolean,
+): Pair<Float, Float> {
+    val p = powerIntensity.coerceIn(0f, 1f)
+    val h = hoverPreview.coerceIn(0f, 1f)
+    val dotDim = if (running) 0.14f * h * p else 0f
+    val glowDim = if (running) 0.22f * h * p else 0f
+    val dot = (p + 0.28f * h * (1f - p) - dotDim).coerceIn(0f, 1f)
+    val glow = (p + 0.32f * h * (1f - p) - glowDim).coerceIn(0f, 1f)
+    return dot to glow
+}
+
+internal fun edgeFadeStrength(clearancePx: Float, triggerPx: Float): Float =
+    if (triggerPx <= 0f) 0f else ((triggerPx - clearancePx) / triggerPx).coerceIn(0f, 1f)
+
+internal fun dotEdgeAlpha(
+    sx: Float,
+    sy: Float,
+    w: Float,
+    h: Float,
+    fadePx: Float,
+    leftS: Float,
+    topS: Float,
+    rightS: Float,
+    bottomS: Float,
+): Float {
+    if (fadePx <= 0f) return 1f
+    var alpha = 1f
+    if (leftS > 0.01f) {
+        val f = (sx / fadePx).coerceIn(0f, 1f)
+        alpha = kotlin.math.min(alpha, 1f - (1f - f) * leftS)
+    }
+    if (topS > 0.01f) {
+        val f = (sy / fadePx).coerceIn(0f, 1f)
+        alpha = kotlin.math.min(alpha, 1f - (1f - f) * topS)
+    }
+    if (rightS > 0.01f) {
+        val f = ((w - sx) / fadePx).coerceIn(0f, 1f)
+        alpha = kotlin.math.min(alpha, 1f - (1f - f) * rightS)
+    }
+    if (bottomS > 0.01f) {
+        val f = ((h - sy) / fadePx).coerceIn(0f, 1f)
+        alpha = kotlin.math.min(alpha, 1f - (1f - f) * bottomS)
+    }
+    return alpha
+}
 
 internal class GlobeDotLayers(
     val staticPos: FloatArray,
@@ -399,6 +493,9 @@ internal class ProjectedAndroidDotsCache {
     var staticCoords = FloatArray(3072)
     var staticCount = 0
 
+    var staticEdgeCoords = FloatArray(512)
+    var staticEdgeCount = 0
+
     var twinkleX = FloatArray(512)
     var twinkleY = FloatArray(512)
     var twinklePhase = FloatArray(512)
@@ -411,6 +508,8 @@ internal class ProjectedAndroidDotsCache {
     private var radiusBits = 0
     private var cxBits = 0
     private var cyBits = 0
+    private var wBits = 0
+    private var hBits = 0
     private var pointsRef: FloatArray? = null
     private var twinkleActive = false
     private var initialized = false
@@ -432,27 +531,46 @@ internal class ProjectedAndroidDotsCache {
         points: FloatArray,
         layers: GlobeDotLayers?,
         useTwinkle: Boolean,
+        w: Float = 0f,
+        h: Float = 0f,
+        density: Float = 1f,
     ): Boolean {
         val nextPhi = phi.toRawBits()
         val nextTheta = theta.toRawBits()
         val nextRadius = radius.toRawBits()
         val nextCx = cx.toRawBits()
         val nextCy = cy.toRawBits()
+        val nextW = w.toRawBits()
+        val nextH = h.toRawBits()
         if (initialized &&
             phiBits == nextPhi &&
             thetaBits == nextTheta &&
             radiusBits == nextRadius &&
             cxBits == nextCx &&
             cyBits == nextCy &&
+            wBits == nextW &&
+            hBits == nextH &&
             pointsRef === points &&
             twinkleActive == useTwinkle
         ) {
             return false
         }
 
+        val clipEnabled = w > 4f && h > 4f
+        val triggerPx = EDGE_FADE_TRIGGER_DP * density
+        val fadePx = if (clipEnabled) (kotlin.math.min(w, h) * 0.07f).coerceIn(24f * density, 42f * density) else 0f
+        val leftS = if (clipEnabled) edgeFadeStrength(cx - radius, triggerPx) else 0f
+        val topS = if (clipEnabled) edgeFadeStrength(cy - radius, triggerPx) else 0f
+        val rightS = if (clipEnabled) edgeFadeStrength(w - (cx + radius), triggerPx) else 0f
+        val bottomS = if (clipEnabled) edgeFadeStrength(h - (cy + radius), triggerPx) else 0f
+        val anyEdgeFade = clipEnabled && (leftS > 0.01f || topS > 0.01f || rightS > 0.01f || bottomS > 0.01f)
+        val dotPad = (radius * 0.025f).coerceIn(2f * density, 8f * density)
+
         val srcStatic = if (useTwinkle && layers != null) layers.staticPos else points
         var outStatic = staticCoords
         var outPos = 0
+        var outEdge = staticEdgeCoords
+        var outEdgePos = 0
         var idx = 0
         val totalStatic = srcStatic.size
         while (idx + 2 < totalStatic) {
@@ -462,16 +580,36 @@ internal class ProjectedAndroidDotsCache {
             idx += 3
             val depth = -spct * x + st * y + cpct * z
             if (depth >= 0.0f) {
+                val sx = cx + (cp * x + sp * z) * radius
+                val sy = cy - (spst * x + ct * y - cpst * z) * radius
+                if (clipEnabled && (sx + dotPad < 0f || sx - dotPad > w || sy + dotPad < 0f || sy - dotPad > h)) {
+                    continue
+                }
+                if (anyEdgeFade) {
+                    val ea = dotEdgeAlpha(sx, sy, w, h, fadePx, leftS, topS, rightS, bottomS)
+                    if (ea <= 0.12f) continue
+                    if (ea < 0.72f) {
+                        if (outEdgePos + 2 > outEdge.size) {
+                            outEdge = outEdge.copyOf(outEdge.size * 2)
+                            staticEdgeCoords = outEdge
+                        }
+                        outEdge[outEdgePos] = sx
+                        outEdge[outEdgePos + 1] = sy
+                        outEdgePos += 2
+                        continue
+                    }
+                }
                 if (outPos + 2 > outStatic.size) {
                     outStatic = outStatic.copyOf(outStatic.size * 2)
                     staticCoords = outStatic
                 }
-                outStatic[outPos] = cx + (cp * x + sp * z) * radius
-                outStatic[outPos + 1] = cy - (spst * x + ct * y - cpst * z) * radius
+                outStatic[outPos] = sx
+                outStatic[outPos + 1] = sy
                 outPos += 2
             }
         }
         staticCount = outPos
+        staticEdgeCount = outEdgePos
 
         var tOut = 0
         if (useTwinkle && layers != null) {
@@ -479,6 +617,7 @@ internal class ProjectedAndroidDotsCache {
             val tPhase = layers.twinklePhase
             val tSpeed = layers.twinkleSpeed
             val tSpark = layers.twinkleIsSpark
+            val haloPad = dotPad * 2.6f
             var pIdx = 0
             var tIdx = 0
             val totalT = tPos.size
@@ -489,6 +628,19 @@ internal class ProjectedAndroidDotsCache {
                 tIdx += 3
                 val depth = -spct * x + st * y + cpct * z
                 if (depth >= 0.0f) {
+                    val sx = cx + (cp * x + sp * z) * radius
+                    val sy = cy - (spst * x + ct * y - cpst * z) * radius
+                    if (clipEnabled && (sx + haloPad < 0f || sx - haloPad > w || sy + haloPad < 0f || sy - haloPad > h)) {
+                        pIdx++
+                        continue
+                    }
+                    if (anyEdgeFade) {
+                        val ea = dotEdgeAlpha(sx, sy, w, h, fadePx, leftS, topS, rightS, bottomS)
+                        if (ea <= 0.25f) {
+                            pIdx++
+                            continue
+                        }
+                    }
                     if (tOut >= twinkleX.size) {
                         val nextCap = twinkleX.size * 2
                         twinkleX = twinkleX.copyOf(nextCap)
@@ -497,8 +649,8 @@ internal class ProjectedAndroidDotsCache {
                         twinkleSpeed = twinkleSpeed.copyOf(nextCap)
                         twinkleSpark = twinkleSpark.copyOf(nextCap)
                     }
-                    twinkleX[tOut] = cx + (cp * x + sp * z) * radius
-                    twinkleY[tOut] = cy - (spst * x + ct * y - cpst * z) * radius
+                    twinkleX[tOut] = sx
+                    twinkleY[tOut] = sy
                     twinklePhase[tOut] = tPhase[pIdx]
                     twinkleSpeed[tOut] = tSpeed[pIdx]
                     twinkleSpark[tOut] = tSpark[pIdx]
@@ -514,6 +666,8 @@ internal class ProjectedAndroidDotsCache {
         radiusBits = nextRadius
         cxBits = nextCx
         cyBits = nextCy
+        wBits = nextW
+        hBits = nextH
         pointsRef = points
         twinkleActive = useTwinkle
         initialized = true
@@ -583,6 +737,7 @@ internal fun resolveCountryLabel(point: GlobePoint, isRu: Boolean): String {
 }
 
 internal class CachedRouteGeom(
+    val id: String,
     val colorIndex: Int,
     // Each segment is packed [x0, y0, z0, x1, y1, z1, ...]
     val arcSegments: List<FloatArray>,
@@ -693,6 +848,7 @@ internal fun buildGlobeGeometry(
         val label = resolveCountryLabel(route.to, isRu).ifEmpty { route.name }
         routes.add(
             CachedRouteGeom(
+                id = route.id,
                 colorIndex = route.colorIndex,
                 arcSegments = segments,
                 hopVecs = hopVecs,
@@ -744,102 +900,61 @@ internal fun frameRouteOnFrontHemisphere(
 internal class GlobePhysicsState {
     var targetPhi: Float = DEFAULT_PHI
     var targetTheta: Float = DEFAULT_THETA
+    var targetScale: Float = DEFAULT_GLOBE_SCALE
     var velPhi: Float = 0f
     var velTheta: Float = 0f
     var dragging: Boolean = false
+    var pinching: Boolean = false
     var userTouched: Boolean = false
     var lastDragNanos: Long = 0L
 }
 
-internal class CachedBgBitmapHolder {
-    var bitmap: Bitmap? = null
-    var width: Int = 0
-    var height: Int = 0
-    var drawLeft: Float = 0f
-    var drawTop: Float = 0f
-    var key: Int = 0
+/**
+ * Reusable fixed-size 256x256 normalized radial glow Bitmap.
+ * Keyed strictly by `(glowInnerArgb, glowMidArgb)` so pinch-to-zoom and viewport resizes
+ * cause zero Bitmap allocations and zero GC churn.
+ */
+internal class CachedGlowBitmapHolder {
+    private var bitmap: Bitmap? = null
+    private var keyInner: Int = 0
+    private var keyMid: Int = 0
+    private var hasKey: Boolean = false
 
-    fun getOrRender(
-        w: Int,
-        h: Int,
-        radius: Float,
-        cx: Float,
-        cy: Float,
-        surfaceArgb: Int,
-        rimArgb: Int,
-        glowInnerArgb: Int,
-        glowMidArgb: Int,
-        showGlow: Boolean,
-        rimStrokePx: Float,
-    ): Bitmap? {
-        if (w <= 4 || h <= 4 || radius <= 2f) return null
-        // Tight-crop bitmap to the globe+glow bounding box instead of full-viewport ARGB_8888 (saves ~60% RAM & fill-rate)
-        val extent = if (showGlow) (radius * 1.48f) else (radius + rimStrokePx * 2f + 4f)
-        val bw = (ceil(extent * 2f).toInt()).coerceIn(8, w)
-        val bh = (ceil(extent * 2f).toInt()).coerceIn(8, h)
-        val left = (cx - bw * 0.5f).coerceIn(0f, (w - bw).coerceAtLeast(0).toFloat())
-        val top = (cy - bh * 0.5f).coerceIn(0f, (h - bh).coerceAtLeast(0).toFloat())
-        val localCx = cx - left
-        val localCy = cy - top
-
-        var hash = bw * 31 + bh
-        hash = hash * 31 + surfaceArgb
-        hash = hash * 31 + rimArgb
-        hash = hash * 31 + glowInnerArgb
-        hash = hash * 31 + glowMidArgb
-        hash = hash * 31 + if (showGlow) 1 else 0
-        hash = hash * 31 + (radius * 10f).toInt()
+    fun getOrRender(glowInnerArgb: Int, glowMidArgb: Int): Bitmap? {
         val existing = bitmap
-        if (existing != null && !existing.isRecycled && width == bw && height == bh && key == hash) {
-            drawLeft = left
-            drawTop = top
+        if (hasKey && existing != null && !existing.isRecycled && keyInner == glowInnerArgb && keyMid == glowMidArgb) {
             return existing
         }
-        val target = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
+        val size = 256
+        val target = existing?.takeIf { !it.isRecycled && it.width == size && it.height == size }
+            ?: runCatching { Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888) }.getOrNull()
+            ?: return null
+        target.eraseColor(android.graphics.Color.TRANSPARENT)
 
         val canvas = AndroidCanvas(target)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        if (showGlow) {
-            val glowRadius = (radius * 1.46f).coerceAtLeast(1f)
-            paint.style = Paint.Style.FILL
-            paint.shader = RadialGradient(
-                localCx,
-                localCy,
-                glowRadius,
+        val half = size * 0.5f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = RadialGradient(
+                half,
+                half,
+                half,
                 intArrayOf(glowInnerArgb, glowMidArgb, android.graphics.Color.TRANSPARENT),
                 floatArrayOf(0f, 0.56f, 1f),
                 Shader.TileMode.CLAMP,
             )
-            canvas.drawCircle(localCx, localCy, glowRadius, paint)
-            paint.shader = null
         }
-
-        paint.style = Paint.Style.FILL
-        paint.color = surfaceArgb
-        canvas.drawCircle(localCx, localCy, radius, paint)
-
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = rimStrokePx
-        paint.color = rimArgb
-        canvas.drawCircle(localCx, localCy, radius, paint)
-
+        canvas.drawCircle(half, half, half, paint)
         bitmap = target
-        width = bw
-        height = bh
-        drawLeft = left
-        drawTop = top
-        key = hash
+        keyInner = glowInnerArgb
+        keyMid = glowMidArgb
+        hasKey = true
         return target
     }
 
     fun clear() {
         bitmap = null
-        width = 0
-        height = 0
-        drawLeft = 0f
-        drawTop = 0f
-        key = 0
+        hasKey = false
     }
 }
 
@@ -876,6 +991,10 @@ internal fun drawDestinationLabels(
     candidatesXBuf: FloatArray,
     leaderPaint: Paint,
     labelPaint: Paint,
+    clipMinX: Float = 0f,
+    clipMinY: Float = 0f,
+    clipMaxX: Float = w,
+    clipMaxY: Float = h,
 ) {
     // In-place insertion sort descending by depth on active prefix [0, endpointCount) (zero allocations)
     for (i in 1 until endpointCount) {
@@ -912,12 +1031,12 @@ internal fun drawDestinationLabels(
         for (dyIdx in 0 until 5) {
             if (placed) break
             val ly = ep.y + dyOffsetsBuf[dyIdx]
-            if (ly - padY < padY || ly + padY > h - padY) continue
+            if (ly - padY < clipMinY + padY || ly + padY > clipMaxY - padY) continue
             candidatesXBuf[0] = ep.x + textOffsetX
             candidatesXBuf[1] = ep.x - textW - textOffsetX
             for (lxIdx in 0 until 2) {
                 val lx = candidatesXBuf[lxIdx]
-                if (lx < padX || lx + textW > w - padX) continue
+                if (lx < clipMinX + padX || lx + textW > clipMaxX - padX) continue
                 var overlaps = false
                 for (boxIdx in 0 until placedCount) {
                     val box = placedLabelsPool[boxIdx]

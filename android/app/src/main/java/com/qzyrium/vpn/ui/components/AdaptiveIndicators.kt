@@ -57,6 +57,8 @@ import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.tv.SimpleQrEncoder
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.tonalTrackBg
+import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.tr
 
 /**
@@ -184,7 +186,7 @@ fun UsageProgressBar(
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(99.dp))
-            .background(c.muted),
+            .background(tonalTrackBg(c)),
     ) {
         Box(
             modifier = Modifier
@@ -437,7 +439,7 @@ fun ProxyIconImage(
             modifier = modifier
                 .size(size)
                 .clip(RoundedCornerShape(cornerRadius))
-                .background(c.muted.copy(alpha = 0.65f)),
+                .background(tonalWellBg(c)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
