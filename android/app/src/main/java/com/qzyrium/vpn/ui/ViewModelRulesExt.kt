@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import com.qzyrium.vpn.R
 
 internal fun QzyriumViewModel.mutateActiveProfileRules(
     transform: (List<CustomRuleItem>) -> List<CustomRuleItem>,
@@ -63,7 +64,7 @@ internal fun QzyriumViewModel.performToggleRulePreset(
         }
     }
     if (!ok) {
-        showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+        showToast(str(R.string.rules_editor_add_a_subscription_profile_first))
     }
 }
 
@@ -74,12 +75,12 @@ internal fun QzyriumViewModel.performAddCustomRule(
     target: String,
 ): Boolean {
     if (_uiState.value.activeProfile == null) {
-        showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+        showToast(str(R.string.rules_editor_add_a_subscription_profile_first))
         return false
     }
     val (valid, err) = NativeCore.safeValidateRule(ruleType, payload)
     if (!valid) {
-        showToast(err ?: msg("Некорректное правило", "Invalid rule"))
+        showToast(err ?: str(R.string.vm_rules_invalid_rule))
         return false
     }
     val pos = if (action.equals("append", ignoreCase = true) || action.equals("bottom", ignoreCase = true)) {
@@ -106,12 +107,12 @@ internal fun QzyriumViewModel.performUpdateCustomRule(
     position: String,
 ): Boolean {
     if (_uiState.value.activeProfile == null) {
-        showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+        showToast(str(R.string.rules_editor_add_a_subscription_profile_first))
         return false
     }
     val (valid, err) = NativeCore.safeValidateRule(ruleType, payload)
     if (!valid) {
-        showToast(err ?: msg("Некорректное правило", "Invalid rule"))
+        showToast(err ?: str(R.string.vm_rules_invalid_rule))
         return false
     }
     val normalizedType = ruleType.trim().uppercase()

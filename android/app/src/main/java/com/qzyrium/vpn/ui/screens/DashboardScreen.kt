@@ -47,7 +47,8 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.cardBorderColor
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Immutable
 internal data class DashboardUiSlice(
@@ -258,7 +259,7 @@ private fun DashboardScreenContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SectionTitle(
-                        title = tr("Обзор", "Overview"),
+                        title = resStr(R.string.dashboard_overview),
                         modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp),
                     )
                     slice.activeProfile?.let { prof ->

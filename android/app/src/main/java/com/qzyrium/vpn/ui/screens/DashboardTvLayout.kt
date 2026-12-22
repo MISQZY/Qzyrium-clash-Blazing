@@ -54,12 +54,12 @@ import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.cardBorderColor
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
+import com.qzyrium.vpn.ui.theme.resStr
 
 private const val TV_GLOBE_IDLE_TIMEOUT_MS = 60_000L
 
@@ -90,9 +90,9 @@ internal fun TvDashboardLayout(
     val mode = slice.routingMode
     val isGlobal = mode == RoutingMode.GLOBAL
     val modeSubtitle = when (mode) {
-        RoutingMode.GLOBAL -> tr("Глобальный", "Global")
-        RoutingMode.DIRECT -> tr("Напрямую", "Direct")
-        RoutingMode.RULE -> tr("По правилам", "Rule mode")
+        RoutingMode.GLOBAL -> resStr(R.string.adaptive_global)
+        RoutingMode.DIRECT -> resStr(R.string.dashboard_tv_layout_direct)
+        RoutingMode.RULE -> resStr(R.string.dashboard_tv_layout_rule_mode)
     }
 
     // Pause TV globe auto-rotation when VPN is disconnected or after 60s of remote inactivity
@@ -137,7 +137,7 @@ internal fun TvDashboardLayout(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SectionTitle(title = tr("Обзор", "Overview"))
+            SectionTitle(title = resStr(R.string.dashboard_overview))
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
@@ -164,7 +164,7 @@ internal fun TvDashboardLayout(
                     )
                 }
                 Text(
-                    text = activeProfile?.name ?: tr("Нет профиля", "No profile"),
+                    text = activeProfile?.name ?: resStr(R.string.dashboard_tv_layout_no_profile),
                     fontSize = 14.sp,
                     color = if (activeProfile != null) c.primary else c.mutedForeground,
                     maxLines = 1,
@@ -266,11 +266,11 @@ internal fun TvDashboardLayout(
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_files,
                         title = if (slice.activeProfile == null) {
-                            tr("Импорт QR", "QR Import")
+                            resStr(R.string.dashboard_tv_layout_qr_import)
                         } else {
-                            tr("Профили", "Profiles")
+                            resStr(R.string.dashboard_tv_layout_profiles)
                         },
-                        subtitle = slice.activeProfile?.name ?: tr("С телефона по Wi-Fi", "From Phone Wi-Fi"),
+                        subtitle = slice.activeProfile?.name ?: resStr(R.string.dashboard_tv_layout_from_phone_wi_fi),
                         highlight = slice.activeProfile == null,
                         onClick = {
                             if (slice.activeProfile == null) onOpenTvImport() else onNavigate(NavDestination.PROFILES)
@@ -279,8 +279,8 @@ internal fun TvDashboardLayout(
                     )
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_server_2,
-                        title = tr("Серверы", "Proxies"),
-                        subtitle = slice.selectedNodeName ?: tr("Выбрать узел", "Choose server"),
+                        title = resStr(R.string.dashboard_tv_layout_proxies),
+                        subtitle = slice.selectedNodeName ?: resStr(R.string.dashboard_tv_layout_choose_server),
                         badgeDelayMs = slice.selectedNodeDelay,
                         highlight = false,
                         onClick = { onNavigate(NavDestination.PROXIES) },
@@ -294,7 +294,7 @@ internal fun TvDashboardLayout(
                 ) {
                     TvQuickActionTile(
                         iconRes = if (isGlobal) R.drawable.ic_tabler_world else R.drawable.ic_tabler_route,
-                        title = tr("Режим", "Routing"),
+                        title = resStr(R.string.dashboard_tv_layout_routing),
                         subtitle = modeSubtitle,
                         highlight = false,
                         onClick = {
@@ -309,7 +309,7 @@ internal fun TvDashboardLayout(
                     )
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_settings,
-                        title = tr("Туннель", "Tunnel"),
+                        title = resStr(R.string.dashboard_tv_layout_tunnel),
                         subtitle = if (slice.enableTun) "TUN · VPN" else "Proxy :${slice.mixedPort}",
                         highlight = false,
                         onClick = { onNavigate(NavDestination.SETTINGS) },

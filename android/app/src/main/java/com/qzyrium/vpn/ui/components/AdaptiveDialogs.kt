@@ -73,8 +73,8 @@ import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tonalThumbBg
 import com.qzyrium.vpn.ui.theme.tonalTrackBg
-import com.qzyrium.vpn.ui.theme.tr
 import kotlinx.coroutines.launch
+import com.qzyrium.vpn.ui.theme.resStr
 
 /**
  * Sleek native segmented control (single recessed track + smooth elevated active thumb).
@@ -215,7 +215,7 @@ fun QzyriumSearchBar(
         if (value.isNotEmpty()) {
             QzyriumIconButton(
                 icon = Icons.Rounded.Close,
-                contentDescription = tr("Очистить", "Clear"),
+                contentDescription = resStr(R.string.common_clear),
                 onClick = { onValueChange("") },
                 size = 28.dp,
                 iconSize = 15.dp,
@@ -277,7 +277,7 @@ fun QzyriumModalDialog(
                     )
                     QzyriumIconButton(
                         icon = Icons.Rounded.Close,
-                        contentDescription = tr("Закрыть", "Close"),
+                        contentDescription = resStr(R.string.common_close),
                         onClick = onDismiss,
                         size = 40.dp,
                         iconSize = 18.dp,
@@ -391,13 +391,13 @@ fun DesktopRoutingToggle(
     ) {
         RoutingToggleIconButton(
             iconRes = R.drawable.ic_tabler_route,
-            contentDescription = tr("Правила", "Rule"),
+            contentDescription = resStr(R.string.adaptive_rule),
             active = selected == RoutingMode.RULE,
             onClick = { onSelect(RoutingMode.RULE) },
         )
         RoutingToggleIconButton(
             iconRes = R.drawable.ic_tabler_world,
-            contentDescription = tr("Глобальный", "Global"),
+            contentDescription = resStr(R.string.adaptive_global),
             active = selected == RoutingMode.GLOBAL,
             onClick = { onSelect(RoutingMode.GLOBAL) },
         )

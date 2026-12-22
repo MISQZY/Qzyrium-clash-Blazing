@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.content.res.Configuration
 import android.os.Build
 import android.util.Log
 import androidx.annotation.StringRes
@@ -16,17 +15,9 @@ import androidx.core.app.ServiceCompat
 import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.core.AppConstants
+import com.qzyrium.vpn.core.localizedContext
 import com.qzyrium.vpn.data.RoutingMode
 import java.util.Locale
-
-internal fun localizedContext(context: Context, language: String): Context {
-    val lang = language.trim().lowercase(Locale.US)
-    if (lang != "ru" && lang != "en") return context
-    val config = Configuration(context.resources.configuration).apply {
-        setLocale(Locale.forLanguageTag(lang))
-    }
-    return runCatching { context.createConfigurationContext(config) }.getOrDefault(context)
-}
 
 /**
  * Manages the foreground service notification channel, PendingIntents, and debounced status updates

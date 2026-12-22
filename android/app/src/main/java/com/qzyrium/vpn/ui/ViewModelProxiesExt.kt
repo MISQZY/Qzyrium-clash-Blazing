@@ -20,15 +20,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import com.qzyrium.vpn.R
 
 internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName: String) {
     val group = _uiState.value.proxyGroups.firstOrNull { it.name == groupName }
     if (group != null && !group.type.equals("Selector", ignoreCase = true)) {
         showToast(
-            msg(
-                "Группа «$groupName» (${group.type}) выбирает узел автоматически",
-                "Group \"$groupName\" (${group.type}) selects nodes automatically",
-            ),
+            str(R.string.vm_proxies_group_selects_nodes_automatically, groupName, group.type),
         )
         return
     }
@@ -72,10 +70,7 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
                         }
                         refreshLiveProxies()
                         showToast(
-                            msg(
-                                "Не удалось переключить узел в «$groupName»",
-                                "Failed to switch node in \"$groupName\"",
-                            ),
+                            str(R.string.vm_proxies_failed_to_switch_node_in, groupName),
                         )
                     }
                 }
@@ -155,7 +150,7 @@ internal fun QzyriumViewModel.performCancelAllDelayTests() {
 
 internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
     if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-        showToast(msg("Подключите VPN для замера задержки", "Connect VPN to run latency tests"))
+        showToast(str(R.string.vm_proxies_connect_vpn_to_run_latency_tests))
         return
     }
     // Tapping a spinning group button cancels its in-flight latency test.
@@ -212,7 +207,7 @@ internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
 
 internal fun QzyriumViewModel.performTestAllGroupsDelays() {
     if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-        showToast(msg("Подключите VPN для замера задержки", "Connect VPN to run latency tests"))
+        showToast(str(R.string.vm_proxies_connect_vpn_to_run_latency_tests))
         return
     }
     // Tapping the active "Testing..." button cancels the running mass latency test.
@@ -382,7 +377,7 @@ internal fun QzyriumViewModel.refreshOfflineProxies() {
 
 internal fun QzyriumViewModel.performOpenProvidersModal() {
     if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-        showToast(msg("Сначала подключите VPN", "Connect VPN first"))
+        showToast(str(R.string.vm_proxies_connect_vpn_first))
         return
     }
     _uiState.update { it.copy(providersModalOpen = true) }
@@ -457,7 +452,7 @@ private fun QzyriumViewModel.refreshProvider(
                 performRefreshProvidersList()
                 onRefreshed()
             } else {
-                showToast(msg("Не удалось обновить «$name»", "Failed to update \"$name\""))
+                showToast(str(R.string.vm_proxies_failed_to_update, name))
             }
         } finally {
             _uiState.update { cur -> withUpdating(cur, getUpdating(cur) - name) }
@@ -470,7 +465,7 @@ internal fun QzyriumViewModel.performRefreshProxyProvider(name: String) = refres
     getUpdating = { it.updatingProxyProviders },
     withUpdating = { cur, set -> cur.copy(updatingProxyProviders = set) },
     refreshCall = { apiClient.refreshProxyProvider(name) },
-    successToast = { msg("Провайдер «$name» обновлён", "Provider \"$name\" updated") },
+    successToast = { str(R.string.vm_proxies_provider_updated, name) },
     onRefreshed = { refreshLiveProxies() },
 )
 
@@ -479,6 +474,6 @@ internal fun QzyriumViewModel.performRefreshRuleProvider(name: String) = refresh
     getUpdating = { it.updatingRuleProviders },
     withUpdating = { cur, set -> cur.copy(updatingRuleProviders = set) },
     refreshCall = { apiClient.refreshRuleProvider(name) },
-    successToast = { msg("Провайдер правил «$name» обновлён", "Rule provider \"$name\" updated") },
+    successToast = { str(R.string.vm_proxies_rule_provider_updated, name) },
     onRefreshed = { refreshLiveRules() },
 )

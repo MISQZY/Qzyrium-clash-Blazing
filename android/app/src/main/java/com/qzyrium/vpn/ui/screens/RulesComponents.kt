@@ -60,6 +60,8 @@ import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.QzyriumColors
 import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 private val LiveRulesListShape = RoundedCornerShape(14.dp)
 
@@ -85,8 +87,8 @@ internal fun RuleTargetChipRow(
         items(targets, key = { it }) { target ->
             val label = if (localizeBuiltins) {
                 when (target.uppercase()) {
-                    "DIRECT" -> tr("DIRECT (Напрямую)", "DIRECT")
-                    "REJECT" -> tr("REJECT (Блок)", "REJECT")
+                    "DIRECT" -> resStr(R.string.rules_direct)
+                    "REJECT" -> resStr(R.string.rules_reject)
                     else -> target
                 }
             } else {
@@ -119,12 +121,12 @@ internal fun RuleActionPicker(
     selected: RuleActionChoice,
     onSelect: (RuleActionChoice) -> Unit,
 ) {
-    QzyriumSectionLabel(title = tr("ДЕЙСТВИЕ", "ACTION"))
+    QzyriumSectionLabel(title = resStr(R.string.rules_action))
     QzyriumSegmentedControl(
         options = listOf(
-            tr("Через VPN", "Via VPN"),
-            tr("Напрямую", "Direct"),
-            tr("Блок", "Block"),
+            resStr(R.string.rules_via_vpn),
+            resStr(R.string.dashboard_tv_layout_direct),
+            resStr(R.string.rules_block),
         ),
         selectedIndex = selected.ordinal,
         onSelect = { idx -> onSelect(RuleActionChoice.entries.getOrElse(idx) { RuleActionChoice.BLOCK }) },
@@ -149,9 +151,9 @@ internal fun SplitTunnelModeSelector(
     if (segmented) {
         QzyriumSegmentedControl(
             options = listOf(
-                tr("Все", "All"),
-                tr("Исключить", "Bypass"),
-                tr("Выбранные", "Selected"),
+                resStr(R.string.connections_all),
+                resStr(R.string.rules_bypass),
+                resStr(R.string.rules_selected),
             ),
             selectedIndex = orderedModes.indexOf(mode).coerceAtLeast(0),
             onSelect = { idx -> onSelect(orderedModes.getOrElse(idx) { SplitTunnelMode.DISABLED }) },
@@ -164,21 +166,21 @@ internal fun SplitTunnelModeSelector(
         ) {
             item(key = "split-off", contentType = "split-chip") {
                 QzyriumFocusableChip(
-                    label = tr("Выкл", "Off"),
+                    label = resStr(R.string.rules_off),
                     active = mode == SplitTunnelMode.DISABLED,
                     onClick = { onSelect(SplitTunnelMode.DISABLED) },
                 )
             }
             item(key = "split-bypass", contentType = "split-chip") {
                 QzyriumFocusableChip(
-                    label = tr("Исключить", "Bypass"),
+                    label = resStr(R.string.rules_bypass),
                     active = mode == SplitTunnelMode.BYPASS_SELECTED,
                     onClick = { onSelect(SplitTunnelMode.BYPASS_SELECTED) },
                 )
             }
             item(key = "split-only", contentType = "split-chip") {
                 QzyriumFocusableChip(
-                    label = tr("Только выбранные", "Proxy Only"),
+                    label = resStr(R.string.rules_proxy_only),
                     active = mode == SplitTunnelMode.PROXY_ONLY_SELECTED,
                     onClick = { onSelect(SplitTunnelMode.PROXY_ONLY_SELECTED) },
                 )
@@ -429,7 +431,7 @@ private fun <T> SearchableRulesList(
     if (filtered.isEmpty()) {
         QzyriumEmptyState(
             icon = Icons.Rounded.Route,
-            title = if (items.isEmpty()) emptyTitle else tr("Совпадений не найдено", "No matches"),
+            title = if (items.isEmpty()) emptyTitle else resStr(R.string.connections_no_matches),
             subtitle = if (items.isEmpty()) emptySubtitle else null,
         )
     } else {
@@ -450,10 +452,7 @@ private fun <T> SearchableRulesList(
             if (totalMatching > filtered.size) {
                 item(key = truncatedKey, contentType = "live-rules-truncated") {
                     Text(
-                        text = tr(
-                            "Показаны первые ${filtered.size} из $totalMatching правил",
-                            "Showing first ${filtered.size} of $totalMatching rules",
-                        ),
+                        text = resStr(R.string.rules_showing_first_of_rules, filtered.size, totalMatching),
                         fontSize = 13.sp,
                         color = c.mutedForeground,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -484,8 +483,8 @@ internal fun LiveRulesInspectorTab(
             items = baseEditableRules,
             searchQuery = liveSearch,
             onSearchChange = onLiveSearchChange,
-            searchPlaceholder = tr("Поиск и переопределение правил профиля…", "Search & override profile rules…"),
-            emptyTitle = tr("Совпадений не найдено", "No matches"),
+            searchPlaceholder = resStr(R.string.rules_search_amp_override_profile_rules),
+            emptyTitle = resStr(R.string.connections_no_matches),
             emptySubtitle = null,
             showSearchWhenEmpty = true,
             isTv = isTv,
@@ -540,9 +539,9 @@ internal fun LiveRulesInspectorTab(
                         if (!active || isOverridden) {
                             Text(
                                 text = if (!active) {
-                                    "· ${tr("Отключено", "Disabled")}"
+                                    "· ${resStr(R.string.rules_disabled)}"
                                 } else {
-                                    "· ${tr("Изменено", "Overridden")}"
+                                    "· ${resStr(R.string.rules_overridden)}"
                                 },
                                 fontSize = 11.sp,
                                 color = if (!active) c.destructive else c.warning,
@@ -563,12 +562,9 @@ internal fun LiveRulesInspectorTab(
             items = liveRules,
             searchQuery = liveSearch,
             onSearchChange = onLiveSearchChange,
-            searchPlaceholder = tr("Поиск в правилах профиля…", "Search active profile rules…"),
-            emptyTitle = tr("Нет активных правил", "No active rules"),
-            emptySubtitle = tr(
-                "Подключите VPN, чтобы посмотреть правила текущего профиля.",
-                "Connect VPN to inspect live profile rules.",
-            ),
+            searchPlaceholder = resStr(R.string.rules_search_active_profile_rules),
+            emptyTitle = resStr(R.string.rules_no_active_rules),
+            emptySubtitle = resStr(R.string.rules_connect_vpn_to_inspect_live_profile),
             showSearchWhenEmpty = false,
             isTv = isTv,
             matchesQuery = { r, q ->
@@ -621,9 +617,9 @@ internal fun PresetListRow(
 ) {
     val c = LocalQzyriumColors.current
     val (actionLabel, actionColor) = when (preset.action) {
-        RuleActionChoice.VPN -> tr("Через VPN", "VPN") to c.primary
-        RuleActionChoice.DIRECT -> tr("Напрямую", "Direct") to c.success
-        RuleActionChoice.BLOCK -> tr("Блок", "Block") to c.destructive
+        RuleActionChoice.VPN -> resStr(R.string.rules_vpn) to c.primary
+        RuleActionChoice.DIRECT -> resStr(R.string.dashboard_tv_layout_direct) to c.success
+        RuleActionChoice.BLOCK -> resStr(R.string.rules_block) to c.destructive
     }
 
     Row(
@@ -694,15 +690,15 @@ internal fun CustomSiteListRow(
     val effectivelyActive = item.enabled && !hasError
 
     val actionLabel = when (item.proxy.uppercase()) {
-        "DIRECT" -> tr("Напрямую", "Direct")
-        "REJECT", "REJECT-DROP" -> tr("Блок", "Block")
+        "DIRECT" -> resStr(R.string.dashboard_tv_layout_direct)
+        "REJECT", "REJECT-DROP" -> resStr(R.string.rules_block)
         else -> item.proxy
     }
     val actionColor = ruleTargetColor(item.proxy, c)
     val posLabel = if (item.position.equals("bottom", ignoreCase = true)) {
-        tr("Снизу", "Bottom")
+        resStr(R.string.rules_bottom)
     } else {
-        tr("Сверху", "Top")
+        resStr(R.string.rules_top)
     }
 
     Row(
@@ -748,9 +744,9 @@ internal fun CustomSiteListRow(
                 )
                 Text(
                     text = if (hasError) {
-                        "${item.type} · $actionLabel · ${tr("Ошибка · Откл", "Error · Disabled")}"
+                        "${item.type} · $actionLabel · ${resStr(R.string.rules_error_disabled)}"
                     } else {
-                        "${item.type} · $actionLabel · $posLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}"
+                        "${item.type} · $actionLabel · $posLabel · ${if (item.enabled) resStr(R.string.rules_on) else resStr(R.string.rules_off)}"
                     },
                     fontSize = 12.sp,
                     color = when {
@@ -774,7 +770,7 @@ internal fun CustomSiteListRow(
         }
         QzyriumIconButton(
             icon = Icons.Rounded.Edit,
-            contentDescription = tr("Редактировать", "Edit"),
+            contentDescription = resStr(R.string.profile_edit),
             tint = c.mutedForeground,
             onClick = onEdit,
             size = 36.dp,
@@ -782,7 +778,7 @@ internal fun CustomSiteListRow(
         )
         QzyriumIconButton(
             icon = Icons.Rounded.DeleteOutline,
-            contentDescription = tr("Удалить", "Remove"),
+            contentDescription = resStr(R.string.rules_remove),
             tint = c.destructive,
             onClick = onRemove,
             size = 36.dp,

@@ -34,7 +34,7 @@ import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Composable
 internal fun SettingsStartupCard(
@@ -47,33 +47,27 @@ internal fun SettingsStartupCard(
     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
         SettingsSectionHeader(
             iconRes = R.drawable.ic_tabler_device_desktop_cog,
-            title = tr("Запуск и профили", "Startup & Profiles"),
+            title = resStr(R.string.settings_system_startup_amp_profiles),
         )
         Spacer(Modifier.height(6.dp))
         QzyriumToggleRow(
-            title = tr("Автоподключение при загрузке", "Auto-connect on Boot"),
-            description = tr(
-                "Запускать VPN автоматически после включения устройства.",
-                "Start VPN automatically when device boots.",
-            ),
+            title = resStr(R.string.settings_system_auto_connect_on_boot),
+            description = resStr(R.string.settings_system_start_vpn_automatically_when_device_boots),
             checked = settings.autoConnectOnBoot,
             onToggle = { onSetAutoConnectBoot(!settings.autoConnectOnBoot) },
         )
         Spacer(Modifier.height(4.dp))
         QzyriumToggleRow(
-            title = tr("Автообновление подписок", "Auto-update Subscriptions"),
-            description = tr(
-                "Автоматически обновлять устаревшие подписки при открытии приложения.",
-                "Automatically refresh stale subscriptions when opening the app.",
-            ),
+            title = resStr(R.string.settings_system_auto_update_subscriptions),
+            description = resStr(R.string.settings_system_automatically_refresh_stale_subscriptions),
             checked = settings.autoUpdateProfiles,
             onToggle = { onSetAutoUpdateProfiles(!settings.autoUpdateProfiles) },
         )
         if (isTv) {
             Spacer(Modifier.height(4.dp))
             QzyriumToggleRow(
-                title = tr("Безопасные отступы TV (Overscan)", "TV Overscan Safe Area"),
-                description = tr("Отступы по краям экрана телевизора.", "Safe margins around TV screen edges."),
+                title = resStr(R.string.settings_system_tv_overscan_safe_area),
+                description = resStr(R.string.settings_system_safe_margins_around_tv_screen_edges),
                 checked = settings.tvOverscanPadding,
                 onToggle = { onSetTvOverscan(!settings.tvOverscanPadding) },
             )
@@ -128,7 +122,7 @@ internal fun AppVersionBannerCard(
                         modifier = Modifier.size(24.dp),
                     )
                     Text(
-                        text = tr("Версия приложения", "App Version"),
+                        text = resStr(R.string.settings_system_app_version),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
@@ -158,7 +152,7 @@ internal fun AppVersionBannerCard(
                 )
                 QzyriumIconButton(
                     icon = Icons.Rounded.AutoAwesome,
-                    contentDescription = tr("Что нового", "What's New"),
+                    contentDescription = resStr(R.string.settings_system_what_s_new),
                     tint = c.primary,
                     onClick = onOpenWhatsNew,
                     size = 30.dp,
@@ -174,7 +168,7 @@ internal fun AppVersionBannerCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 ) {
                     Text(
-                        text = tr("Доступно обновление v$updateVersion", "Update v$updateVersion available"),
+                        text = resStr(R.string.settings_system_update_v_available, updateVersion),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = c.success,
@@ -183,12 +177,12 @@ internal fun AppVersionBannerCard(
                     if (!updateUrl.isNullOrBlank()) {
                         val dlLabel = if (downloading) {
                             if (downloadProgress != null && downloadProgress > 0) {
-                                tr("Загрузка $downloadProgress%", "Downloading $downloadProgress%")
+                                resStr(R.string.settings_system_downloading, downloadProgress)
                             } else {
-                                tr("Загрузка…", "Downloading…")
+                                resStr(R.string.settings_system_downloading_2)
                             }
                         } else {
-                            tr("Установить", "Install")
+                            resStr(R.string.settings_system_install)
                         }
                         QzyriumFocusableChip(
                             label = dlLabel,
@@ -202,7 +196,7 @@ internal fun AppVersionBannerCard(
 
             // Bottom button: Check for updates
             QzyriumFocusableChip(
-                label = if (checking) tr("Проверка обновлений…", "Checking for updates…") else tr("Проверить обновления", "Check for updates"),
+                label = if (checking) resStr(R.string.settings_system_checking_for_updates) else resStr(R.string.settings_system_check_for_updates),
                 icon = Icons.Rounded.Refresh,
                 active = checking,
                 onClick = { if (!checking) onCheckUpdate() },
@@ -222,25 +216,13 @@ internal fun WhatsNewDialog(
     val hasNewRelease = !updateVersion.isNullOrBlank()
     val displayVer = updateVersion ?: BuildConfig.VERSION_NAME
     QzyriumModalDialog(
-        title = "${tr("Что нового", "What's New")} · v$displayVer",
+        title = "${resStr(R.string.settings_system_what_s_new)} · v$displayVer",
         onDismiss = onDismiss,
     ) {
         val notes = updateNotes?.takeIf { it.isNotBlank() } ?: if (hasNewRelease) {
-            tr(
-                "Доступно обновление v$displayVer. Подробный список изменений опубликован на странице релизов GitHub.",
-                "Update v$displayVer is available. Full release notes are published on the GitHub Releases page.",
-            )
+            resStr(R.string.settings_system_update_v_is_available_full_release, displayVer)
         } else {
-            tr(
-                "• Обновлённый интерфейс Qzyrium Clash Blaze для Android и Android TV\n" +
-                    "• Сворачиваемые категории прокси с точным порядком групп профиля\n" +
-                    "• Быстрые правила маршрутизации, Split-Tunnel приложений и пресеты\n" +
-                    "• Нативное ядро VPN + hev-socks5-tunnel и поддержка тем десктопа",
-                "• Redesigned Qzyrium Clash Blaze UI for Android & Android TV\n" +
-                    "• Collapsible proxy categories matching desktop group ordering\n" +
-                    "• One-tap routing presets, per-app split tunneling & simple site rules\n" +
-                    "• Native VPN core + hev-socks5-tunnel and Desktop JSON themes",
-            )
+            resStr(R.string.settings_system_redesigned_qzyrium_clash_blaze_ui_for)
         }
         Text(
             text = notes,

@@ -52,10 +52,11 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
-import com.qzyrium.vpn.ui.theme.tr
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 /**
  * Pure open-source CameraX + ZXing QR Code scanner dialog for phones & tablets.
@@ -120,7 +121,7 @@ fun QrScannerDialog(
     }
 
     QzyriumModalDialog(
-        title = tr("Сканировать QR-код", "Scan QR Code"),
+        title = resStr(R.string.qr_scanner_scan_qr_code),
         onDismiss = onDismiss,
     ) {
         Column(
@@ -130,21 +131,18 @@ fun QrScannerDialog(
         ) {
             if (!hasCameraPermission) {
                 Text(
-                    text = tr(
-                        "Для сканирования QR-кода подписки требуется доступ к камере.",
-                        "Camera permission is required to scan a subscription QR code.",
-                    ),
+                    text = resStr(R.string.qr_scanner_camera_permission_is_required_to_scan),
                     fontSize = 15.sp,
                     color = c.mutedForeground,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QzyriumFocusableChip(
-                        label = tr("Разрешить камеру", "Grant Camera"),
+                        label = resStr(R.string.qr_scanner_grant_camera),
                         active = true,
                         onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                     )
                     QzyriumFocusableChip(
-                        label = tr("Настройки", "App Settings"),
+                        label = resStr(R.string.qr_scanner_app_settings),
                         active = false,
                         onClick = {
                             runCatching {
@@ -164,7 +162,7 @@ fun QrScannerDialog(
                     color = c.destructive,
                 )
                 QzyriumFocusableChip(
-                    label = tr("Повторить", "Retry"),
+                    label = resStr(R.string.common_retry),
                     active = true,
                     onClick = {
                         delivered.set(false)
@@ -177,10 +175,7 @@ fun QrScannerDialog(
                         runCatching { boundProvider.getAndSet(null)?.unbindAll() }
                     }
                 }
-                val unavailableMsg = tr(
-                    "Не удалось открыть камеру на этом устройстве.",
-                    "Could not open a camera on this device.",
-                )
+                val unavailableMsg = resStr(R.string.qr_scanner_could_not_open_a_camera_on)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -324,10 +319,7 @@ fun QrScannerDialog(
                     )
                 }
                 Text(
-                    text = tr(
-                        "Наведите камеру на QR-код подписки, URI-ссылки или экран Android TV.",
-                        "Point the camera at a subscription QR, proxy URI, or Android TV screen.",
-                    ),
+                    text = resStr(R.string.qr_scanner_point_the_camera_at_a_subscription),
                     fontSize = 14.sp,
                     color = c.mutedForeground,
                 )

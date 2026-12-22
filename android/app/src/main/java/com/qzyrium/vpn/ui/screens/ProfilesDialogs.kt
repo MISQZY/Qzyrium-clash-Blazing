@@ -51,8 +51,9 @@ import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.UsageProgressBar
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
-import com.qzyrium.vpn.ui.theme.tr
 import kotlinx.coroutines.launch
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 private val LAN_IMPORT_URL_REGEX = Regex(
     """^http://((?:192\.168|10\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)|172\.(?:1[6-9]|2\d|3[01]))(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}):(\d{1,5})/?(?:\?[^\s#]*)?$""",
@@ -87,7 +88,7 @@ internal fun TvWebImportCard(
             ) {
                 QrCodeCanvas(content = lanUrl, size = 160.dp)
                 Text(
-                    text = tr("Импорт по Wi-Fi", "Import over Wi-Fi"),
+                    text = resStr(R.string.profiles_import_over_wi_fi),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.foreground,
@@ -101,7 +102,7 @@ internal fun TvWebImportCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 QzyriumFocusableChip(
-                    label = tr("Остановить", "Stop"),
+                    label = resStr(R.string.profiles_stop),
                     active = false,
                     onClick = onStopTvImport,
                 )
@@ -118,16 +119,13 @@ internal fun TvWebImportCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = tr("Импорт по Wi-Fi", "Import over Wi-Fi"),
+                        text = resStr(R.string.profiles_import_over_wi_fi),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
                     )
                     Text(
-                        text = tr(
-                            "Отсканируйте QR-код с телефона или откройте адрес в той же сети Wi-Fi:",
-                            "Scan this QR code from your phone or open the address on the same Wi-Fi:",
-                        ),
+                        text = resStr(R.string.profiles_scan_this_qr_code_from_your),
                         fontSize = 15.sp,
                         color = c.mutedForeground,
                     )
@@ -142,7 +140,7 @@ internal fun TvWebImportCard(
                     )
                     Spacer(Modifier.height(4.dp))
                     QzyriumFocusableChip(
-                        label = tr("Остановить", "Stop"),
+                        label = resStr(R.string.profiles_stop),
                         active = false,
                         onClick = onStopTvImport,
                     )
@@ -172,7 +170,7 @@ internal fun TvProfileActionsDialog(
     ) {
         if (!isActive) {
             QzyriumFocusableChip(
-                label = tr("Выбрать профиль", "Select Profile"),
+                label = resStr(R.string.profiles_select_profile),
                 icon = Icons.Rounded.Check,
                 active = true,
                 onClick = {
@@ -184,7 +182,7 @@ internal fun TvProfileActionsDialog(
         }
         if (!profile.url.isNullOrBlank()) {
             QzyriumFocusableChip(
-                label = tr("Обновить подписку", "Update Subscription"),
+                label = resStr(R.string.profiles_update_subscription),
                 icon = Icons.Rounded.Refresh,
                 active = false,
                 onClick = {
@@ -195,7 +193,7 @@ internal fun TvProfileActionsDialog(
             )
             if (onShowQr != null) {
                 QzyriumFocusableChip(
-                    label = tr("Показать QR", "Show QR"),
+                    label = resStr(R.string.profile_show_qr),
                     icon = Icons.Rounded.QrCode2,
                     active = false,
                     onClick = {
@@ -207,7 +205,7 @@ internal fun TvProfileActionsDialog(
             }
         }
         QzyriumFocusableChip(
-            label = tr("Редактировать профиль", "Edit Profile"),
+            label = resStr(R.string.profile_edit_profile),
             icon = Icons.Rounded.Edit,
             active = false,
             onClick = {
@@ -219,7 +217,7 @@ internal fun TvProfileActionsDialog(
         val validSupportUrl = profile.supportUrl?.trim()?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) }
         if (validSupportUrl != null) {
             QzyriumFocusableChip(
-                label = tr("Поддержка", "Support"),
+                label = resStr(R.string.profile_support),
                 icon = Icons.AutoMirrored.Rounded.OpenInNew,
                 active = false,
                 onClick = {
@@ -230,7 +228,7 @@ internal fun TvProfileActionsDialog(
             )
         }
         QzyriumFocusableChip(
-            label = tr("Редактировать YAML", "Edit YAML"),
+            label = resStr(R.string.profile_edit_yaml),
             icon = Icons.Rounded.Code,
             active = false,
             onClick = {
@@ -240,7 +238,7 @@ internal fun TvProfileActionsDialog(
             modifier = Modifier.fillMaxWidth(),
         )
         QzyriumFocusableChip(
-            label = tr("Удалить профиль", "Delete Profile"),
+            label = resStr(R.string.profiles_delete_profile),
             icon = Icons.Rounded.DeleteOutline,
             active = false,
             accentColor = c.destructive,
@@ -264,7 +262,7 @@ internal fun ProfileQrDialog(
     QzyriumModalDialog(
         title = profileName,
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Копировать URL", "Copy URL"),
+        primaryActionLabel = resStr(R.string.profile_copy_url),
         onPrimaryAction = onCopyUrl,
     ) {
         Column(
@@ -306,15 +304,15 @@ internal fun AddProfileDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val emptyUrlMsg = tr("Введите URL подписки (https://...)", "Enter a subscription URL (https://...)")
-    val invalidUrlMsg = tr("URL подписки должен начинаться с https://", "Subscription URL must start with https://")
-    val emptyYamlMsg = tr("Вставьте YAML или ссылки узлов", "Paste YAML or proxy share links")
-    val localDefaultName = tr("Локальный профиль", "Local Profile")
+    val emptyUrlMsg = resStr(R.string.profiles_enter_a_subscription_url_https)
+    val invalidUrlMsg = resStr(R.string.profiles_subscription_url_must_start_with_https)
+    val emptyYamlMsg = resStr(R.string.profiles_paste_yaml_or_proxy_share_links)
+    val localDefaultName = resStr(R.string.profiles_local_profile)
 
     QzyriumModalDialog(
-        title = tr("Добавить профиль", "Add Profile"),
+        title = resStr(R.string.dashboard_cards_add_profile),
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Импортировать", "Import"),
+        primaryActionLabel = resStr(R.string.profiles_import),
         onPrimaryAction = {
             if (!isLocalYamlMode) {
                 val trimmedUrl = urlInput.trim()
@@ -341,7 +339,7 @@ internal fun AddProfileDialog(
         },
     ) {
         QzyriumSegmentedControl(
-            options = listOf(tr("URL подписки", "Subscription URL"), "YAML / URI"),
+            options = listOf(resStr(R.string.profiles_subscription_url), "YAML / URI"),
             selectedIndex = if (isLocalYamlMode) 1 else 0,
             onSelect = {
                 onModeChange(it == 1)
@@ -351,7 +349,7 @@ internal fun AddProfileDialog(
         DesktopTextField(
             value = nameInput,
             onValueChange = onNameChange,
-            label = tr("Название (необязательно)", "Name (optional)"),
+            label = resStr(R.string.profiles_name_optional),
             modifier = Modifier.fillMaxWidth(),
         )
         if (!isLocalYamlMode) {
@@ -365,7 +363,7 @@ internal fun AddProfileDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
             QzyriumToggleRow(
-                title = tr("Отправлять HWID устройства", "Send device HWID"),
+                title = resStr(R.string.profiles_send_device_hwid),
                 checked = sendHwid,
                 onToggle = onToggleSendHwid,
                 titleColor = c.mutedForeground,
@@ -384,16 +382,13 @@ internal fun AddProfileDialog(
                 minLines = 5,
                 maxLines = 8,
                 monospace = true,
-                label = tr("YAML или ссылки vless:// / ss://", "YAML or vless:// / ss:// links"),
+                label = resStr(R.string.profiles_yaml_or_vless_ss_links),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
         QzyriumToggleRow(
-            title = tr("Автовыбор сервера (AUTO)", "Auto server selection (AUTO)"),
-            description = tr(
-                "Только для списков URI. Выключите для ручного выбора без фоновых проверок (готовый Clash YAML не изменяется).",
-                "For URI lists only. Disable for manual selection without background checks (Clash YAML is kept as-is).",
-            ),
+            title = resStr(R.string.profiles_auto_server_selection_auto),
+            description = resStr(R.string.profiles_for_uri_lists_only_disable_for),
             checked = includeAutoGroup,
             onToggle = onToggleIncludeAutoGroup,
             titleColor = c.mutedForeground,
@@ -427,16 +422,16 @@ internal fun EditProfileYamlDialog(
     var saving by remember(profile.id, initialYaml) { mutableStateOf(false) }
 
     QzyriumModalDialog(
-        title = "${tr("Редактор YAML", "YAML Editor")}: ${profile.name}",
+        title = "${resStr(R.string.profiles_yaml_editor)}: ${profile.name}",
         onDismiss = {
             if (!saving) {
                 onDismiss()
             }
         },
         primaryActionLabel = if (saving) {
-            tr("Проверка…", "Validating…")
+            resStr(R.string.profiles_validating)
         } else {
-            tr("Сохранить", "Save & Apply")
+            resStr(R.string.profiles_save_amp_apply)
         },
         onPrimaryAction = {
             if (!saving) {
@@ -457,10 +452,7 @@ internal fun EditProfileYamlDialog(
     ) {
         if (customRulesCount > 0) {
             Text(
-                text = tr(
-                    "Примечание: поверх этого файла применяются пользовательские правила ($customRulesCount).",
-                    "Note: $customRulesCount custom rule override(s) are applied on top of this file.",
-                ),
+                text = resStr(R.string.profiles_note_custom_rule_override_s_are, customRulesCount),
                 fontSize = 13.sp,
                 color = c.mutedForeground,
             )
@@ -496,24 +488,18 @@ internal fun ProfilesQrImportDialog(
     val context = LocalContext.current
     val c = LocalQzyriumColors.current
     var pendingLanUrl by remember { mutableStateOf<String?>(null) }
-    val qrDefaultName = tr("QR-импорт", "QR Import")
-    val httpRejectedMsg = tr(
-        "Небезопасные ссылки http:// не поддерживаются. Используйте https://",
-        "Insecure http:// URLs are not supported. Use https://",
-    )
-    val invalidQrYamlMsg = tr(
-        "QR-код не содержит допустимую конфигурацию или превышает лимит размера",
-        "QR code does not contain valid configuration or exceeds size limit",
-    )
+    val qrDefaultName = resStr(R.string.profiles_qr_import)
+    val httpRejectedMsg = resStr(R.string.profiles_insecure_http_urls_are_not_supported)
+    val invalidQrYamlMsg = resStr(R.string.profiles_qr_code_does_not_contain_valid)
     val pendingLan = pendingLanUrl
     if (pendingLan != null) {
         QzyriumModalDialog(
-            title = tr("Открыть локальную ссылку?", "Open local LAN link?"),
+            title = resStr(R.string.profiles_open_local_lan_link),
             onDismiss = {
                 pendingLanUrl = null
                 onDismiss()
             },
-            primaryActionLabel = tr("Открыть", "Open"),
+            primaryActionLabel = resStr(R.string.common_open),
             onPrimaryAction = {
                 pendingLanUrl = null
                 onDismiss()
@@ -523,10 +509,7 @@ internal fun ProfilesQrImportDialog(
             },
         ) {
             Text(
-                text = tr(
-                    "Открыть этот незашифрованный адрес в локальной сети через браузер?",
-                    "Open this unencrypted local network address in your browser?",
-                ),
+                text = resStr(R.string.profiles_open_this_unencrypted_local_network_addres),
                 fontSize = 14.sp,
                 color = c.mutedForeground,
             )
@@ -587,12 +570,12 @@ internal fun ProfileSubscriptionMetrics(
     val expireSec = usage?.expire?.takeIf { it > 0L }
     val nowSec = remember(updatedAt, expireSec) { System.currentTimeMillis() / 1000L }
     val (daysText, daysColor) = when {
-        expireSec == null -> tr("Бессрочно", "No expiry") to c.foreground
-        expireSec <= nowSec -> tr("Истёк", "Expired") to c.destructive
+        expireSec == null -> resStr(R.string.profiles_no_expiry) to c.foreground
+        expireSec <= nowSec -> resStr(R.string.profiles_expired) to c.destructive
         else -> {
             val daysLeft = ((expireSec - nowSec) / 86400L).coerceAtLeast(1L)
             val color = if (daysLeft <= 7L) c.warning else c.foreground
-            tr("$daysLeft дн.", "$daysLeft d") to color
+            resStr(R.string.profiles_d, daysLeft) to color
         }
     }
 
@@ -606,7 +589,7 @@ internal fun ProfileSubscriptionMetrics(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = tr("Осталось", "Remaining"),
+                    text = resStr(R.string.profiles_remaining),
                     fontSize = 13.sp,
                     color = c.mutedForeground,
                     maxLines = 1,
@@ -614,7 +597,7 @@ internal fun ProfileSubscriptionMetrics(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (hasTotal) formatBytes(remainingBytes, isRu = isRu) else tr("Безлимит", "Unlimited"),
+                    text = if (hasTotal) formatBytes(remainingBytes, isRu = isRu) else resStr(R.string.adaptive_indicators_unlimited),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (hasTotal) c.foreground else c.primary,
@@ -629,7 +612,7 @@ internal fun ProfileSubscriptionMetrics(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = tr("Срок", "Expires"),
+                    text = resStr(R.string.profiles_expires),
                     fontSize = 13.sp,
                     color = c.mutedForeground,
                     maxLines = 1,
@@ -653,7 +636,7 @@ internal fun ProfileSubscriptionMetrics(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = tr("Использовано", "Used"),
+                    text = resStr(R.string.profiles_used),
                     fontSize = 13.sp,
                     color = c.mutedForeground,
                     maxLines = 1,
@@ -702,14 +685,14 @@ internal fun EditProfileDialog(
     var saving by remember(profile.id) { mutableStateOf(false) }
     var errorText by remember(profile.id) { mutableStateOf<String?>(null) }
 
-    val emptyNameMsg = tr("Введите название профиля", "Enter a profile name")
-    val invalidUrlMsg = tr("URL подписки должен начинаться с https://", "Subscription URL must start with https://")
-    val invalidIntervalMsg = tr("Интервал должен быть от 1 до 8760 часов", "Interval must be between 1 and 8760 hours")
+    val emptyNameMsg = resStr(R.string.profiles_enter_a_profile_name)
+    val invalidUrlMsg = resStr(R.string.profiles_subscription_url_must_start_with_https)
+    val invalidIntervalMsg = resStr(R.string.profiles_interval_must_be_between_1_and)
 
     QzyriumModalDialog(
-        title = tr("Редактировать профиль", "Edit Profile"),
+        title = resStr(R.string.profile_edit_profile),
         onDismiss = { if (!saving) onDismiss() },
-        primaryActionLabel = if (saving) tr("Сохранение…", "Saving…") else tr("Сохранить", "Save"),
+        primaryActionLabel = if (saving) resStr(R.string.profiles_saving) else resStr(R.string.common_save),
         onPrimaryAction = {
             if (saving) return@QzyriumModalDialog
             val cleanName = nameInput.trim()
@@ -752,7 +735,7 @@ internal fun EditProfileDialog(
                 nameInput = it
                 errorText = null
             },
-            label = tr("Название", "Name"),
+            label = resStr(R.string.profiles_name),
             modifier = Modifier.fillMaxWidth(),
         )
         if (isRemote) {
@@ -771,14 +754,14 @@ internal fun EditProfileDialog(
                     intervalInput = it.filter(Char::isDigit).take(4)
                     errorText = null
                 },
-                label = tr("Интервал автообновления (часы)", "Auto-update interval (hours)"),
+                label = resStr(R.string.profiles_auto_update_interval_hours),
                 placeholder = "24",
                 monospace = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
             QzyriumToggleRow(
-                title = tr("Отправлять HWID устройства", "Send device HWID"),
+                title = resStr(R.string.profiles_send_device_hwid),
                 checked = sendHwid,
                 onToggle = { sendHwid = !sendHwid },
                 titleColor = c.mutedForeground,

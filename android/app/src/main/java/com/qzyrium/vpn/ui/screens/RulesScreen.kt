@@ -45,8 +45,9 @@ import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
+import com.qzyrium.vpn.ui.theme.resPlural
 
 @Immutable
 private data class RulesUiSlice(
@@ -254,8 +255,8 @@ private fun RulesScreenContent(
         if (isPhone) {
             QzyriumSegmentedControl(
                 options = listOf(
-                    tr("Умные правила", "Smart Rules"),
-                    tr("Из профиля ($profileRuleCount)", "Profile ($profileRuleCount)"),
+                    resStr(R.string.rules_smart_rules),
+                    resStr(R.string.rules_profile, profileRuleCount),
                 ),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
@@ -266,31 +267,17 @@ private fun RulesScreenContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val presetsLabel = trCount(
-                    activePresetIds.size,
-                    "пресет",
-                    "пресета",
-                    "пресетов",
-                    "preset",
-                    "presets",
-                )
-                val sitesLabel = trCount(
-                    userSiteRules.size,
-                    "сайт",
-                    "сайта",
-                    "сайтов",
-                    "site",
-                    "sites",
-                )
+                val presetsLabel = resPlural(R.plurals.rules_presets_count, activePresetIds.size, activePresetIds.size)
+                val sitesLabel = resPlural(R.plurals.rules_sites_count, userSiteRules.size, userSiteRules.size)
                 SectionTitle(
-                    title = tr("Правила", "Rules"),
+                    title = resStr(R.string.proxies_rules),
                     subtitle = "$presetsLabel · $sitesLabel",
                     modifier = Modifier.weight(1f).padding(end = 16.dp),
                 )
                 QzyriumSegmentedControl(
                     options = listOf(
-                        tr("Умные", "Smart"),
-                        tr("Профиль ($profileRuleCount)", "Profile ($profileRuleCount)"),
+                        resStr(R.string.rules_smart),
+                        resStr(R.string.rules_profile_2, profileRuleCount),
                     ),
                     selectedIndex = activeTab,
                     onSelect = { activeTab = it },
@@ -311,12 +298,12 @@ private fun RulesScreenContent(
                         modifier = Modifier.padding(bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        QzyriumSectionLabel(title = tr("РЕЖИМ МАРШРУТИЗАЦИИ", "ROUTING MODE"))
+                        QzyriumSectionLabel(title = resStr(R.string.rules_routing_mode))
                         QzyriumSegmentedControl(
                             options = listOf(
-                                tr("Правила", "Rules"),
-                                tr("Весь VPN", "Global"),
-                                tr("Напрямую", "Direct"),
+                                resStr(R.string.proxies_rules),
+                                resStr(R.string.rules_global),
+                                resStr(R.string.dashboard_tv_layout_direct),
                             ),
                             selectedIndex = when (slice.routingMode) {
                                 RoutingMode.RULE -> 0
@@ -336,18 +323,9 @@ private fun RulesScreenContent(
                         )
                         Text(
                             text = when (slice.routingMode) {
-                                RoutingMode.RULE -> tr(
-                                    "Трафик распределяется по правилам профиля, пресетам и вашим сайтам.",
-                                    "Traffic follows profile rules, presets, and your custom sites.",
-                                )
-                                RoutingMode.GLOBAL -> tr(
-                                    "Весь трафик устройства направляется через выбранный прокси.",
-                                    "All device traffic is routed through the selected proxy.",
-                                )
-                                RoutingMode.DIRECT -> tr(
-                                    "Все сайты открываются напрямую, минуя VPN-серверы.",
-                                    "All traffic connects directly bypassing VPN servers.",
-                                )
+                                RoutingMode.RULE -> resStr(R.string.rules_traffic_follows_profile_rules_presets_and)
+                                RoutingMode.GLOBAL -> resStr(R.string.rules_all_device_traffic_is_routed_through)
+                                RoutingMode.DIRECT -> resStr(R.string.rules_all_traffic_connects_directly_bypassing_vp)
                             },
                             fontSize = 14.sp,
                             color = c.mutedForeground,
@@ -363,11 +341,11 @@ private fun RulesScreenContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         QzyriumSectionLabel(
-                            title = tr("ПРИЛОЖЕНИЯ (SPLIT-TUNNEL)", "PER-APP ROUTING"),
+                            title = resStr(R.string.rules_per_app_routing),
                             trailing = if (splitMode != SplitTunnelMode.DISABLED) {
                                 {
                                     QzyriumFocusableChip(
-                                        label = tr("Выбрать ($selectedPkgCount)", "Pick ($selectedPkgCount)"),
+                                        label = resStr(R.string.rules_pick, selectedPkgCount),
                                         active = true,
                                         ghost = true,
                                         onClick = {
@@ -389,18 +367,9 @@ private fun RulesScreenContent(
                         )
                         Text(
                             text = when (splitMode) {
-                                SplitTunnelMode.DISABLED -> tr(
-                                    "Все приложения используют VPN-подключение.",
-                                    "All apps use the VPN connection.",
-                                )
-                                SplitTunnelMode.BYPASS_SELECTED -> tr(
-                                    "Выбранные приложения идут напрямую в обход VPN.",
-                                    "Selected apps bypass the VPN and connect directly.",
-                                )
-                                SplitTunnelMode.PROXY_ONLY_SELECTED -> tr(
-                                    "Только выбранные приложения идут через VPN.",
-                                    "Only selected apps are routed through the VPN.",
-                                )
+                                SplitTunnelMode.DISABLED -> resStr(R.string.rules_all_apps_use_the_vpn_connection)
+                                SplitTunnelMode.BYPASS_SELECTED -> resStr(R.string.rules_selected_apps_bypass_the_vpn_and)
+                                SplitTunnelMode.PROXY_ONLY_SELECTED -> resStr(R.string.rules_only_selected_apps_are_routed_through)
                             },
                             fontSize = 13.sp,
                             color = c.mutedForeground,
@@ -415,7 +384,7 @@ private fun RulesScreenContent(
                         modifier = Modifier.padding(bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        QzyriumSectionLabel(title = tr("БЫСТРЫЕ ПРАВИЛА", "QUICK PRESETS"))
+                        QzyriumSectionLabel(title = resStr(R.string.rules_quick_presets))
                         if (isPhone) {
                             PresetColumnCard(
                                 presets = MOBILE_TV_PRESETS,
@@ -456,10 +425,10 @@ private fun RulesScreenContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         QzyriumSectionLabel(
-                            title = tr("СВОИ САЙТЫ (${userSiteRules.size})", "CUSTOM SITES (${userSiteRules.size})"),
+                            title = resStr(R.string.rules_custom_sites, userSiteRules.size),
                             trailing = {
                                 QzyriumFocusableChip(
-                                    label = tr("Добавить", "Add"),
+                                    label = resStr(R.string.common_add),
                                     icon = Icons.Rounded.Add,
                                     active = true,
                                     ghost = true,
@@ -469,10 +438,7 @@ private fun RulesScreenContent(
                         )
                         if (userSiteRules.isEmpty()) {
                             Text(
-                                text = tr(
-                                    "Нажмите «Добавить», чтобы пустить нужный сайт или IP напрямую, через VPN или заблокировать.",
-                                    "Tap 'Add' to route any domain or IP directly, through VPN, or block it.",
-                                ),
+                                text = resStr(R.string.rules_tap_add_to_route_any_domain),
                                 fontSize = 14.sp,
                                 color = c.mutedForeground,
                                 modifier = Modifier.padding(horizontal = 4.dp),

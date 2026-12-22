@@ -40,7 +40,7 @@ import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Composable
 internal fun GeoDatabasesSection(
@@ -56,7 +56,7 @@ internal fun GeoDatabasesSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = tr("Базы GeoIP / GeoSite", "GeoIP / GeoSite Databases"),
+            text = resStr(R.string.settings_geo_geoip_geosite_databases),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = c.mutedForeground,
@@ -97,7 +97,7 @@ internal fun GeoDatabasesSection(
                     )
                 }
                 QzyriumFocusableChip(
-                    label = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Update"),
+                    label = if (updating) resStr(R.string.common_updating) else resStr(R.string.common_update),
                     icon = Icons.Rounded.Refresh,
                     active = false,
                     accentColor = if (updating) c.primary else null,
@@ -136,8 +136,8 @@ internal fun SettingsResourcesBackupCard(
     }
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_database,
-        title = tr("Ресурсы и резервные копии", "Resources & Backup"),
-        summary = if (isTv) "GeoIP · GeoSite" else tr("GeoIP / GeoSite · Бэкап", "GeoIP / GeoSite · Backup"),
+        title = resStr(R.string.settings_geo_resources_amp_backup),
+        summary = if (isTv) "GeoIP · GeoSite" else resStr(R.string.settings_geo_geoip_geosite_backup),
         expanded = expanded,
         onToggle = onToggleExpanded,
     ) {
@@ -148,9 +148,9 @@ internal fun SettingsResourcesBackupCard(
         )
         Spacer(Modifier.height(10.dp))
         if (isTv) {
-            val mirrorSummary = geoDownloadMirror.ifBlank { tr("По умолчанию (GitHub)", "Default (GitHub)") }
+            val mirrorSummary = geoDownloadMirror.ifBlank { resStr(R.string.settings_geo_default_github) }
             QzyriumFocusableChip(
-                label = "${tr("Зеркало Geo", "Geo Mirror")}: $mirrorSummary",
+                label = "${resStr(R.string.settings_geo_geo_mirror)}: $mirrorSummary",
                 active = geoDownloadMirror.isNotBlank(),
                 onClick = onOpenTvGeoMirrorDialog,
                 modifier = Modifier.fillMaxWidth(),
@@ -159,7 +159,7 @@ internal fun SettingsResourcesBackupCard(
             DesktopTextField(
                 value = geoMirrorText,
                 onValueChange = onGeoMirrorTextChange,
-                label = tr("Зеркало Geo (необязательно, https://...)", "Geo Mirror URL (optional, https://...)"),
+                label = resStr(R.string.settings_geo_geo_mirror_url_optional_https),
                 placeholder = "https://ghproxy.net/",
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -167,7 +167,7 @@ internal fun SettingsResourcesBackupCard(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "geo-mirror-save") {
                     QzyriumFocusableChip(
-                        label = tr("Сохранить зеркало", "Save Mirror"),
+                        label = resStr(R.string.settings_geo_save_mirror),
                         active = geoMirrorText.trim() != geoDownloadMirror,
                         onClick = { onSaveGeoMirror(geoMirrorText) },
                     )
@@ -175,7 +175,7 @@ internal fun SettingsResourcesBackupCard(
                 if (geoDownloadMirror.isNotBlank() || geoMirrorText.isNotBlank()) {
                     item(key = "geo-mirror-clear") {
                         QzyriumFocusableChip(
-                            label = tr("Сбросить", "Clear"),
+                            label = resStr(R.string.settings_geo_clear),
                             active = false,
                             onClick = {
                                 onGeoMirrorTextChange("")
@@ -189,8 +189,8 @@ internal fun SettingsResourcesBackupCard(
             DesktopTextField(
                 value = backupPassword,
                 onValueChange = { backupPassword = it },
-                label = tr("Пароль шифрования копии (необязательно)", "Backup encryption password (optional)"),
-                placeholder = tr("Оставьте пустым для обычного JSON", "Leave empty for plain JSON"),
+                label = resStr(R.string.settings_geo_backup_encryption_password_optional),
+                placeholder = resStr(R.string.settings_geo_leave_empty_for_plain_json),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
                     autoCorrectEnabled = false,
@@ -202,7 +202,7 @@ internal fun SettingsResourcesBackupCard(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "backup-export") {
                     QzyriumFocusableChip(
-                        label = tr("Экспорт бэкапа", "Export Backup"),
+                        label = resStr(R.string.settings_geo_export_backup),
                         active = true,
                         onClick = {
                             val pw = backupPassword
@@ -214,7 +214,7 @@ internal fun SettingsResourcesBackupCard(
                 }
                 item(key = "backup-import") {
                     QzyriumFocusableChip(
-                        label = tr("Восстановить", "Restore"),
+                        label = resStr(R.string.settings_geo_restore),
                         active = false,
                         onClick = {
                             val pw = backupPassword
@@ -227,7 +227,7 @@ internal fun SettingsResourcesBackupCard(
                 if (backupPassword.isNotEmpty()) {
                     item(key = "backup-pw-vis") {
                         QzyriumFocusableChip(
-                            label = if (showBackupPassword) tr("Скрыть", "Hide") else tr("Показать", "Show"),
+                            label = if (showBackupPassword) resStr(R.string.settings_geo_hide) else resStr(R.string.settings_geo_show),
                             active = showBackupPassword,
                             onClick = { showBackupPassword = !showBackupPassword },
                         )
@@ -248,17 +248,14 @@ internal fun TvGeoMirrorDialog(
 ) {
     val c = LocalQzyriumColors.current
     var errorText by remember { mutableStateOf<String?>(null) }
-    val invalidMirrorMsg = tr(
-        "Укажите внешний https:// URL или оставьте пустым для сброса",
-        "Enter a valid external https:// URL or leave blank to reset",
-    )
+    val invalidMirrorMsg = resStr(R.string.settings_geo_enter_a_valid_external_https_url)
     QzyriumModalDialog(
-        title = tr("Зеркало GeoIP / GeoSite", "GeoIP / GeoSite Mirror"),
+        title = resStr(R.string.settings_geo_geoip_geosite_mirror),
         onDismiss = {
             onGeoMirrorTextChange(currentMirror)
             onDismiss()
         },
-        primaryActionLabel = tr("Сохранить", "Save"),
+        primaryActionLabel = resStr(R.string.common_save),
         onPrimaryAction = {
             if (onSaveGeoMirror(geoMirrorText)) {
                 errorText = null
@@ -274,7 +271,7 @@ internal fun TvGeoMirrorDialog(
                 onGeoMirrorTextChange(it)
                 errorText = null
             },
-            label = tr("Зеркало Geo (https://... или с {url})", "Geo Mirror (https://... or with {url})"),
+            label = resStr(R.string.settings_geo_geo_mirror_https_or_with_url),
             placeholder = "https://ghproxy.net/",
             modifier = Modifier.fillMaxWidth(),
         )

@@ -61,7 +61,7 @@ import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tonalTrackBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.resStr
 
 /**
  * Exact Desktop Sidebar VPN ripple dot rendered in draw phase (zero layout/recomposition per frame).
@@ -236,7 +236,7 @@ fun SubscriptionUsageBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = tr("Использовано трафика", "Traffic used"),
+                text = resStr(R.string.adaptive_indicators_traffic_used),
                 fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
@@ -245,7 +245,7 @@ fun SubscriptionUsageBar(
                 text = if (usage.total > 0) {
                     "${formatBytes(usage.used, isRu = isRu)} / ${formatBytes(usage.total, isRu = isRu)}"
                 } else {
-                    tr("Безлимит", "Unlimited")
+                    resStr(R.string.adaptive_indicators_unlimited)
                 },
                 fontSize = 13.sp,
                 fontFamily = FontFamily.Monospace,
@@ -346,10 +346,10 @@ fun DelayBadge(
     minWidth: Dp = 44.dp,
 ) {
     val c = LocalQzyriumColors.current
-    val msUnit = tr("мс", "ms")
+    val msUnit = resStr(R.string.adaptive_indicators_ms)
     val (text, color) = when (classifyDelayMs(delayMs)) {
         DelayTier.NONE -> "—" to c.mutedForeground.copy(alpha = 0.65f)
-        DelayTier.TIMEOUT -> tr("Таймаут", "Timeout") to c.destructive
+        DelayTier.TIMEOUT -> resStr(R.string.adaptive_indicators_timeout) to c.destructive
         DelayTier.GOOD -> "$delayMs $msUnit" to c.success
         DelayTier.MEDIUM -> "$delayMs $msUnit" to c.warning
         DelayTier.HIGH -> "$delayMs $msUnit" to c.destructive

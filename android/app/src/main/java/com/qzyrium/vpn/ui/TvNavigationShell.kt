@@ -70,6 +70,7 @@ import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
+import com.qzyrium.vpn.ui.theme.resStr
 
 /**
  * Authentic Android TV Overlay Rail shell: content never jumps or reflows when the rail opens.
@@ -274,7 +275,7 @@ internal fun DesktopSidebar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Download,
-                    contentDescription = tr("Доступно обновление v$updateVersion", "Update v$updateVersion available"),
+                    contentDescription = resStr(R.string.settings_system_update_v_available, updateVersion),
                     tint = c.primary,
                     modifier = Modifier.size(18.dp),
                 )

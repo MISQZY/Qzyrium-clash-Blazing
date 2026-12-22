@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import com.qzyrium.vpn.R
 
 internal fun QzyriumViewModel.performSelectProfile(profileId: String) {
     viewModelScope.launch(Dispatchers.IO) {
@@ -55,7 +56,7 @@ internal suspend fun QzyriumViewModel.performSaveProfileYamlChecked(
 ): String? = withContext(Dispatchers.IO) {
     val cleaned = yaml.trim()
     if (cleaned.isEmpty()) {
-        return@withContext msg("YAML профиля пуст", "Profile YAML cannot be empty")
+        return@withContext str(R.string.vm_profiles_profile_yaml_cannot_be_empty)
     }
     val settings = _uiState.value.settings
     val customRules = _uiState.value.profiles
@@ -76,7 +77,7 @@ internal suspend fun QzyriumViewModel.performSaveProfileYamlChecked(
         if (validationError != null) {
             val rawErr = validationError.message
                 ?.takeIf { it.isNotBlank() }
-                ?: msg("Некорректный YAML профиля", "Invalid profile YAML")
+                ?: str(R.string.vm_profiles_invalid_profile_yaml)
             val localized = NativeCore.localizeCoreError(rawErr, isRu())
             showToast(localized)
             return@withContext localized
@@ -90,14 +91,14 @@ internal suspend fun QzyriumViewModel.performSaveProfileYamlChecked(
             it.copy(
                 activeProfileId = activeId,
                 profiles = profiles,
-                toastMessage = msg("YAML профиля сохранён", "Profile YAML saved"),
+                toastMessage = str(R.string.vm_profiles_profile_yaml_saved),
             )
         }
         reloadVpnOrRefreshOffline(shouldReloadWhenActive = activeId == profileId)
         null
     } else {
         val rawErr = saved.exceptionOrNull()?.message
-            ?: msg("Не удалось сохранить YAML", "Failed to save YAML")
+            ?: str(R.string.vm_profiles_failed_to_save_yaml)
         val localized = NativeCore.localizeCoreError(rawErr, isRu())
         showToast(localized)
         localized
@@ -156,8 +157,8 @@ internal fun QzyriumViewModel.performImportSubscription(
     includeAutoGroup: Boolean? = null,
 ) = runProfileImportOp(
     clearDeepLink = true,
-    failureFallbackMsg = { msg("Ошибка импорта", "Import failed") },
-    successMsg = { item -> msg("Импортировано: ${item.name}", "Imported: ${item.name}") },
+    failureFallbackMsg = { str(R.string.vm_profiles_import_failed) },
+    successMsg = { item -> str(R.string.vm_profiles_imported, item.name) },
 ) {
     repository.importRemoteSubscription(
         url = url,
@@ -174,8 +175,8 @@ internal fun QzyriumViewModel.performImportLocalYaml(
     includeAutoGroup: Boolean? = null,
 ) = runProfileImportOp(
     clearDeepLink = true,
-    failureFallbackMsg = { msg("Некорректная конфигурация", "Invalid configuration") },
-    successMsg = { item -> msg("Добавлено: ${item.name}", "Added: ${item.name}") },
+    failureFallbackMsg = { str(R.string.vm_profiles_invalid_configuration) },
+    successMsg = { item -> str(R.string.vm_profiles_added, item.name) },
 ) {
     repository.importLocalYaml(name, yaml, includeAutoGroup = includeAutoGroup)
 }
@@ -185,8 +186,8 @@ internal fun QzyriumViewModel.performRefreshProfile(profile: ProfileItem) {
     runProfileImportOp(
         clearGlobeSignature = true,
         reloadActiveIfMatches = true,
-        failureFallbackMsg = { msg("Ошибка обновления", "Update failed") },
-        successMsg = { item -> msg("Обновлено: ${item.name}", "Updated: ${item.name}") },
+        failureFallbackMsg = { str(R.string.vm_profiles_update_failed) },
+        successMsg = { item -> str(R.string.vm_profiles_updated, item.name) },
     ) {
         repository.importRemoteSubscription(
             url = url,
@@ -218,14 +219,14 @@ internal suspend fun QzyriumViewModel.performUpdateProfileChecked(
             it.copy(
                 activeProfileId = activeId,
                 profiles = profiles,
-                toastMessage = msg("Профиль обновлён", "Profile updated"),
+                toastMessage = str(R.string.vm_profiles_profile_updated),
             )
         }
         QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
         null
     } else {
         val rawErr = result.exceptionOrNull()?.message
-            ?: msg("Не удалось обновить профиль", "Failed to update profile")
+            ?: str(R.string.vm_profiles_failed_to_update_profile)
         val localized = NativeCore.localizeCoreError(rawErr, isRu())
         showToast(localized)
         localized
@@ -315,7 +316,7 @@ internal fun QzyriumViewModel.performStartTvWebImport() {
                         importSubscription(trimmed, name, sendHwid = false)
                     } else {
                         // Support pasting vless://, ss://, trojan://, vmess:// share links in URL box
-                        val defaultName = msg("Импорт с ТВ", "TV Import")
+                        val defaultName = str(R.string.vm_profiles_tv_import)
                         importLocalYaml(name?.ifBlank { defaultName } ?: defaultName, trimmed)
                     }
                 },

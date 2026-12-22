@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.qzyrium.vpn.R
 
 internal fun QzyriumViewModel.performRefreshGeoFileSizes() {
     viewModelScope.launch(Dispatchers.IO) {
@@ -33,10 +34,7 @@ internal fun QzyriumViewModel.performUpdateGeoDatabase(kind: GeoDatabaseKind) {
     if (!acquired) return
 
     showToast(
-        msg(
-            "Загрузка ${kind.displayName}…",
-            "Downloading ${kind.displayName}…",
-        ),
+        str(R.string.vm_geo_downloading, kind.displayName),
     )
 
     viewModelScope.launch {
@@ -60,28 +58,19 @@ internal fun QzyriumViewModel.performUpdateGeoDatabase(kind: GeoDatabaseKind) {
                 is GeoUpdateResult.Success -> {
                     val sizeText = formatBytes(result.bytesWritten, isRu = isRu())
                     showToast(
-                        msg(
-                            "Обновлено ${kind.displayName} ($sizeText)",
-                            "Updated ${kind.displayName} ($sizeText)",
-                        ),
+                        str(R.string.vm_geo_updated, kind.displayName, sizeText),
                     )
                 }
                 is GeoUpdateResult.BlockedByPolicy -> {
                     val localizedReason = NativeCore.localizeCoreError(result.reason, isRu())
                     showToast(
-                        msg(
-                            "Обновление ${kind.displayName} заблокировано политикой безопасности: $localizedReason",
-                            "Update of ${kind.displayName} blocked by security policy: $localizedReason",
-                        ),
+                        str(R.string.vm_geo_update_of_blocked_by_security_policy, kind.displayName, localizedReason),
                     )
                 }
                 is GeoUpdateResult.Error -> {
                     val localizedReason = NativeCore.localizeCoreError(result.reason, isRu())
                     showToast(
-                        msg(
-                            "Ошибка обновления ${kind.displayName}: $localizedReason",
-                            "Failed to update ${kind.displayName}: $localizedReason",
-                        ),
+                        str(R.string.vm_geo_failed_to_update, kind.displayName, localizedReason),
                     )
                 }
             }

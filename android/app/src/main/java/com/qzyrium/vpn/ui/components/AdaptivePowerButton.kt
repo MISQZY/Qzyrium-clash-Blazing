@@ -59,7 +59,6 @@ import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
-import com.qzyrium.vpn.ui.theme.tr
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.PI
 import kotlin.math.abs
@@ -69,6 +68,8 @@ import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 internal const val POWER_REST_ARC_ANGLE: Float = (230.0 * PI / 180.0).toFloat()
 private const val TWO_PI: Float = (2.0 * PI).toFloat()
@@ -488,7 +489,7 @@ fun DesktopPowerButton(
         VpnConnectionState.CONNECTING -> 0.18f
         VpnConnectionState.DISCONNECTED -> 0f
     }
-    val toggleDesc = tr("Переключить VPN", "Toggle VPN")
+    val toggleDesc = resStr(R.string.adaptive_power_button_toggle_vpn)
     val buttonSize = size
     val isLargeButton = buttonSize >= 96.dp
     val bitmapCache = remember { CachedPowerButtonBitmap() }

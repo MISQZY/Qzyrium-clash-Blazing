@@ -44,8 +44,9 @@ import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
+import com.qzyrium.vpn.ui.theme.resPlural
 
 @Immutable
 private data class ProxiesUiSlice(
@@ -325,8 +326,8 @@ private fun ProxiesListContent(
     }
     val totalNodes = remember(visibleGroups) { visibleGroups.sumOf { it.all.size } }
     val subtitle = if (visibleGroups.isNotEmpty()) {
-        val groupsLabel = trCount(visibleGroups.size, "группа", "группы", "групп", "group", "groups")
-        val nodesLabel = trCount(totalNodes, "узел", "узла", "узлов", "node", "nodes")
+        val groupsLabel = resPlural(R.plurals.proxies_groups_count, visibleGroups.size, visibleGroups.size)
+        val nodesLabel = resPlural(R.plurals.proxies_nodes_count, totalNodes, totalNodes)
         "$groupsLabel · $nodesLabel"
     } else {
         null
@@ -344,7 +345,7 @@ private fun ProxiesListContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SectionTitle(
-                title = tr("Прокси", "Proxies"),
+                title = resStr(R.string.proxies_proxies),
                 subtitle = subtitle,
                 modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
@@ -353,13 +354,13 @@ private fun ProxiesListContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 QzyriumFocusableChip(
-                    label = tr("Сервисы", "Check"),
+                    label = resStr(R.string.proxies_check),
                     icon = Icons.Rounded.Public,
                     active = false,
                     onClick = onOpenServiceCheck,
                 )
                 QzyriumFocusableChip(
-                    label = if (slice.testingAllGroups) tr("Тест…", "Testing…") else tr("Пинг", "Ping"),
+                    label = if (slice.testingAllGroups) resStr(R.string.proxies_testing) else resStr(R.string.proxies_ping),
                     icon = Icons.Rounded.Bolt,
                     active = true,
                     onClick = onTestAllDelays,
@@ -371,7 +372,7 @@ private fun ProxiesListContent(
             QzyriumSearchBar(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = tr("Поиск групп и серверов…", "Search groups and servers…"),
+                placeholder = resStr(R.string.proxies_search_groups_and_servers),
             )
         }
 
@@ -380,7 +381,7 @@ private fun ProxiesListContent(
                 if (slice.proxyPort != null) {
                     item(key = "tb-providers") {
                         QzyriumFocusableChip(
-                            label = tr("Провайдеры", "Providers"),
+                            label = resStr(R.string.proxies_providers),
                             icon = Icons.Rounded.Storage,
                             active = false,
                             ghost = true,
@@ -391,7 +392,7 @@ private fun ProxiesListContent(
                 if (visibleGroups.isNotEmpty()) {
                     item(key = "tb-expand") {
                         QzyriumFocusableChip(
-                            label = if (allExpanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
+                            label = if (allExpanded) resStr(R.string.proxies_collapse) else resStr(R.string.proxies_expand),
                             icon = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
                             active = false,
                             ghost = true,
@@ -407,9 +408,9 @@ private fun ProxiesListContent(
                     item(key = "tb-sort") {
                         QzyriumFocusableChip(
                             label = when (sortMode) {
-                                1 -> tr("По пингу", "Latency")
-                                2 -> tr("По имени", "A–Z")
-                                else -> tr("По порядку", "Default")
+                                1 -> resStr(R.string.proxies_latency)
+                                2 -> resStr(R.string.proxies_a_z)
+                                else -> resStr(R.string.proxies_default_2)
                             },
                             icon = Icons.AutoMirrored.Rounded.Sort,
                             active = sortMode != 0,
@@ -419,7 +420,7 @@ private fun ProxiesListContent(
                     }
                     item(key = "tb-avail") {
                         QzyriumFocusableChip(
-                            label = tr("Доступные", "Available"),
+                            label = resStr(R.string.proxies_available_2),
                             icon = Icons.Rounded.CheckCircleOutline,
                             active = onlyAvailable,
                             ghost = true,
@@ -434,17 +435,14 @@ private fun ProxiesListContent(
             QzyriumEmptyState(
                 icon = Icons.Rounded.Dns,
                 title = if (visibleGroups.isEmpty()) {
-                    tr("Нет доступных серверов", "No proxy servers")
+                    resStr(R.string.proxies_no_proxy_servers)
                 } else {
-                    tr("Ничего не найдено", "No matches")
+                    resStr(R.string.proxies_no_matches)
                 },
                 subtitle = if (visibleGroups.isEmpty()) {
-                    tr(
-                        "Добавьте профиль подписки или подключите VPN.",
-                        "Import a subscription profile or connect VPN.",
-                    )
+                    resStr(R.string.proxies_import_a_subscription_profile_or_connect)
                 } else {
-                    tr("Попробуйте изменить поисковый запрос или фильтр.", "Try adjusting your search or filter.")
+                    resStr(R.string.proxies_try_adjusting_your_search_or_filter)
                 },
             )
         } else {

@@ -5,7 +5,10 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
+import androidx.annotation.PluralsRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -33,6 +36,7 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.ResolvedPaletteArgbDto
 import com.qzyrium.vpn.core.JsonFormats
+import com.qzyrium.vpn.core.localizedContext
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -929,6 +933,9 @@ fun resolveQzyriumPalette(
 val LocalQzyriumColors = staticCompositionLocalOf { QzyriumDarkColors }
 val LocalDeviceClass = staticCompositionLocalOf { UiDeviceClass.PHONE }
 val LocalIsRussian = staticCompositionLocalOf { true }
+val LocalLocalizedResources = staticCompositionLocalOf<Resources> {
+    error("LocalLocalizedResources not provided")
+}
 
 fun detectDeviceClass(
     context: Context,
@@ -1000,6 +1007,9 @@ fun QzyriumTheme(
         detectDeviceClass(context, config.smallestScreenWidthDp, config.screenWidthDp)
     }
     val isRu = language.startsWith("ru", ignoreCase = true)
+    val localizedResources = remember(context, isRu) {
+        localizedContext(context, if (isRu) "ru" else "en").resources
+    }
 
     if (!view.isInEditMode) {
         LaunchedEffect(view, palette.isDark) {
@@ -1014,6 +1024,7 @@ fun QzyriumTheme(
         LocalQzyriumColors provides palette,
         LocalDeviceClass provides deviceClass,
         LocalIsRussian provides isRu,
+        LocalLocalizedResources provides localizedResources,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -1024,32 +1035,19 @@ fun QzyriumTheme(
 }
 
 @Composable
-fun tr(ru: String, en: String): String = if (LocalIsRussian.current) ru else en
+fun resStr(@StringRes id: Int, vararg args: Any): String {
+    val res = LocalLocalizedResources.current
+    return if (args.isEmpty()) res.getString(id) else res.getString(id, *args)
+}
 
 @Composable
-fun trCount(
-    n: Int,
-    ruOne: String,
-    ruFew: String,
-    ruMany: String,
-    enOne: String,
-    enMany: String,
-): String {
-    return if (LocalIsRussian.current) {
-        val absN = abs(n)
-        val mod100 = absN % 100
-        val mod10 = absN % 10
-        val word = when {
-            mod100 in 11..14 -> ruMany
-            mod10 == 1 -> ruOne
-            mod10 in 2..4 -> ruFew
-            else -> ruMany
-        }
-        "$n $word"
-    } else {
-        "$n ${if (n == 1) enOne else enMany}"
-    }
+fun resPlural(@PluralsRes id: Int, count: Int, vararg args: Any): String {
+    val res = LocalLocalizedResources.current
+    return if (args.isEmpty()) res.getQuantityString(id, count) else res.getQuantityString(id, count, *args)
 }
+
+@Composable
+fun tr(ru: String, en: String): String = if (LocalIsRussian.current) ru else en
 
 enum class VpnStatusStyle {
     DASHBOARD,
@@ -1081,26 +1079,26 @@ fun vpnStatusPresentation(
     }
     val label = when (state) {
         VpnConnectionState.CONNECTED -> when (style) {
-            VpnStatusStyle.SIDEBAR -> if (enableTun) tr("TUN-режим", "TUN mode") else tr("VPN вкл.", "VPN on")
+            VpnStatusStyle.SIDEBAR -> if (enableTun) resStr(R.string.qzyrium_theme_tun_mode) else resStr(R.string.qzyrium_theme_vpn_on)
             VpnStatusStyle.TOP_BAR -> if (enableTun) "TUN" else "VPN"
-            VpnStatusStyle.TV_HERO -> tr("Защищено", "Connected")
-            VpnStatusStyle.DASHBOARD, VpnStatusStyle.DASHBOARD_COMPACT -> tr("Подключено", "Connected")
+            VpnStatusStyle.TV_HERO -> resStr(R.string.qzyrium_theme_connected)
+            VpnStatusStyle.DASHBOARD, VpnStatusStyle.DASHBOARD_COMPACT -> resStr(R.string.qzyrium_theme_connected_2)
         }
         VpnConnectionState.CONNECTING -> when (style) {
-            VpnStatusStyle.SIDEBAR, VpnStatusStyle.TOP_BAR -> tr("Запуск…", "Starting…")
-            VpnStatusStyle.TV_HERO -> tr("Подключение…", "Connecting…")
-            VpnStatusStyle.DASHBOARD, VpnStatusStyle.DASHBOARD_COMPACT -> tr("Подождите…", "Please wait…")
+            VpnStatusStyle.SIDEBAR, VpnStatusStyle.TOP_BAR -> resStr(R.string.qzyrium_theme_starting)
+            VpnStatusStyle.TV_HERO -> resStr(R.string.qzyrium_theme_connecting)
+            VpnStatusStyle.DASHBOARD, VpnStatusStyle.DASHBOARD_COMPACT -> resStr(R.string.qzyrium_theme_please_wait)
         }
         VpnConnectionState.ERROR -> when (style) {
             VpnStatusStyle.DASHBOARD, VpnStatusStyle.TV_HERO ->
                 errorMessage?.let { NativeCore.localizeCoreError(it, isRu) }
-                    ?: tr("Ошибка подключения", "Connection error")
+                    ?: resStr(R.string.qzyrium_theme_connection_error)
             VpnStatusStyle.DASHBOARD_COMPACT, VpnStatusStyle.SIDEBAR, VpnStatusStyle.TOP_BAR ->
-                tr("Ошибка", "Error")
+                resStr(R.string.common_error)
         }
         VpnConnectionState.DISCONNECTED -> when (style) {
-            VpnStatusStyle.TOP_BAR -> tr("Отключено", "Offline")
-            else -> tr("Отключено", "Disconnected")
+            VpnStatusStyle.TOP_BAR -> resStr(R.string.qzyrium_theme_offline)
+            else -> resStr(R.string.qzyrium_theme_disconnected)
         }
     }
     return VpnStatusPresentation(label = label, color = color)

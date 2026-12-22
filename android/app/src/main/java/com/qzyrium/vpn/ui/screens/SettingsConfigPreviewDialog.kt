@@ -43,10 +43,11 @@ import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
+import com.qzyrium.vpn.ui.theme.resPlural
 
 @Composable
 internal fun RenderedConfigPreviewDialog(
@@ -56,7 +57,7 @@ internal fun RenderedConfigPreviewDialog(
     val c = LocalQzyriumColors.current
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val isRu = LocalIsRussian.current
-    val fallbackRenderError = tr("Не удалось собрать конфигурацию", "Failed to render configuration")
+    val fallbackRenderError = resStr(R.string.settings_config_preview_failed_to_render_configuration)
     val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var yamlText by remember { mutableStateOf<String?>(null) }
@@ -94,7 +95,7 @@ internal fun RenderedConfigPreviewDialog(
     }
 
     QzyriumModalDialog(
-        title = tr("Итоговая конфигурация", "Rendered Config Preview"),
+        title = resStr(R.string.settings_config_preview_rendered_config_preview),
         onDismiss = onDismiss,
         maxWidth = 580.dp,
         scrollable = false,
@@ -102,7 +103,7 @@ internal fun RenderedConfigPreviewDialog(
         when {
             loading -> {
                 Text(
-                    text = tr("Генерация конфигурации…", "Rendering active configuration…"),
+                    text = resStr(R.string.settings_config_preview_rendering_active_configuration),
                     fontSize = 14.sp,
                     color = c.mutedForeground,
                 )
@@ -122,13 +123,13 @@ internal fun RenderedConfigPreviewDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = trCount(lineCount, "строка", "строки", "строк", "line", "lines"),
+                        text = resPlural(R.plurals.settings_config_preview_lines_count, lineCount, lineCount),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.mutedForeground,
                     )
                     QzyriumFocusableChip(
-                        label = if (copied) tr("Скопировано", "Copied") else tr("Копировать YAML", "Copy YAML"),
+                        label = if (copied) resStr(R.string.common_copied) else resStr(R.string.settings_config_preview_copy_yaml),
                         icon = Icons.Rounded.ContentCopy,
                         active = copied,
                         onClick = {

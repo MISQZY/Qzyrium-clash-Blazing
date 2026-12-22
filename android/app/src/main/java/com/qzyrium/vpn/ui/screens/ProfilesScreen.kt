@@ -47,9 +47,10 @@ import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
 import kotlinx.coroutines.launch
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
+import com.qzyrium.vpn.ui.theme.resPlural
 
 @Immutable
 private data class ProfilesUiSlice(
@@ -146,7 +147,7 @@ private fun ProfilesScreenContent(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val copiedMsg = tr("Скопировано", "Copied")
+    val copiedMsg = resStr(R.string.common_copied)
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
     val isPhone = deviceClass == UiDeviceClass.PHONE
@@ -201,7 +202,7 @@ private fun ProfilesScreenContent(
     }
 
     val activeProfileId = slice.activeProfile?.id
-    val subtitle = trCount(slice.profiles.size, "профиль", "профиля", "профилей", "profile", "profiles")
+    val subtitle = resPlural(R.plurals.profiles_profiles_count, slice.profiles.size, slice.profiles.size)
 
     Column(
         modifier = Modifier
@@ -216,7 +217,7 @@ private fun ProfilesScreenContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SectionTitle(
-                title = tr("Профили", "Profiles"),
+                title = resStr(R.string.dashboard_tv_layout_profiles),
                 subtitle = subtitle,
                 modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp),
             )
@@ -253,7 +254,7 @@ private fun ProfilesScreenContent(
                         )
                     }
                     QzyriumFocusableChip(
-                        label = tr("Wi-Fi импорт", "Wi-Fi Import"),
+                        label = resStr(R.string.profiles_wi_fi_import),
                         icon = Icons.Rounded.QrCode2,
                         active = slice.tvImportUrl != null,
                         onClick = {
@@ -263,7 +264,7 @@ private fun ProfilesScreenContent(
                     )
                 }
                 QzyriumFocusableChip(
-                    label = if (slice.importingProfile) tr("Загрузка…", "Importing…") else tr("Добавить", "Add"),
+                    label = if (slice.importingProfile) resStr(R.string.profiles_importing) else resStr(R.string.common_add),
                     icon = Icons.Rounded.Add,
                     active = true,
                     onClick = { showAddDialog = true },
@@ -293,11 +294,8 @@ private fun ProfilesScreenContent(
                 item(key = "profiles-empty", contentType = "profiles-empty") {
                     QzyriumEmptyState(
                         icon = Icons.Rounded.Description,
-                        title = tr("Нет профилей", "No profiles yet"),
-                        subtitle = tr(
-                            "Нажмите «Добавить» или используйте импорт по Wi-Fi.",
-                            "Tap 'Add' or use Wi-Fi QR import to add a subscription.",
-                        ),
+                        title = resStr(R.string.profiles_no_profiles_yet),
+                        subtitle = resStr(R.string.profiles_tap_add_or_use_wi_fi),
                     )
                 }
             } else {
@@ -367,19 +365,16 @@ private fun ProfilesScreenContent(
     pendingDeleteProfile?.let { target ->
         val c = LocalQzyriumColors.current
         QzyriumModalDialog(
-            title = tr("Удалить профиль?", "Delete profile?"),
+            title = resStr(R.string.profiles_delete_profile_2),
             onDismiss = { pendingDeleteProfile = null },
-            primaryActionLabel = tr("Удалить", "Delete"),
+            primaryActionLabel = resStr(R.string.common_delete),
             onPrimaryAction = {
                 onDeleteProfile(target.id)
                 pendingDeleteProfile = null
             },
         ) {
             Text(
-                text = tr(
-                    "Профиль «${target.name}» и его пользовательские правила будут удалены без возможности восстановления.",
-                    "Profile \"${target.name}\" and its custom rules will be permanently deleted.",
-                ),
+                text = resStr(R.string.profiles_profile_and_its_custom_rules_will, target.name),
                 fontSize = 15.sp,
                 color = c.mutedForeground,
             )

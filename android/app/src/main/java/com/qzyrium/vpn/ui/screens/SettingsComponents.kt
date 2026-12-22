@@ -51,7 +51,8 @@ import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tonalControlBg
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Immutable
 internal data class SelectOptionItem(
@@ -373,7 +374,7 @@ internal fun CollapsibleSettingsGroupCard(
             }
             Icon(
                 imageVector = if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight,
-                contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
+                contentDescription = if (expanded) resStr(R.string.proxies_collapse) else resStr(R.string.proxies_expand),
                 tint = if (expanded || headerFocused) c.primary else c.mutedForeground,
                 modifier = Modifier.size(20.dp),
             )

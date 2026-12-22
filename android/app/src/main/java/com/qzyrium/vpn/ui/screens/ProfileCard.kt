@@ -50,11 +50,12 @@ import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.dividerColor
-import com.qzyrium.vpn.ui.theme.tr
 import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 private val ruDateFormat = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat =
@@ -150,7 +151,7 @@ internal fun CleanProfileCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = hostSubtitle ?: tr("Локальный файл", "Local file"),
+                        text = hostSubtitle ?: resStr(R.string.profile_local_file),
                         fontSize = 14.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
@@ -163,20 +164,20 @@ internal fun CleanProfileCard(
                         if (isRemote) {
                             QzyriumIconButton(
                                 icon = Icons.Rounded.Refresh,
-                                contentDescription = tr("Обновить", "Update"),
+                                contentDescription = resStr(R.string.common_update),
                                 enabled = !isBusy,
                                 onClick = onRefresh,
                             )
                         }
                         QzyriumIconButton(
                             icon = Icons.Rounded.Edit,
-                            contentDescription = tr("Редактировать", "Edit"),
+                            contentDescription = resStr(R.string.profile_edit),
                             onClick = onEditProfile,
                         )
                         Box {
                             QzyriumIconButton(
                                 icon = Icons.Rounded.MoreVert,
-                                contentDescription = tr("Действия", "Actions"),
+                                contentDescription = resStr(R.string.profile_actions),
                                 onClick = { menuExpanded = true },
                             )
                             DropdownMenu(
@@ -188,7 +189,7 @@ internal fun CleanProfileCard(
                             ) {
                                 if (!isActive) {
                                     DropdownMenuItem(
-                                        text = { Text(tr("Выбрать", "Select"), color = c.foreground, fontSize = 15.sp) },
+                                        text = { Text(resStr(R.string.profile_select), color = c.foreground, fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.Check, contentDescription = null, tint = c.primary, modifier = Modifier.size(18.dp))
                                         },
@@ -200,7 +201,7 @@ internal fun CleanProfileCard(
                                 }
                                 if (isRemote) {
                                     DropdownMenuItem(
-                                        text = { Text(tr("Обновить", "Update"), color = c.foreground, fontSize = 15.sp) },
+                                        text = { Text(resStr(R.string.common_update), color = c.foreground, fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.Refresh, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                         },
@@ -213,7 +214,7 @@ internal fun CleanProfileCard(
                                 val remoteUrl = profile.url?.trim()?.takeIf { it.isNotEmpty() }
                                 if (remoteUrl != null && onCopyUrl != null) {
                                     DropdownMenuItem(
-                                        text = { Text(tr("Копировать URL", "Copy URL"), color = c.foreground, fontSize = 15.sp) },
+                                        text = { Text(resStr(R.string.profile_copy_url), color = c.foreground, fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                         },
@@ -225,7 +226,7 @@ internal fun CleanProfileCard(
                                 }
                                 if (remoteUrl != null && onShowQr != null) {
                                     DropdownMenuItem(
-                                        text = { Text(tr("Показать QR", "Show QR"), color = c.foreground, fontSize = 15.sp) },
+                                        text = { Text(resStr(R.string.profile_show_qr), color = c.foreground, fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                         },
@@ -237,7 +238,7 @@ internal fun CleanProfileCard(
                                 }
                                 if (validSupportUrl != null) {
                                     DropdownMenuItem(
-                                        text = { Text(tr("Поддержка", "Support"), color = c.foreground, fontSize = 15.sp) },
+                                        text = { Text(resStr(R.string.profile_support), color = c.foreground, fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                         },
@@ -248,7 +249,7 @@ internal fun CleanProfileCard(
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text(tr("Редактировать профиль", "Edit Profile"), color = c.foreground, fontSize = 15.sp) },
+                                    text = { Text(resStr(R.string.profile_edit_profile), color = c.foreground, fontSize = 15.sp) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.Edit, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                     },
@@ -258,7 +259,7 @@ internal fun CleanProfileCard(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(tr("Редактировать YAML", "Edit YAML"), color = c.foreground, fontSize = 15.sp) },
+                                    text = { Text(resStr(R.string.profile_edit_yaml), color = c.foreground, fontSize = 15.sp) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.Code, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                     },
@@ -268,7 +269,7 @@ internal fun CleanProfileCard(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(tr("Удалить", "Delete"), color = c.destructive, fontSize = 15.sp) },
+                                    text = { Text(resStr(R.string.common_delete), color = c.destructive, fontSize = 15.sp) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = c.destructive, modifier = Modifier.size(18.dp))
                                     },
@@ -297,7 +298,7 @@ internal fun CleanProfileCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = tr("Статус устройства", "Device Status"),
+                        contentDescription = resStr(R.string.profile_device_status),
                         tint = c.warning,
                         modifier = Modifier.padding(top = 1.dp).size(16.dp),
                     )
@@ -326,7 +327,7 @@ internal fun CleanProfileCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Campaign,
-                        contentDescription = tr("Объявление", "Announcement"),
+                        contentDescription = resStr(R.string.profile_announcement),
                         tint = c.primary,
                         modifier = Modifier.padding(top = 1.dp).size(16.dp),
                     )
@@ -349,12 +350,12 @@ internal fun CleanProfileCard(
             // Quiet single/two-line metadata summary matching Desktop `profiles/card/body.rs`
             val autoUpdateLabel = if (isRemote) {
                 val hours = profile.updateIntervalHours
-                if (hours != null && hours > 0) tr("Авто: ${hours}ч", "Auto: ${hours}h") else tr("Авто: выкл", "Auto: off")
+                if (hours != null && hours > 0) resStr(R.string.profile_auto_h, hours) else resStr(R.string.profile_auto_off)
             } else {
                 null
             }
             val rulesLabel = if (profile.customRules.isNotEmpty()) {
-                tr("Правила: ${profile.customRules.size}", "Rules: ${profile.customRules.size}")
+                resStr(R.string.profile_rules, profile.customRules.size)
             } else {
                 null
             }
@@ -375,7 +376,7 @@ internal fun CleanProfileCard(
             HorizontalDivider(thickness = 0.8.dp, color = dividerColor(c))
 
             // Footer: Quiet type + updated date on left; optional Support icon + Select pill on right
-            val typeLabel = if (isRemote) tr("Подписка", "Subscription") else tr("Локальный YAML", "Local YAML")
+            val typeLabel = if (isRemote) resStr(R.string.profile_subscription) else resStr(R.string.profile_local_yaml)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -398,7 +399,7 @@ internal fun CleanProfileCard(
                     if (!isTv && validSupportUrl != null) {
                         QzyriumIconButton(
                             icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = tr("Поддержка", "Support"),
+                            contentDescription = resStr(R.string.profile_support),
                             onClick = { onOpenSupportUrl(validSupportUrl) },
                             size = 32.dp,
                             iconSize = 17.dp,
@@ -406,14 +407,14 @@ internal fun CleanProfileCard(
                     }
                     if (!isActive && !isTv) {
                         QzyriumFocusableChip(
-                            label = tr("Выбрать", "Select"),
+                            label = resStr(R.string.profile_select),
                             active = false,
                             cornerRadius = 99.dp,
                             onClick = onSelect,
                         )
                     } else if (isTv && !isActive) {
                         Text(
-                            text = tr("OK — действия", "OK for actions"),
+                            text = resStr(R.string.profile_ok_for_actions),
                             fontSize = 12.sp,
                             color = c.mutedForeground,
                             maxLines = 1,

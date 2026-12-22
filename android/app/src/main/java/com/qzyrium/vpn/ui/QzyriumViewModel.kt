@@ -15,6 +15,7 @@ import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.NormalizedCropRect
 import com.qzyrium.vpn.core.PreparedBackgroundCrop
 import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
+import com.qzyrium.vpn.core.localizedContext
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.NetworkClients
@@ -72,6 +73,7 @@ import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import com.qzyrium.vpn.R
 
 sealed interface PendingUpdateAction {
     data class InstallApk(val file: java.io.File) : PendingUpdateAction
@@ -264,7 +266,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun isRu(): Boolean = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
-    internal fun msg(ru: String, en: String): String = if (isRu()) ru else en
+
+    internal fun str(@androidx.annotation.StringRes id: Int, vararg args: Any): String {
+        val res = localizedContext(getApplication(), if (isRu()) "ru" else "en").resources
+        return if (args.isEmpty()) res.getString(id) else res.getString(id, *args)
+    }
 
     internal fun invalidateProfileYamlCache(clearGlobeSignature: Boolean = false) {
         cachedProfileYaml = null
@@ -668,7 +674,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         preserveIp: Boolean = false,
     ) {
         if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-            showToast(msg("Сначала подключите VPN для проверки сервисов", "Connect VPN first to run Service Check"))
+            showToast(str(R.string.vm_connect_vpn_first_to_run_service))
             return
         }
         val normalizedTab = if (presetGroup.equals("default", ignoreCase = true)) "default" else "geocheck"
@@ -751,10 +757,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     updateSettings { it.copy(mode = previousMode) }
                     VpnIpcClient.notifyModeChanged(previousMode)
                     showToast(
-                        msg(
-                            "Не удалось переключить режим маршрутизации",
-                            "Failed to switch routing mode",
-                        ),
+                        str(R.string.vm_failed_to_switch_routing_mode),
                     )
                 }
             }
@@ -902,10 +905,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     suspend fun buildActiveConfigPreviewAsync(): Result<String> = withContext(Dispatchers.IO) {
         val st = _uiState.value
         val active = st.activeProfile ?: return@withContext Result.failure(
-            IllegalStateException(msg("Нет активного профиля", "No active profile selected")),
+            IllegalStateException(str(R.string.vm_no_active_profile_selected)),
         )
         val yaml = repository.readProfileYaml(active.id) ?: return@withContext Result.failure(
-            IllegalStateException(msg("Не удалось прочитать YAML профиля", "Could not read profile YAML")),
+            IllegalStateException(str(R.string.vm_could_not_read_profile_yaml)),
         )
         NativeCore.safeBuildActiveConfig(
             profileYaml = yaml,

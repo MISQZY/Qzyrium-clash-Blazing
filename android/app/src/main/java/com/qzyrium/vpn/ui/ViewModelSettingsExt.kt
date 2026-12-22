@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.qzyrium.vpn.R
 
 internal fun QzyriumViewModel.performSelectThemeId(themeId: String) {
     val customPack = _uiState.value.customThemes.firstOrNull { it.id == themeId }
@@ -43,14 +44,12 @@ internal fun QzyriumViewModel.performSelectAppIcon(iconId: String) {
         val ok = AppIconManager.applyIcon(getApplication(), style.id)
         if (ok) {
             updateSettings { it.copy(appIcon = style.id) }
+            val iconLabel = if (isRu()) style.labelRu else style.labelEn
             showToast(
-                msg(
-                    "Иконка изменена на «${style.labelRu}». Лаунчер обновит её через пару секунд.",
-                    "Icon changed to \"${style.labelEn}\". Your launcher will refresh shortly.",
-                ),
+                str(R.string.vm_settings_icon_changed_to_your_launcher_will, iconLabel),
             )
         } else {
-            showToast(msg("Не удалось сменить иконку приложения", "Failed to change app icon"))
+            showToast(str(R.string.vm_settings_failed_to_change_app_icon))
         }
     }
 }
@@ -70,10 +69,7 @@ internal fun QzyriumViewModel.performPrepareCustomBackground(uri: Uri) {
         }.onFailure { err ->
             _uiState.update { it.copy(backgroundLoading = false) }
             showToast(
-                err.message ?: msg(
-                    "Не удалось загрузить выбранное изображение",
-                    "Failed to load selected image",
-                ),
+                err.message ?: str(R.string.vm_settings_failed_to_load_selected_image),
             )
         }
     }
@@ -96,14 +92,11 @@ internal fun QzyriumViewModel.performApplyCustomBackgroundCrop(crop: NormalizedC
                 )
             }
             _uiState.update { it.copy(backgroundLoading = false) }
-            showToast(msg("Фон обновлён", "Background updated"))
+            showToast(str(R.string.vm_settings_background_updated))
         }.onFailure { err ->
             _uiState.update { it.copy(backgroundLoading = false) }
             showToast(
-                err.message ?: msg(
-                    "Не удалось сохранить фон",
-                    "Failed to save background",
-                ),
+                err.message ?: str(R.string.vm_settings_failed_to_save_background),
             )
         }
     }
@@ -115,7 +108,7 @@ internal fun QzyriumViewModel.performClearCustomBackground() {
         BackgroundImageManager.deleteCustomBackgroundFiles(getApplication())
     }
     updateSettings { it.copy(customBackgroundPath = null) }
-    showToast(msg("Пользовательский фон удалён", "Custom background cleared"))
+    showToast(str(R.string.vm_settings_custom_background_cleared))
 }
 
 internal fun QzyriumViewModel.performImportCustomThemeJson(rawJson: String) {
@@ -124,9 +117,9 @@ internal fun QzyriumViewModel.performImportCustomThemeJson(rawJson: String) {
             val all = repository.loadCustomThemes()
             _uiState.update { it.copy(customThemes = all) }
             selectThemeId(pack.id)
-            showToast(msg("Тема импортирована: ${pack.name}", "Theme imported: ${pack.name}"))
+            showToast(str(R.string.vm_settings_theme_imported, pack.name))
         }.onFailure { err ->
-            showToast(err.message ?: msg("Некорректный JSON темы", "Invalid theme JSON"))
+            showToast(err.message ?: str(R.string.vm_settings_invalid_theme_json))
         }
     }
 }
@@ -140,7 +133,7 @@ internal fun QzyriumViewModel.performDeleteCustomTheme(id: String) {
         if (resetActive) {
             selectThemeId("dark")
         }
-        showToast(msg("Тема удалена", "Theme deleted"))
+        showToast(str(R.string.vm_settings_theme_deleted))
     }
 }
 
@@ -152,19 +145,16 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
     delayTimeoutMs: Int,
 ): Boolean {
     if (mixedPort !in 1024..65535 || controllerPort !in 1024..65535) {
-        showToast(msg("Порты должны быть в диапазоне 1024–65535", "Ports must be between 1024 and 65535"))
+        showToast(str(R.string.vm_settings_ports_must_be_between_1024_and))
         return false
     }
     if (mixedPort == controllerPort) {
-        showToast(msg("Mixed и Controller порты не должны совпадать", "Mixed and Controller ports must differ"))
+        showToast(str(R.string.vm_settings_mixed_and_controller_ports_must_differ))
         return false
     }
     if (delayTimeoutMs !in 500..30_000) {
         showToast(
-            msg(
-                "Таймаут теста задержки должен быть от 500 до 30000 мс",
-                "Delay test timeout must be between 500 and 30000 ms",
-            ),
+            str(R.string.vm_settings_delay_test_timeout_must_be_between),
         )
         return false
     }
@@ -173,28 +163,19 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
         val parsed = trimmedDelayUrl.toHttpUrlOrNull()
         if (parsed == null || (parsed.scheme != "http" && parsed.scheme != "https")) {
             showToast(
-                msg(
-                    "URL теста задержки должен начинаться с http:// или https://",
-                    "Delay test URL must be a valid http:// or https:// URL",
-                ),
+                str(R.string.vm_settings_delay_test_url_must_be_a),
             )
             return false
         }
         if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
             showToast(
-                msg(
-                    "URL теста задержки не должен содержать учётные данные",
-                    "Delay test URL must not contain embedded credentials",
-                ),
+                str(R.string.vm_settings_delay_test_url_must_not_contain),
             )
             return false
         }
         if (SafeImageLoader.isBlockedHostSyntax(parsed.host)) {
             showToast(
-                msg(
-                    "Указан заблокированный хост в URL теста задержки",
-                    "Delay test URL uses a blocked host",
-                ),
+                str(R.string.vm_settings_delay_test_url_uses_a_blocked),
             )
             return false
         }
@@ -204,10 +185,7 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
         val validAscii = trimmedUa.length <= 256 && trimmedUa.all { ch -> ch.code in 0x20..0x7E }
         if (!validAscii) {
             showToast(
-                msg(
-                    "User-Agent должен содержать только печатные ASCII-символы без переносов строк",
-                    "User-Agent must contain only printable US-ASCII characters without line breaks",
-                ),
+                str(R.string.vm_settings_user_agent_must_contain_only_printable),
             )
             return false
         }
@@ -221,7 +199,7 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
             userAgent = trimmedUa.ifBlank { it.userAgent },
         )
     }
-    showToast(msg("Сетевые настройки сохранены", "Network settings saved"))
+    showToast(str(R.string.vm_settings_network_settings_saved))
     return true
 }
 
@@ -231,10 +209,7 @@ internal fun QzyriumViewModel.performSetGeoDownloadMirror(mirror: String): Boole
         val validated = GeoDatabaseUpdater.applyGeoMirror(GeoDatabaseKind.GEOIP.defaultUrl, trimmed)
         if (validated.isFailure) {
             showToast(
-                msg(
-                    "Зеркало Geo должно быть корректным внешним https:// URL",
-                    "Geo mirror must be a valid external https:// URL",
-                ),
+                str(R.string.vm_settings_geo_mirror_must_be_a_valid),
             )
             return false
         }
@@ -242,9 +217,9 @@ internal fun QzyriumViewModel.performSetGeoDownloadMirror(mirror: String): Boole
     updateSettings { it.copy(geoDownloadMirror = trimmed) }
     showToast(
         if (trimmed.isEmpty()) {
-            msg("Зеркало Geo сброшено", "Geo mirror cleared")
+            str(R.string.vm_settings_geo_mirror_cleared)
         } else {
-            msg("Зеркало Geo сохранено", "Geo mirror saved")
+            str(R.string.vm_settings_geo_mirror_saved)
         },
     )
     return true
@@ -298,7 +273,7 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String, password: Str
             }.onFailure { err ->
                 val isRu = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
                 val localized = err.message?.let { NativeCore.localizeCoreError(it, isRu) }
-                showToast(localized ?: msg("Ошибка восстановления бэкапа", "Backup restore failed"))
+                showToast(localized ?: str(R.string.vm_settings_backup_restore_failed))
             }
         }
     }

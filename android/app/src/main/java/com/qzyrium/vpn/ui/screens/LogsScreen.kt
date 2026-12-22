@@ -55,13 +55,14 @@ import com.qzyrium.vpn.ui.theme.QzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.dividerColor
-import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
+import com.qzyrium.vpn.ui.theme.resPlural
 
 private val LogsListShape = RoundedCornerShape(14.dp)
 
@@ -190,11 +191,11 @@ private fun LogsScreenContent(
         }
     }
 
-    val countText = trCount(preparedLogs.size, "запись", "записи", "записей", "entry", "entries")
-    val pausedSuffix = if (logsPaused) " · ${tr("пауза", "paused")}" else ""
+    val countText = resPlural(R.plurals.logs_entries_count, preparedLogs.size, preparedLogs.size)
+    val pausedSuffix = if (logsPaused) " · ${resStr(R.string.logs_paused)}" else ""
     val subtitleText = "$countText$pausedSuffix"
 
-    val allLabel = tr("Все", "All")
+    val allLabel = resStr(R.string.connections_all)
     val levelTabs = remember(allLabel) { listOf(allLabel, "Info", "Warn", "Error", "Debug") }
 
     Column(
@@ -217,7 +218,7 @@ private fun LogsScreenContent(
                 )
             } else {
                 SectionTitle(
-                    title = tr("Логи", "Logs"),
+                    title = resStr(R.string.logs_logs),
                     subtitle = subtitleText,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
@@ -225,13 +226,13 @@ private fun LogsScreenContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 QzyriumIconButton(
                     icon = if (logsPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    contentDescription = if (logsPaused) tr("Продолжить", "Resume") else tr("Пауза", "Pause"),
+                    contentDescription = if (logsPaused) resStr(R.string.logs_resume) else resStr(R.string.logs_pause),
                     active = logsPaused,
                     onClick = onTogglePause,
                 )
                 QzyriumIconButton(
                     icon = Icons.Rounded.DeleteSweep,
-                    contentDescription = tr("Очистить", "Clear"),
+                    contentDescription = resStr(R.string.common_clear),
                     tint = if (logs.isNotEmpty()) c.mutedForeground else c.mutedForeground.copy(alpha = 0.4f),
                     enabled = isTv || logs.isNotEmpty(),
                     onClick = { if (logs.isNotEmpty()) onClear() },
@@ -249,11 +250,11 @@ private fun LogsScreenContent(
             val hasUnfiltered = logs.isNotEmpty()
             QzyriumEmptyState(
                 icon = Icons.Rounded.Terminal,
-                title = if (hasUnfiltered) tr("Совпадений не найдено", "No matches") else tr("Логи пусты", "No log entries"),
+                title = if (hasUnfiltered) resStr(R.string.connections_no_matches) else resStr(R.string.logs_no_log_entries),
                 subtitle = if (hasUnfiltered) {
-                    tr("Нет записей выбранного уровня.", "No log entries match the selected level.")
+                    resStr(R.string.logs_no_log_entries_match_the_selected)
                 } else {
-                    tr("События ядра появятся здесь после запуска VPN.", "Core events will appear here once connected.")
+                    resStr(R.string.logs_core_events_will_appear_here_once)
                 },
             )
         } else {

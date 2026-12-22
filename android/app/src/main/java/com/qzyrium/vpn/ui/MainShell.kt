@@ -82,6 +82,7 @@ import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
+import com.qzyrium.vpn.ui.theme.resStr
 
 internal data class NavItemSpec(
     val dest: NavDestination,
@@ -569,7 +570,7 @@ private fun PhoneDesktopTopBar(
                         horizontalPadding = 8.dp,
                         verticalPadding = 4.dp,
                         icon = Icons.Rounded.Download,
-                        iconContentDescription = tr("Доступно обновление", "Update available"),
+                        iconContentDescription = resStr(R.string.main_shell_update_available),
                         modifier = Modifier
                             .clip(RoundedCornerShape(99.dp))
                             .clickable(onClick = onOpenUpdate),

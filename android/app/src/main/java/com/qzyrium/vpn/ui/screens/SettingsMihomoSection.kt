@@ -46,7 +46,7 @@ import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Composable
 internal fun SettingsMihomoCoreCard(
@@ -83,7 +83,7 @@ internal fun SettingsMihomoCoreCard(
     val c = LocalQzyriumColors.current
     val s = settings
     val coreLabel = mihomoVersion?.takeIf { it.isNotBlank() }
-        ?: "${tr("Ядро VPN", "VPN Core")} · ${if (hevAvailable) "hev-socks5" else "TUN"}"
+        ?: "${resStr(R.string.settings_mihomo_vpn_core)} · ${if (hevAvailable) "hev-socks5" else "TUN"}"
     val currentLogLevel = sanitizeLogLevel(s.logLevel)
     val logLevelOptions = remember {
         listOf(
@@ -97,7 +97,7 @@ internal fun SettingsMihomoCoreCard(
 
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_cpu,
-        title = tr("Ядро и порты", "Core & Ports"),
+        title = resStr(R.string.settings_mihomo_core_amp_ports),
         summary = "Mixed :${s.mixedPort} · API :${s.controllerPort} · $currentLogLevel",
         expanded = expanded,
         onToggle = onToggleExpanded,
@@ -125,7 +125,7 @@ internal fun SettingsMihomoCoreCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${tr("ядро", "core")} ${coreVersion.ifBlank { "…" }} · ${s.userAgent}",
+                    text = "${resStr(R.string.settings_mihomo_core)} ${coreVersion.ifBlank { "…" }} · ${s.userAgent}",
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
@@ -134,7 +134,7 @@ internal fun SettingsMihomoCoreCard(
                 )
             }
             QzyriumBadge(
-                text = if (NativeCore.isLoaded) "JNI" else tr("Резерв", "Fallback"),
+                text = if (NativeCore.isLoaded) "JNI" else resStr(R.string.settings_mihomo_fallback),
                 color = c.primary,
                 backgroundColor = c.primarySoft,
             )
@@ -190,11 +190,8 @@ internal fun SettingsMihomoCoreCard(
         Spacer(Modifier.height(12.dp))
 
         DesktopSelectSettingRow(
-            title = tr("Уровень логов", "Log Level"),
-            hint = tr(
-                "Детализация логов ядра (info показывает маршрутизацию соединений)",
-                "Core log verbosity (info includes connection routing logs)",
-            ),
+            title = resStr(R.string.settings_mihomo_log_level),
+            hint = resStr(R.string.settings_mihomo_core_log_verbosity_info_includes_connectio),
             selectedId = currentLogLevel,
             options = logLevelOptions,
             onSelect = onSetLogLevel,
@@ -210,11 +207,8 @@ internal fun SettingsMihomoCoreCard(
             )
         }
         DesktopSelectSettingRow(
-            title = tr("Движок TUN", "TUN Engine"),
-            hint = tr(
-                "Direct Mihomo TUN требует сборку ядра с поддержкой tun.file-descriptor без /data/system/packages.xml; при несовместимости (например, стоковый v1.19.35) автоматически включается HEV.",
-                "Direct Mihomo TUN requires a Mihomo build supporting non-root tun.file-descriptor without /data/system/packages.xml; automatically falls back to HEV when unsupported (e.g. stock v1.19.35).",
-            ),
+            title = resStr(R.string.settings_mihomo_tun_engine),
+            hint = resStr(R.string.settings_mihomo_direct_mihomo_tun_requires_a_mihomo),
             selectedId = if (s.tunEngine == TunEngine.MIHOMO_DIRECT) "direct" else "hev",
             options = tunEngineOptions,
             onSelect = { id ->
@@ -232,11 +226,8 @@ internal fun SettingsMihomoCoreCard(
                 )
             }
             DesktopSelectSettingRow(
-                title = tr("Стек Direct TUN", "Direct TUN Stack"),
-                hint = tr(
-                    "gVisor — самый совместимый вариант по умолчанию. Mixed и System передают TCP напрямую в ядро Linux через VpnService.protect() (при ошибке автооткат на gVisor, затем HEV).",
-                    "gVisor is the most compatible default. Mixed and System offload TCP to the Linux kernel via VpnService.protect() (auto-falls back to gVisor, then HEV).",
-                ),
+                title = resStr(R.string.settings_mihomo_direct_tun_stack),
+                hint = resStr(R.string.settings_mihomo_gvisor_is_the_most_compatible_default),
                 selectedId = s.tunStack.wireValue,
                 options = tunStackOptions,
                 onSelect = { id ->
@@ -249,11 +240,8 @@ internal fun SettingsMihomoCoreCard(
         Spacer(Modifier.height(10.dp))
 
         QzyriumToggleRow(
-            title = tr("AUTO-группа при импорте URI", "Create AUTO group for URI imports"),
-            description = tr(
-                "По умолчанию выключено для экономии батареи (ручной выбор сервера, без фоновых проверок).",
-                "Off by default to save battery (manual selection without background checks).",
-            ),
+            title = resStr(R.string.settings_mihomo_create_auto_group_for_uri_imports),
+            description = resStr(R.string.settings_mihomo_off_by_default_to_save_battery),
             checked = s.uriImportAutoGroup,
             onToggle = { onSetUriImportAutoGroup(!s.uriImportAutoGroup) },
         )
@@ -273,11 +261,8 @@ internal fun SettingsMihomoCoreCard(
             else -> "600"
         }
         DesktopSelectSettingRow(
-            title = tr("Интервал автопроверок", "AUTO check interval"),
-            hint = tr(
-                "Минимальная частота фоновых тестов url-test / fallback / load-balance",
-                "Minimum interval for lazy url-test / fallback / load-balance checks",
-            ),
+            title = resStr(R.string.settings_mihomo_auto_check_interval),
+            hint = resStr(R.string.settings_mihomo_minimum_interval_for_lazy_url_test),
             selectedId = normalizedInterval,
             options = intervalOptions,
             onSelect = { raw -> raw.toIntOrNull()?.let(onSetAutoTestIntervalSec) },
@@ -298,11 +283,8 @@ internal fun SettingsMihomoCoreCard(
             else -> "0"
         }
         DesktopSelectSettingRow(
-            title = tr("Лимит кандидатов AUTO", "AUTO candidate limit"),
-            hint = tr(
-                "Ограничивает число тестируемых нод в url-test без внешних провайдеров",
-                "Caps inline leaf nodes tested by url-test groups without providers",
-            ),
+            title = resStr(R.string.settings_mihomo_auto_candidate_limit),
+            hint = resStr(R.string.settings_mihomo_caps_inline_leaf_nodes_tested_by),
             selectedId = normalizedMaxNodes,
             options = maxNodesOptions,
             onSelect = { raw -> raw.toIntOrNull()?.let(onSetAutoTestMaxNodes) },
@@ -312,14 +294,14 @@ internal fun SettingsMihomoCoreCard(
 
         if (isTv) {
             QzyriumFocusableChip(
-                label = tr("Изменить порты и параметры", "Edit Ports & Parameters"),
+                label = resStr(R.string.settings_mihomo_edit_ports_amp_parameters),
                 active = false,
                 onClick = onOpenTvPortsDialog,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
             QzyriumFocusableChip(
-                label = tr("Просмотр итоговой конфигурации", "Rendered Config Preview"),
+                label = resStr(R.string.settings_mihomo_rendered_config_preview),
                 icon = Icons.Rounded.Code,
                 active = false,
                 onClick = onOpenConfigPreview,
@@ -343,7 +325,7 @@ internal fun SettingsMihomoCoreCard(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "save-ports") {
                     QzyriumFocusableChip(
-                        label = tr("Сохранить параметры", "Save Network Settings"),
+                        label = resStr(R.string.settings_mihomo_save_network_settings),
                         active = true,
                         onClick = {
                             val parsedTimeout = delayTimeoutText.toIntOrNull() ?: -1
@@ -363,7 +345,7 @@ internal fun SettingsMihomoCoreCard(
                 }
                 item(key = "preview-config") {
                     QzyriumFocusableChip(
-                        label = tr("Итоговый конфиг", "Config Preview"),
+                        label = resStr(R.string.settings_mihomo_config_preview),
                         icon = Icons.Rounded.Code,
                         active = false,
                         onClick = onOpenConfigPreview,
@@ -398,7 +380,7 @@ private fun NetworkPortsFormFields(
                     onMixedPortTextChange(it.filter(Char::isDigit).take(5))
                     onAnyFieldChanged()
                 },
-                label = tr("Mixed порт", "Mixed Port"),
+                label = resStr(R.string.settings_mihomo_mixed_port),
                 monospace = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f),
@@ -409,7 +391,7 @@ private fun NetworkPortsFormFields(
                     onCtrlPortTextChange(it.filter(Char::isDigit).take(5))
                     onAnyFieldChanged()
                 },
-                label = tr("API порт", "Controller Port"),
+                label = resStr(R.string.settings_mihomo_controller_port),
                 monospace = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f),
@@ -421,7 +403,7 @@ private fun NetworkPortsFormFields(
                 onDelayUrlTextChange(it)
                 onAnyFieldChanged()
             },
-            label = tr("URL теста задержки", "Delay Test URL"),
+            label = resStr(R.string.settings_mihomo_delay_test_url),
             modifier = Modifier.fillMaxWidth(),
         )
         DesktopTextField(
@@ -430,7 +412,7 @@ private fun NetworkPortsFormFields(
                 onDelayTimeoutTextChange(it.filter(Char::isDigit).take(5))
                 onAnyFieldChanged()
             },
-            label = tr("Таймаут теста задержки (мс)", "Delay Test Timeout (ms)"),
+            label = resStr(R.string.settings_mihomo_delay_test_timeout_ms),
             placeholder = "5000",
             monospace = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -466,12 +448,9 @@ internal fun TvPortsEditDialog(
 ) {
     val c = LocalQzyriumColors.current
     var tvPortsError by remember { mutableStateOf<String?>(null) }
-    val invalidPortsMsg = tr(
-        "Проверьте порты (1024–65535), таймаут (500–30000 мс), URL и User-Agent",
-        "Check ports (1024–65535), timeout (500–30000 ms), delay URL, and User-Agent",
-    )
+    val invalidPortsMsg = resStr(R.string.settings_mihomo_check_ports_1024_65535_timeout_500)
     QzyriumModalDialog(
-        title = tr("Ядро и порты", "Core & Ports"),
+        title = resStr(R.string.settings_mihomo_core_amp_ports),
         onDismiss = {
             onMixedPortTextChange(settings.mixedPort.toString())
             onCtrlPortTextChange(settings.controllerPort.toString())
@@ -480,7 +459,7 @@ internal fun TvPortsEditDialog(
             onUaTextChange(settings.userAgent)
             onDismiss()
         },
-        primaryActionLabel = tr("Сохранить", "Save"),
+        primaryActionLabel = resStr(R.string.common_save),
         onPrimaryAction = {
             val saved = onSaveNetworkPorts(
                 mixedPortText.toIntOrNull() ?: -1,

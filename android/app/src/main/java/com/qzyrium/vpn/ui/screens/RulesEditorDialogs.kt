@@ -44,7 +44,8 @@ import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 private val RULE_TYPE_CHOICES = listOf(
     "AUTO",
@@ -112,9 +113,9 @@ internal fun AddSiteRuleDialog(
         buildRuleTargets(primaryProxyTarget, proxyGroupNames, initialTarget)
     }
 
-    val emptyMsg = tr("Введите значение правила", "Enter a rule value")
-    val invalidMsg = tr("Некорректное значение правила", "Invalid rule value")
-    val noProfileMsg = tr("Сначала добавьте профиль подписки", "Add a subscription profile first")
+    val emptyMsg = resStr(R.string.rules_editor_enter_a_rule_value)
+    val invalidMsg = resStr(R.string.rules_editor_invalid_rule_value)
+    val noProfileMsg = resStr(R.string.rules_editor_add_a_subscription_profile_first)
     val isMatch = selectedType == "MATCH"
 
     val placeholderText = when (selectedType) {
@@ -135,12 +136,12 @@ internal fun AddSiteRuleDialog(
 
     QzyriumModalDialog(
         title = if (isEditing) {
-            tr("Редактировать правило", "Edit Rule")
+            resStr(R.string.rules_editor_edit_rule)
         } else {
-            tr("Добавить правило", "Add Rule")
+            resStr(R.string.rules_editor_add_rule)
         },
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Сохранить", "Save"),
+        primaryActionLabel = resStr(R.string.common_save),
         onPrimaryAction = {
             if (!hasActiveProfile) {
                 siteError = noProfileMsg
@@ -176,11 +177,11 @@ internal fun AddSiteRuleDialog(
         },
         maxWidth = 520.dp,
     ) {
-        QzyriumSectionLabel(title = tr("ТИП ПРАВИЛА", "RULE TYPE"))
+        QzyriumSectionLabel(title = resStr(R.string.rules_editor_rule_type))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(availableTypes, key = { it }) { rt ->
                 QzyriumFocusableChip(
-                    label = if (rt == "AUTO") tr("Авто", "Auto") else rt,
+                    label = if (rt == "AUTO") resStr(R.string.rules_editor_auto) else rt,
                     active = selectedType == rt,
                     onClick = {
                         selectedType = rt
@@ -197,7 +198,7 @@ internal fun AddSiteRuleDialog(
                     payloadInput = it
                     siteError = null
                 },
-                label = tr("Значение правила", "Rule payload"),
+                label = resStr(R.string.rules_editor_rule_payload),
                 placeholder = placeholderText,
                 monospace = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -208,7 +209,7 @@ internal fun AddSiteRuleDialog(
             Text(text = err, fontSize = 14.sp, color = c.destructive)
         }
 
-        QzyriumSectionLabel(title = tr("ЦЕЛЕВАЯ ГРУППА / ДЕЙСТВИЕ", "TARGET GROUP / ACTION"))
+        QzyriumSectionLabel(title = resStr(R.string.rules_editor_target_group_action))
         RuleTargetChipRow(
             targets = targetOptions,
             selectedTarget = selectedTarget,
@@ -216,11 +217,11 @@ internal fun AddSiteRuleDialog(
             localizeBuiltins = true,
         )
 
-        QzyriumSectionLabel(title = tr("ПОЗИЦИЯ", "POSITION"))
+        QzyriumSectionLabel(title = resStr(R.string.rules_editor_position))
         QzyriumSegmentedControl(
             options = listOf(
-                tr("Сверху (приоритет)", "Top (priority)"),
-                tr("Снизу (перед MATCH)", "Bottom (before MATCH)"),
+                resStr(R.string.rules_editor_top_priority),
+                resStr(R.string.rules_editor_bottom_before_match),
             ),
             selectedIndex = if (selectedPosition == "bottom") 1 else 0,
             onSelect = { idx -> selectedPosition = if (idx == 1) "bottom" else "top" },
@@ -229,10 +230,7 @@ internal fun AddSiteRuleDialog(
 
         if (selectedType == "AUTO" || selectedType == "DOMAIN-SUFFIX") {
             Text(
-                text = tr(
-                    "Поддомены учитываются автоматически (например, google.com включает *.google.com).",
-                    "Subdomains are matched automatically (e.g. google.com includes *.google.com).",
-                ),
+                text = resStr(R.string.rules_editor_subdomains_are_matched_automatically_e_g),
                 fontSize = 13.sp,
                 color = c.mutedForeground,
             )
@@ -260,9 +258,9 @@ internal fun BaseRuleOverrideDialog(
     }
 
     QzyriumModalDialog(
-        title = tr("Переопределить правило профиля", "Override Base Rule"),
+        title = resStr(R.string.rules_editor_override_base_rule),
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Применить", "Apply"),
+        primaryActionLabel = resStr(R.string.common_apply),
         onPrimaryAction = {
             onSave(selectedTarget, enabled)
             onDismiss()
@@ -281,18 +279,15 @@ internal fun BaseRuleOverrideDialog(
         )
 
         QzyriumToggleRow(
-            title = tr("Правило активно", "Rule enabled"),
-            description = tr(
-                "Отключённые правила пропускаются при сборке конфига",
-                "Disabled rules are excluded when building the active config",
-            ),
+            title = resStr(R.string.rules_editor_rule_enabled),
+            description = resStr(R.string.rules_editor_disabled_rules_are_excluded_when_building),
             checked = enabled,
             onToggle = { enabled = !enabled },
             horizontalPadding = 4.dp,
             verticalPadding = 4.dp,
         )
 
-        QzyriumSectionLabel(title = tr("ЦЕЛЕВАЯ ГРУППА", "TARGET GROUP"))
+        QzyriumSectionLabel(title = resStr(R.string.rules_editor_target_group))
         RuleTargetChipRow(
             targets = targetOptions,
             selectedTarget = selectedTarget,
@@ -420,12 +415,12 @@ fun SplitTunnelAppsDialog(
 
     QzyriumModalDialog(
         title = if (splitMode == SplitTunnelMode.BYPASS_SELECTED) {
-            tr("Исключить приложения", "Bypass Apps")
+            resStr(R.string.rules_editor_bypass_apps)
         } else {
-            tr("Приложения через VPN", "VPN-Only Apps")
+            resStr(R.string.rules_editor_vpn_only_apps)
         },
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Применить", "Apply"),
+        primaryActionLabel = resStr(R.string.common_apply),
         onPrimaryAction = {
             onApplyPackages(draftSelected)
             onDismiss()
@@ -437,14 +432,14 @@ fun SplitTunnelAppsDialog(
             QzyriumSearchBar(
                 value = appSearch,
                 onValueChange = { appSearch = it },
-                placeholder = tr("Поиск приложений…", "Search apps…"),
+                placeholder = resStr(R.string.rules_editor_search_apps),
             )
         }
         val filterChips = listOf(
-            SplitAppFilter.USER to tr("Пользовательские", "User"),
-            SplitAppFilter.ALL to tr("Все", "All"),
-            SplitAppFilter.SELECTED to "${tr("Выбранные", "Selected")} (${draftSelected.size})",
-            SplitAppFilter.SYSTEM to tr("Системные", "System"),
+            SplitAppFilter.USER to resStr(R.string.rules_editor_user),
+            SplitAppFilter.ALL to resStr(R.string.connections_all),
+            SplitAppFilter.SELECTED to "${resStr(R.string.rules_selected)} (${draftSelected.size})",
+            SplitAppFilter.SYSTEM to resStr(R.string.rules_editor_system),
         )
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -466,10 +461,7 @@ fun SplitTunnelAppsDialog(
 
         if (stalePackages.isNotEmpty()) {
             QzyriumFocusableChip(
-                label = tr(
-                    "Очистить удалённые (${stalePackages.size})",
-                    "Clear ${stalePackages.size} uninstalled",
-                ),
+                label = resStr(R.string.rules_editor_clear_uninstalled, stalePackages.size),
                 active = false,
                 accentColor = c.destructive,
                 onClick = {
@@ -480,13 +472,13 @@ fun SplitTunnelAppsDialog(
 
         if (loadingInstalledApps && installedApps.isEmpty()) {
             Text(
-                text = tr("Список приложений загружается…", "Loading installed apps…"),
+                text = resStr(R.string.rules_editor_loading_installed_apps),
                 fontSize = 14.sp,
                 color = c.mutedForeground,
             )
         } else if (visibleApps.isEmpty() && visibleStaleInSelected.isEmpty()) {
             Text(
-                text = tr("Приложения не найдены", "No matching apps found"),
+                text = resStr(R.string.rules_editor_no_matching_apps_found),
                 fontSize = 14.sp,
                 color = c.mutedForeground,
             )
@@ -566,7 +558,7 @@ fun SplitTunnelAppsDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = tr("Удалено с устройства", "Uninstalled"),
+                                text = resStr(R.string.rules_editor_uninstalled),
                                 fontSize = 12.sp,
                                 color = c.mutedForeground,
                                 maxLines = 1,

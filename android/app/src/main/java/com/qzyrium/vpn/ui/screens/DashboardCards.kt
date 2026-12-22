@@ -80,10 +80,11 @@ import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.normalizeGlobeRouteColors
 import com.qzyrium.vpn.ui.theme.tonalControlBg
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.delay
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 /**
  * Isolated 1-second session duration text so timer ticks never recompose the Globe or parent layout.
@@ -126,10 +127,10 @@ internal fun SessionDurationText(
 
 @Composable
 internal fun globeStatusNoteText(note: String?): String? = when (note) {
-    "locating" -> tr("Определение маршрутов…", "Locating routes…")
-    "originUnavailable" -> tr("Исходное местоположение недоступно", "Origin location unavailable")
-    "geoipUnavailable" -> tr("База GeoIP недоступна", "GeoIP database unavailable")
-    "direct" -> tr("Прямое подключение", "Direct connection")
+    "locating" -> resStr(R.string.dashboard_cards_locating_routes)
+    "originUnavailable" -> resStr(R.string.dashboard_cards_origin_location_unavailable)
+    "geoipUnavailable" -> resStr(R.string.dashboard_cards_geoip_database_unavailable)
+    "direct" -> resStr(R.string.dashboard_cards_direct_connection)
     else -> null
 }
 
@@ -257,7 +258,7 @@ internal fun DesktopControlPanelBody(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
-                    text = tr("Трафик сессии", "Session traffic"),
+                    text = resStr(R.string.dashboard_cards_session_traffic),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (showTrafficChart && running) c.foreground else c.mutedForeground,
@@ -266,7 +267,7 @@ internal fun DesktopControlPanelBody(
                 if (running) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ShowChart,
-                        contentDescription = tr("График трафика", "Traffic graph"),
+                        contentDescription = resStr(R.string.dashboard_cards_traffic_graph),
                         tint = c.primary,
                         modifier = Modifier.size(14.dp),
                     )
@@ -361,14 +362,14 @@ internal fun DesktopControlPanelBody(
                 }
             } else {
                 Text(
-                    text = tr("Профиль подписки не добавлен", "No subscription profile"),
+                    text = resStr(R.string.dashboard_cards_no_subscription_profile),
                     fontSize = 14.sp,
                     color = c.mutedForeground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 QzyriumFocusableChip(
-                    label = tr("Добавить профиль", "Add Profile"),
+                    label = resStr(R.string.dashboard_cards_add_profile),
                     active = true,
                     icon = Icons.Rounded.QrCode2,
                     onClick = { onNavigate(NavDestination.PROFILES) },
@@ -480,7 +481,7 @@ private fun GlobeRoutePill(
     val shape = RoundedCornerShape(10.dp)
     val bg = if (active) mixColor(c.primary, 0.12f, c.card) else c.card.copy(alpha = 0.92f)
     val borderColor = if (active || focused) c.primary.copy(alpha = 0.50f) else cardBorderColor(c)
-    val msUnit = tr("мс", "ms")
+    val msUnit = resStr(R.string.adaptive_indicators_ms)
 
     Row(
         modifier = modifier
@@ -539,14 +540,14 @@ private fun SessionTrafficColumns(running: Boolean) {
     ) {
         TrafficColumn(
             isDownload = true,
-            label = tr("Загрузка", "Download"),
+            label = resStr(R.string.traffic_chart_download),
             totalText = formatBytes(if (running) traffic.sessionDownload else 0L, isRu = isRu),
             speedText = formatSpeed(if (running) traffic.down else 0L, isRu = isRu),
             modifier = Modifier.weight(1f),
         )
         TrafficColumn(
             isDownload = false,
-            label = tr("Отдача", "Upload"),
+            label = resStr(R.string.traffic_chart_upload),
             totalText = formatBytes(if (running) traffic.sessionUpload else 0L, isRu = isRu),
             speedText = formatSpeed(if (running) traffic.up else 0L, isRu = isRu),
             modifier = Modifier.weight(1f),

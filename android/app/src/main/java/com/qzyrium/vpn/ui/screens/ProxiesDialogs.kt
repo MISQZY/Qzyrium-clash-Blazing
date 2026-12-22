@@ -45,9 +45,10 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
 import java.util.Locale
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
+import com.qzyrium.vpn.ui.theme.resPlural
 
 private val ServiceIpBoxShape = RoundedCornerShape(10.dp)
 
@@ -104,22 +105,22 @@ internal fun ServiceCheckModal(
 ) {
     val c = LocalQzyriumColors.current
     val isRu = LocalIsRussian.current
-    val msUnit = tr("мс", "ms")
+    val msUnit = resStr(R.string.adaptive_indicators_ms)
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val clipboard = LocalClipboardManager.current
-    val copiedMsg = tr("IP скопирован", "IP copied")
+    val copiedMsg = resStr(R.string.proxies_ip_copied)
     val selectedTabIdx = if (slice.activeTab.equals("default", ignoreCase = true)) 1 else 0
 
     QzyriumModalDialog(
-        title = tr("Проверка сервисов и IP", "Service Check & Exit IP"),
+        title = resStr(R.string.proxies_service_check_amp_exit_ip),
         onDismiss = onDismiss,
-        primaryActionLabel = if (slice.running) tr("Проверка…", "Checking…") else tr("Повторить", "Recheck"),
+        primaryActionLabel = if (slice.running) resStr(R.string.proxies_checking) else resStr(R.string.proxies_recheck),
         onPrimaryAction = { if (!slice.running) onRecheck() },
     ) {
         QzyriumSegmentedControl(
             options = listOf(
-                tr("Геопроверка", "GeoCheck"),
-                tr("Базовые", "Default"),
+                resStr(R.string.proxies_geocheck),
+                resStr(R.string.proxies_default),
             ),
             selectedIndex = selectedTabIdx,
             onSelect = { idx ->
@@ -166,7 +167,7 @@ internal fun ServiceCheckModal(
                     )
                     QzyriumIconButton(
                         icon = Icons.Rounded.ContentCopy,
-                        contentDescription = tr("Скопировать IP", "Copy IP"),
+                        contentDescription = resStr(R.string.proxies_copy_ip),
                         tint = c.mutedForeground,
                         size = 32.dp,
                         iconSize = 16.dp,
@@ -202,9 +203,9 @@ internal fun ServiceCheckModal(
                             val isDatacenter = ip.ipType.equals("datacenter", ignoreCase = true)
                             QzyriumBadge(
                                 text = if (isDatacenter) {
-                                    tr("Дата-центр", "Datacenter")
+                                    resStr(R.string.proxies_datacenter)
                                 } else {
-                                    tr("Резидентский", "Residential")
+                                    resStr(R.string.proxies_residential)
                                 },
                                 color = if (isDatacenter) c.warning else c.success,
                                 fontSize = 11.sp,
@@ -216,16 +217,13 @@ internal fun ServiceCheckModal(
         }
         if (slice.running) {
             Text(
-                text = tr("Проверяем доступность сервисов…", "Checking streaming & AI services…"),
+                text = resStr(R.string.proxies_checking_streaming_amp_ai_services),
                 color = c.mutedForeground,
                 fontSize = 15.sp,
             )
         } else if (slice.ip == null && slice.results.isEmpty()) {
             Text(
-                text = tr(
-                    "Не удалось выполнить проверку. Убедитесь, что VPN подключён, и нажмите «Повторить».",
-                    "Check failed or returned no results. Ensure VPN is connected and tap Recheck.",
-                ),
+                text = resStr(R.string.proxies_check_failed_or_returned_no_results),
                 color = c.destructive,
                 fontSize = 14.sp,
             )
@@ -243,13 +241,13 @@ internal fun ServiceCheckModal(
                     else -> c.destructive
                 }
                 val badgeText = when (res.statusKind) {
-                    "available" -> tr("Доступно", "Available")
-                    "restricted" -> tr("Ограничено", "Restricted")
-                    "challenged" -> tr("Капча", "CAPTCHA")
-                    "rejected" -> tr("Отклонено", "Rejected")
-                    "unknown" -> tr("Неизвестно", "Unknown")
-                    "unreachable" -> tr("Недоступно", "Unreachable")
-                    else -> tr("Заблокировано", "Blocked")
+                    "available" -> resStr(R.string.proxies_available)
+                    "restricted" -> resStr(R.string.proxies_restricted)
+                    "challenged" -> resStr(R.string.proxies_captcha)
+                    "rejected" -> resStr(R.string.proxies_rejected)
+                    "unknown" -> resStr(R.string.proxies_unknown)
+                    "unreachable" -> resStr(R.string.proxies_unreachable)
+                    else -> resStr(R.string.proxies_blocked)
                 }
                 val localizedDetail = localizeServiceCheckDetail(res.statusText, isRu)
                 Row(
@@ -328,16 +326,16 @@ internal fun ProvidersModal(
     var tabIdx by remember { mutableIntStateOf(0) } // 0 = Proxy Providers, 1 = Rule Providers
 
     QzyriumModalDialog(
-        title = tr("Провайдеры", "Providers"),
+        title = resStr(R.string.proxies_providers),
         onDismiss = onDismiss,
-        primaryActionLabel = if (slice.loading) tr("Загрузка…", "Loading…") else tr("Обновить список", "Reload"),
+        primaryActionLabel = if (slice.loading) resStr(R.string.common_loading) else resStr(R.string.proxies_reload),
         onPrimaryAction = { if (!slice.loading) onReload() },
         maxWidth = 540.dp,
     ) {
         QzyriumSegmentedControl(
             options = listOf(
-                "${tr("Прокси", "Proxies")} (${slice.proxyProviders.size})",
-                "${tr("Правила", "Rules")} (${slice.ruleProviders.size})",
+                "${resStr(R.string.proxies_proxies)} (${slice.proxyProviders.size})",
+                "${resStr(R.string.proxies_rules)} (${slice.ruleProviders.size})",
             ),
             selectedIndex = tabIdx,
             onSelect = { tabIdx = it },
@@ -345,14 +343,14 @@ internal fun ProvidersModal(
 
         if (slice.loading && slice.proxyProviders.isEmpty() && slice.ruleProviders.isEmpty()) {
             Text(
-                text = tr("Загрузка провайдеров…", "Loading providers…"),
+                text = resStr(R.string.proxies_loading_providers),
                 fontSize = 14.sp,
                 color = c.mutedForeground,
             )
         } else if (tabIdx == 0) {
             if (slice.proxyProviders.isEmpty()) {
                 Text(
-                    text = tr("Нет провайдеров прокси в активном профиле.", "No proxy providers in active profile."),
+                    text = resStr(R.string.proxies_no_proxy_providers_in_active_profile),
                     fontSize = 14.sp,
                     color = c.mutedForeground,
                 )
@@ -361,8 +359,8 @@ internal fun ProvidersModal(
                     val updating = provider.name in slice.updatingProxyProviders
                     val canRefresh = !provider.vehicleType.equals("Inline", ignoreCase = true)
                     val updatedLabel = formatIsoTimestamp(provider.updatedAt)
-                        .ifEmpty { tr("Не обновлялось", "Never updated") }
-                    val countLabel = trCount(provider.proxyCount, "узел", "узла", "узлов", "node", "nodes")
+                        .ifEmpty { resStr(R.string.proxies_never_updated) }
+                    val countLabel = resPlural(R.plurals.proxies_nodes_count, provider.proxyCount, provider.proxyCount)
                     ProviderItemRow(
                         name = provider.name,
                         vehicleType = provider.vehicleType,
@@ -378,7 +376,7 @@ internal fun ProvidersModal(
         } else {
             if (slice.ruleProviders.isEmpty()) {
                 Text(
-                    text = tr("Нет провайдеров правил в активном профиле.", "No rule providers in active profile."),
+                    text = resStr(R.string.proxies_no_rule_providers_in_active_profile),
                     fontSize = 14.sp,
                     color = c.mutedForeground,
                 )
@@ -387,8 +385,8 @@ internal fun ProvidersModal(
                     val updating = provider.name in slice.updatingRuleProviders
                     val canRefresh = !provider.vehicleType.equals("Inline", ignoreCase = true)
                     val updatedLabel = formatIsoTimestamp(provider.updatedAt)
-                        .ifEmpty { tr("Не обновлялось", "Never updated") }
-                    val countLabel = trCount(provider.ruleCount, "правило", "правила", "правил", "rule", "rules")
+                        .ifEmpty { resStr(R.string.proxies_never_updated) }
+                    val countLabel = resPlural(R.plurals.proxies_rules_count, provider.ruleCount, provider.ruleCount)
                     ProviderItemRow(
                         name = provider.name,
                         vehicleType = provider.vehicleType,
@@ -483,7 +481,7 @@ private fun ProviderItemRow(
         }
         if (canRefresh) {
             QzyriumFocusableChip(
-                label = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Refresh"),
+                label = if (updating) resStr(R.string.common_updating) else resStr(R.string.common_refresh),
                 icon = Icons.Rounded.Refresh,
                 active = updating,
                 loading = updating,

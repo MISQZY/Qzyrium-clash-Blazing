@@ -36,7 +36,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import java.util.Locale
 import kotlin.math.ceil
@@ -44,6 +43,8 @@ import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToLong
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 private const val KIB = 1024L
 private const val TIB = KIB * KIB * KIB * KIB
@@ -186,8 +187,8 @@ fun LiveTrafficChartCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                LegendDotLabel(color = downColor, label = tr("Загрузка", "Download"))
-                LegendDotLabel(color = upColor, label = tr("Отдача", "Upload"))
+                LegendDotLabel(color = downColor, label = resStr(R.string.traffic_chart_download))
+                LegendDotLabel(color = upColor, label = resStr(R.string.traffic_chart_upload))
             }
             Text(
                 text = peakLabel,

@@ -20,6 +20,7 @@ import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.TileAutoConnectActivity
 import com.qzyrium.vpn.core.AppConstants
+import com.qzyrium.vpn.core.localizedContext
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.VpnConnectionState

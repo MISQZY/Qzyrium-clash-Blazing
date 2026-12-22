@@ -70,7 +70,8 @@ import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 private val ConnectionsListShape = RoundedCornerShape(14.dp)
 
@@ -207,7 +208,7 @@ private fun ConnectionsScreenContent(
                 )
             } else {
                 SectionTitle(
-                    title = tr("Подключения", "Connections"),
+                    title = resStr(R.string.connections_connections),
                     subtitle = "${filtered.size} · ↓ ${formatBytes(slice.connectionsDownloadTotal, isRu = isRu)}  ↑ ${formatBytes(slice.connectionsUploadTotal, isRu = isRu)}",
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
@@ -215,12 +216,12 @@ private fun ConnectionsScreenContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 QzyriumIconButton(
                     icon = Icons.Rounded.Refresh,
-                    contentDescription = tr("Обновить", "Refresh"),
+                    contentDescription = resStr(R.string.common_refresh),
                     onClick = onRefresh,
                 )
                 QzyriumIconButton(
                     icon = Icons.Rounded.DeleteSweep,
-                    contentDescription = tr("Закрыть все", "Close All"),
+                    contentDescription = resStr(R.string.connections_close_all),
                     tint = if (slice.connections.isNotEmpty()) c.destructive else c.mutedForeground.copy(alpha = 0.4f),
                     enabled = isTv || slice.connections.isNotEmpty(),
                     onClick = { if (slice.connections.isNotEmpty()) showConfirmCloseAll = true },
@@ -232,11 +233,11 @@ private fun ConnectionsScreenContent(
             QzyriumSearchBar(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = tr("Поиск по хосту, IP, правилу…", "Search host, IP, rule…"),
+                placeholder = resStr(R.string.connections_search_host_ip_rule),
             )
         }
 
-        val allLabel = tr("Все", "All")
+        val allLabel = resStr(R.string.connections_all)
         val protoOptions = remember(allLabel) { listOf(allLabel, "TCP", "UDP") }
         QzyriumSegmentedControl(
             options = protoOptions,
@@ -249,17 +250,14 @@ private fun ConnectionsScreenContent(
             QzyriumEmptyState(
                 icon = Icons.Rounded.Hub,
                 title = if (hasUnfiltered) {
-                    tr("Совпадений не найдено", "No matches")
+                    resStr(R.string.connections_no_matches)
                 } else {
-                    tr("Нет активных соединений", "No active connections")
+                    resStr(R.string.connections_no_active_connections)
                 },
                 subtitle = if (hasUnfiltered) {
-                    tr("Попробуйте изменить фильтр или поисковый запрос.", "Try adjusting your filter or search query.")
+                    resStr(R.string.connections_try_adjusting_your_filter_or_search)
                 } else {
-                    tr(
-                        "Подключите VPN, чтобы видеть активные сессии в реальном времени.",
-                        "Connect VPN to inspect live traffic sessions.",
-                    )
+                    resStr(R.string.connections_connect_vpn_to_inspect_live_traffic)
                 },
             )
         } else {
@@ -339,7 +337,7 @@ private fun ConnectionsScreenContent(
                         }
                         QzyriumIconButton(
                             icon = Icons.Rounded.Close,
-                            contentDescription = tr("Закрыть", "Close"),
+                            contentDescription = resStr(R.string.common_close),
                             tint = c.destructive,
                             onClick = { onCloseConnection(conn.id) },
                             size = 40.dp,
@@ -360,19 +358,16 @@ private fun ConnectionsScreenContent(
 
     if (showConfirmCloseAll) {
         QzyriumModalDialog(
-            title = tr("Закрыть все соединения?", "Close all connections?"),
+            title = resStr(R.string.connections_close_all_connections),
             onDismiss = { showConfirmCloseAll = false },
-            primaryActionLabel = tr("Закрыть все", "Close All"),
+            primaryActionLabel = resStr(R.string.connections_close_all),
             onPrimaryAction = {
                 onCloseAll()
                 showConfirmCloseAll = false
             },
         ) {
             Text(
-                text = tr(
-                    "Все текущие активные сессии (${slice.connections.size}) будут разорваны.",
-                    "All ${slice.connections.size} active connections will be terminated.",
-                ),
+                text = resStr(R.string.connections_all_active_connections_will_be_terminated, slice.connections.size),
                 fontSize = 15.sp,
                 color = c.mutedForeground,
             )
@@ -411,11 +406,11 @@ private fun ConnectionsScreenContent(
             classifyHostToRule(candidate, fallbackIp = conn.destinationIp, stripWww = false)
         }
         val target = quickRuleAction.resolveTarget(primaryProxyTarget)
-        val invalidRuleErr = tr("Не удалось добавить правило", "Failed to add routing rule")
+        val invalidRuleErr = resStr(R.string.connections_failed_to_add_routing_rule)
         QzyriumModalDialog(
-            title = tr("Быстрое правило", "Quick Routing Rule"),
+            title = resStr(R.string.connections_quick_routing_rule),
             onDismiss = { quickRuleConn = null },
-            primaryActionLabel = if (payloadVal.isNotBlank()) tr("Сохранить", "Save") else null,
+            primaryActionLabel = if (payloadVal.isNotBlank()) resStr(R.string.common_save) else null,
             onPrimaryAction = if (payloadVal.isNotBlank()) {
                 {
                     if (onAddQuickRule("prepend", ruleType, payloadVal, target)) {
@@ -500,17 +495,17 @@ private fun ConnectionDetailsDialog(
         }
     }
     val startLabel = remember(conn.startTime) { formatIsoTimestamp(conn.startTime) }
-    val copiedMsg = tr("Скопировано: $hostTarget", "Copied: $hostTarget")
+    val copiedMsg = resStr(R.string.connections_copied, hostTarget)
     val isRu = LocalIsRussian.current
 
     QzyriumModalDialog(
-        title = tr("Детали соединения", "Connection Details"),
+        title = resStr(R.string.connections_connection_details),
         onDismiss = onDismiss,
         maxWidth = 520.dp,
     ) {
         if (hostEndpoint.isNotBlank()) {
             ConnectionDetailRow(
-                label = tr("Хост", "Host"),
+                label = resStr(R.string.connections_host),
                 value = hostEndpoint,
                 isTv = isTv,
                 copyable = hostTarget.isNotBlank(),
@@ -525,9 +520,9 @@ private fun ConnectionDetailsDialog(
             )
         }
         if (destEndpoint.isNotBlank() && destEndpoint != hostEndpoint) {
-            val destCopyMsg = tr("Скопировано: ${conn.destinationIp}", "Copied: ${conn.destinationIp}")
+            val destCopyMsg = resStr(R.string.connections_copied, conn.destinationIp)
             ConnectionDetailRow(
-                label = tr("IP назначения", "Destination IP"),
+                label = resStr(R.string.connections_destination_ip),
                 value = destEndpoint,
                 isTv = isTv,
                 copyable = conn.destinationIp.isNotBlank(),
@@ -543,26 +538,26 @@ private fun ConnectionDetailsDialog(
         }
         if (sourceEndpoint.isNotBlank()) {
             ConnectionDetailRow(
-                label = tr("Источник", "Source"),
+                label = resStr(R.string.connections_source),
                 value = sourceEndpoint,
                 isTv = isTv,
             )
         }
         ConnectionDetailRow(
-            label = tr("Сеть / Тип", "Network / Type"),
+            label = resStr(R.string.connections_network_type),
             value = networkLabel,
             isTv = isTv,
         )
         if (conn.process.isNotBlank()) {
             ConnectionDetailRow(
-                label = tr("Процесс", "Process"),
+                label = resStr(R.string.connections_process),
                 value = conn.process,
                 isTv = isTv,
             )
         }
         if (chainText.isNotBlank()) {
             ConnectionDetailRow(
-                label = tr("Цепочка", "Chain"),
+                label = resStr(R.string.connections_chain),
                 value = chainText,
                 isTv = isTv,
                 accentValue = true,
@@ -570,19 +565,19 @@ private fun ConnectionDetailsDialog(
         }
         if (ruleDisplay.isNotBlank()) {
             ConnectionDetailRow(
-                label = tr("Правило", "Rule"),
+                label = resStr(R.string.connections_rule),
                 value = ruleDisplay,
                 isTv = isTv,
             )
         }
         ConnectionDetailRow(
-            label = tr("Трафик", "Traffic"),
+            label = resStr(R.string.connections_traffic),
             value = "↓ ${formatBytes(conn.download, isRu = isRu)}   ↑ ${formatBytes(conn.upload, isRu = isRu)}",
             isTv = isTv,
         )
         if (startLabel.isNotBlank()) {
             ConnectionDetailRow(
-                label = tr("Начало", "Started"),
+                label = resStr(R.string.connections_started),
                 value = startLabel,
                 isTv = isTv,
             )
@@ -593,14 +588,14 @@ private fun ConnectionDetailsDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             QzyriumFocusableChip(
-                label = tr("Создать правило", "Create Rule"),
+                label = resStr(R.string.connections_create_rule),
                 icon = Icons.Rounded.Add,
                 active = true,
                 onClick = onCreateRule,
                 modifier = Modifier.fillMaxWidth(),
             )
             QzyriumFocusableChip(
-                label = tr("Закрыть соединение", "Close Connection"),
+                label = resStr(R.string.connections_close_connection),
                 icon = Icons.Rounded.Close,
                 active = false,
                 accentColor = c.destructive,
@@ -661,7 +656,7 @@ private fun ConnectionDetailRow(
         if (copyable && onClick != null) {
             Icon(
                 imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = tr("Скопировать", "Copy"),
+                contentDescription = resStr(R.string.connections_copy),
                 tint = c.mutedForeground,
                 modifier = Modifier.size(16.dp),
             )

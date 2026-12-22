@@ -64,13 +64,14 @@ import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.cardBorderColor
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 /**
  * Phone Dashboard layout: zero-layout-pass GPU-driven 3D Globe + silky spring bottom control sheet.
@@ -464,7 +465,7 @@ private fun CollapsedControlBar(
                     }
                 } else {
                     Text(
-                        text = tr("Потяните вверх для деталей", "Pull up for details"),
+                        text = resStr(R.string.dashboard_sheet_pull_up_for_details),
                         fontSize = 13.sp,
                         color = c.mutedForeground,
                         maxLines = 1,

@@ -70,6 +70,7 @@ import com.qzyrium.vpn.ui.theme.tonalTrackBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.tr
 import kotlin.math.roundToInt
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Composable
 internal fun SettingsInterfaceCard(
@@ -103,14 +104,14 @@ internal fun SettingsInterfaceCard(
     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
         SettingsSectionHeader(
             iconRes = R.drawable.ic_tabler_settings,
-            title = tr("Интерфейс", "Interface"),
+            title = resStr(R.string.settings_appearance_interface),
         )
         Spacer(Modifier.height(10.dp))
 
         // Language dropdown row (`setting_row` + `settings_select`)
         DesktopSelectSettingRow(
-            title = tr("Язык", "Language"),
-            hint = tr("Язык интерфейса приложения", "Application interface language"),
+            title = resStr(R.string.settings_appearance_language),
+            hint = resStr(R.string.settings_appearance_application_interface_language),
             selectedId = settings.language,
             options = languageOptions,
             onSelect = onSetLanguage,
@@ -120,11 +121,8 @@ internal fun SettingsInterfaceCard(
 
         // Theme dropdown row (`setting_row` + `settings_select` — grouped Built-in / Dark / Light with Moon/Sun/Monitor icons)
         DesktopGroupedSelectSettingRow(
-            title = tr("Тема", "Theme"),
-            hint = tr(
-                "Следовать системной теме или выбрать вручную",
-                "Follow your system theme or choose one explicitly",
-            ),
+            title = resStr(R.string.settings_appearance_theme),
+            hint = resStr(R.string.settings_appearance_follow_your_system_theme_or_choose),
             selectedId = settings.activeThemeId,
             groups = themeOptionGroups,
             onSelect = onSelectThemeId,
@@ -158,7 +156,7 @@ internal fun SettingsInterfaceCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = tr("Пользовательские темы", "Custom themes"),
+                    text = resStr(R.string.settings_appearance_custom_themes),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (customThemesExpanded || headerFocused) c.foreground else c.mutedForeground,
@@ -182,7 +180,7 @@ internal fun SettingsInterfaceCard(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item(key = "theme-example") {
                                 QzyriumFocusableChip(
-                                    label = tr("Скачать пример", "Download example"),
+                                    label = resStr(R.string.settings_appearance_download_example),
                                     icon = Icons.Rounded.Download,
                                     active = false,
                                     onClick = onExportThemeTemplate,
@@ -190,7 +188,7 @@ internal fun SettingsInterfaceCard(
                             }
                             item(key = "theme-upload") {
                                 QzyriumFocusableChip(
-                                    label = tr("Загрузить", "Upload"),
+                                    label = resStr(R.string.settings_appearance_upload),
                                     icon = Icons.Rounded.Upload,
                                     active = false,
                                     onClick = onImportThemeFile,
@@ -198,7 +196,7 @@ internal fun SettingsInterfaceCard(
                             }
                             item(key = "theme-paste") {
                                 QzyriumFocusableChip(
-                                    label = tr("Вставить JSON", "Paste JSON"),
+                                    label = resStr(R.string.settings_appearance_paste_json),
                                     icon = Icons.Rounded.Upload,
                                     active = false,
                                     onClick = onOpenPasteThemeDialog,
@@ -207,10 +205,7 @@ internal fun SettingsInterfaceCard(
                         }
                     } else {
                         Text(
-                            text = tr(
-                                "На Android TV выберите установленную тему ниже.",
-                                "On Android TV, select an installed custom theme below.",
-                            ),
+                            text = resStr(R.string.settings_appearance_on_android_tv_select_an_installed),
                             fontSize = 13.sp,
                             color = c.mutedForeground,
                         )
@@ -219,19 +214,13 @@ internal fun SettingsInterfaceCard(
                     if (customThemes.isEmpty()) {
                         if (!isTv) {
                             Text(
-                                text = tr(
-                                    "Пользовательские темы ещё не загружены. Импортируйте JSON-файл темы из десктопной версии.",
-                                    "No custom themes installed yet. Upload a desktop theme JSON file.",
-                                ),
+                                text = resStr(R.string.settings_appearance_no_custom_themes_installed_yet_upload),
                                 fontSize = 13.sp,
                                 color = c.mutedForeground,
                             )
                         } else {
                             Text(
-                                text = tr(
-                                    "Пользовательские темы ещё не установлены.",
-                                    "No custom themes installed yet.",
-                                ),
+                                text = resStr(R.string.settings_appearance_no_custom_themes_installed_yet),
                                 fontSize = 13.sp,
                                 color = c.mutedForeground,
                             )
@@ -243,9 +232,9 @@ internal fun SettingsInterfaceCard(
                                     val isActive = settings.activeThemeId == pack.id
                                     var rowFocused by remember { mutableStateOf(false) }
                                     val modeLbl = if (pack.mode.equals("light", ignoreCase = true)) {
-                                        tr("светлая", "light")
+                                        resStr(R.string.settings_appearance_light)
                                     } else {
-                                        tr("тёмная", "dark")
+                                        resStr(R.string.settings_appearance_dark)
                                     }
                                     val rowShape = RoundedCornerShape(8.dp)
                                     Row(
@@ -291,7 +280,7 @@ internal fun SettingsInterfaceCard(
                                             )
                                         }
                                         QzyriumFocusableChip(
-                                            label = tr("Удалить", "Delete"),
+                                            label = resStr(R.string.common_delete),
                                             icon = Icons.Rounded.DeleteOutline,
                                             active = false,
                                             accentColor = c.destructive,
@@ -322,11 +311,11 @@ internal fun SettingsInterfaceCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             QzyriumToggleRow(
-                title = tr("Фон страницы", "Page Background"),
+                title = resStr(R.string.settings_appearance_page_background),
                 description = when {
-                    hasCustomBg -> tr("Установлено пользовательское изображение", "Custom image active")
-                    hasProfileBackground -> tr("Используется фон из активной подписки", "Using background from active profile")
-                    else -> tr("Своё изображение или фон из подписки", "Custom image or subscription wallpaper")
+                    hasCustomBg -> resStr(R.string.settings_appearance_custom_image_active)
+                    hasProfileBackground -> resStr(R.string.settings_appearance_using_background_from_active_profile)
+                    else -> resStr(R.string.settings_appearance_custom_image_or_subscription_wallpaper)
                 },
                 checked = settings.backgroundEnabled,
                 onToggle = { onSetBackgroundEnabled(!settings.backgroundEnabled) },
@@ -342,9 +331,9 @@ internal fun SettingsInterfaceCard(
                 ) {
                     QzyriumFocusableChip(
                         label = if (backgroundLoading) {
-                            tr("Загрузка…", "Loading…")
+                            resStr(R.string.common_loading)
                         } else {
-                            tr("Выбрать изображение", "Choose image")
+                            resStr(R.string.settings_appearance_choose_image)
                         },
                         icon = Icons.Rounded.Image,
                         active = hasCustomBg,
@@ -353,7 +342,7 @@ internal fun SettingsInterfaceCard(
                     if (hasCustomBg) {
                         QzyriumIconButton(
                             icon = Icons.Rounded.DeleteOutline,
-                            contentDescription = tr("Сбросить фон", "Clear background"),
+                            contentDescription = resStr(R.string.settings_appearance_clear_background),
                             tint = c.destructive,
                             onClick = onClearBackgroundImage,
                             size = 36.dp,
@@ -374,12 +363,12 @@ internal fun SettingsInterfaceCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BlurOn,
-                        contentDescription = tr("Размытие фона", "Background blur"),
+                        contentDescription = resStr(R.string.settings_appearance_background_blur),
                         tint = c.mutedForeground,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = tr("Размытие", "Blur"),
+                        text = resStr(R.string.settings_appearance_blur),
                         fontSize = 14.sp,
                         color = c.foreground,
                         modifier = Modifier.weight(1f),
@@ -426,7 +415,7 @@ internal fun SettingsInterfaceCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BlurOn,
-                        contentDescription = tr("Размытие фона", "Background blur"),
+                        contentDescription = resStr(R.string.settings_appearance_background_blur),
                         tint = c.mutedForeground,
                         modifier = Modifier.size(18.dp),
                     )
@@ -464,11 +453,8 @@ internal fun SettingsInterfaceCard(
 
         // Twinkling living-planet globe lights toggle (mirrors Desktop `set-globe-twinkle`)
         QzyriumToggleRow(
-            title = tr("Мерцание огней на глобусе", "Twinkling globe lights"),
-            description = tr(
-                "Плавное мерцание огней на 3D-глобусе при подключении. Отключите, чтобы вернуть оригинальное статичное свечение.",
-                "Animate subtle twinkling lights on the 3D globe while connected. Disable to restore the original static glow.",
-            ),
+            title = resStr(R.string.settings_appearance_twinkling_globe_lights),
+            description = resStr(R.string.settings_appearance_animate_subtle_twinkling_lights_on_the),
             checked = settings.globeTwinkle,
             onToggle = { onSetGlobeTwinkle(!settings.globeTwinkle) },
         )
@@ -479,16 +465,13 @@ internal fun SettingsInterfaceCard(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column {
                 Text(
-                    text = tr("Иконка приложения", "App Icon"),
+                    text = resStr(R.string.settings_appearance_app_icon),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = c.foreground,
                 )
                 Text(
-                    text = tr(
-                        "Тёмная, светлая, монохромная или цветная иконка на рабочем столе",
-                        "Dark, light, monochrome, or colored launcher icon",
-                    ),
+                    text = resStr(R.string.settings_appearance_dark_light_monochrome_or_colored_launcher),
                     fontSize = 13.sp,
                     color = c.mutedForeground,
                 )
@@ -586,11 +569,11 @@ internal fun PasteThemeJsonDialog(
 ) {
     val c = LocalQzyriumColors.current
     var pasteThemeError by remember { mutableStateOf<String?>(null) }
-    val emptyThemeErr = tr("Вставьте JSON темы", "Paste theme JSON first")
+    val emptyThemeErr = resStr(R.string.settings_appearance_paste_theme_json_first)
     QzyriumModalDialog(
-        title = tr("Импорт кастомной темы (JSON)", "Import Custom Theme (JSON)"),
+        title = resStr(R.string.settings_appearance_import_custom_theme_json),
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Импортировать", "Import"),
+        primaryActionLabel = resStr(R.string.profiles_import),
         onPrimaryAction = {
             if (pasteThemeJson.isBlank()) {
                 pasteThemeError = emptyThemeErr

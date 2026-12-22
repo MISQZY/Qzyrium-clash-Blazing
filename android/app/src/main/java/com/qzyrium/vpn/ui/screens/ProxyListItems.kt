@@ -54,8 +54,9 @@ import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tonalTrackBg
-import com.qzyrium.vpn.ui.theme.tr
-import com.qzyrium.vpn.ui.theme.trCount
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
+import com.qzyrium.vpn.ui.theme.resPlural
 
 private val HeaderCardShape = RoundedCornerShape(14.dp)
 private val TileCardShape = RoundedCornerShape(12.dp)
@@ -169,7 +170,7 @@ internal fun ProxyGroupHeaderRow(
                 ) {
                     Icon(
                         imageVector = if (item.expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                        contentDescription = if (item.expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
+                        contentDescription = if (item.expanded) resStr(R.string.proxies_collapse) else resStr(R.string.proxies_expand),
                         tint = if (item.expanded || headerFocused) c.primary else c.mutedForeground,
                         modifier = Modifier.size(18.dp),
                     )
@@ -236,7 +237,7 @@ internal fun ProxyGroupHeaderRow(
                             )
                         }
                         Text(
-                            text = trCount(item.visibleCount, "узел", "узла", "узлов", "node", "nodes"),
+                            text = resPlural(R.plurals.proxies_nodes_count, item.visibleCount, item.visibleCount),
                             fontSize = 13.sp,
                             color = c.mutedForeground,
                             maxLines = 1,
@@ -360,9 +361,9 @@ private fun GroupPingButton(
         Icon(
             imageVector = if (isTesting) Icons.Rounded.Sync else Icons.Rounded.Bolt,
             contentDescription = if (isTesting) {
-                tr("Остановить тест пинга группы", "Cancel group latency test")
+                resStr(R.string.proxy_list_items_cancel_group_latency_test)
             } else {
-                tr("Тест пинга группы", "Test group latency")
+                resStr(R.string.proxy_list_items_test_group_latency)
             },
             tint = tint,
             modifier = Modifier

@@ -44,6 +44,8 @@ import com.qzyrium.vpn.ui.theme.tr
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 private enum class CropDragMode {
     NONE,
@@ -119,17 +121,14 @@ fun BackgroundCropDialog(
     }
 
     QzyriumModalDialog(
-        title = tr("Обрезка фона", "Crop Background"),
+        title = resStr(R.string.background_crop_crop_background),
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Применить", "Apply"),
+        primaryActionLabel = resStr(R.string.common_apply),
         onPrimaryAction = { onApply(cropState.value) },
         scrollable = false,
     ) {
         Text(
-            text = tr(
-                "Перетаскивайте рамку или углы, чтобы выбрать область изображения",
-                "Drag the frame or corners to select the visible wallpaper area",
-            ),
+            text = resStr(R.string.background_crop_drag_the_frame_or_corners_to),
             fontSize = 13.sp,
             lineHeight = 18.sp,
             color = c.mutedForeground,
@@ -289,7 +288,7 @@ fun BackgroundCropDialog(
                 sourceHeight = prepared.sourceHeight,
             )
             QzyriumFocusableChip(
-                label = tr("Сбросить область", "Reset crop"),
+                label = resStr(R.string.background_crop_reset_crop),
                 active = false,
                 ghost = true,
                 onClick = {

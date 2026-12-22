@@ -23,6 +23,7 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import com.qzyrium.vpn.R
 
 private const val TAG = "QzyriumUpdater"
 private const val GITHUB_RELEASES_URL = "https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"
@@ -74,10 +75,7 @@ internal fun QzyriumViewModel.performCheckAppUpdate(silent: Boolean) {
         Log.w(TAG, "Skipping Android app update check: NativeCore is not loaded")
         if (!silent) {
             showToast(
-                msg(
-                    "Проверка обновлений недоступна: нативный модуль не загружен",
-                    "Update check unavailable: native core is not loaded",
-                ),
+                str(R.string.vm_updater_update_check_unavailable_native_core_is),
             )
         }
         return
@@ -140,9 +138,9 @@ internal fun QzyriumViewModel.performCheckAppUpdate(silent: Boolean) {
                         appUpdateNotes = if (hasNewer) notes else null,
                         toastMessage = when {
                             hasNewer && (!silent || isNewNotice) ->
-                                msg("Доступно обновление v$latestVersion", "Update v$latestVersion available")
+                                str(R.string.settings_system_update_v_available, latestVersion)
                             !hasNewer && !silent ->
-                                msg("Установлена последняя версия (v$currentVersion)", "You are on the latest version (v$currentVersion)")
+                                str(R.string.vm_updater_you_are_on_the_latest_version, currentVersion)
                             else -> it.toastMessage
                         },
                     )
@@ -151,8 +149,8 @@ internal fun QzyriumViewModel.performCheckAppUpdate(silent: Boolean) {
                 Log.w(TAG, "Android app update check failed: ${err.message}")
                 if (!silent) {
                     val localizedErr = NativeCore.localizeCoreError(err.message.orEmpty(), isRu())
-                        .ifBlank { msg("неизвестная ошибка", "unknown error") }
-                    showToast(msg("Не удалось проверить обновления: $localizedErr", "Update check failed: $localizedErr"))
+                        .ifBlank { str(R.string.vm_updater_unknown_error) }
+                    showToast(str(R.string.vm_updater_update_check_failed, localizedErr))
                 }
             }
         } finally {
@@ -174,10 +172,7 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate() {
         ?.takeIf { SHA256_HEX_REGEX.matches(it) }
     if (expectedSha == null) {
         showToast(
-            msg(
-                "Контрольная сумма SHA-256 отсутствует — скачайте обновление со страницы релизов GitHub",
-                "SHA-256 checksum is missing — please download the update from GitHub Releases",
-            ),
+            str(R.string.vm_updater_sha_256_checksum_is_missing_please),
         )
         updateActionsChannel.trySend(PendingUpdateAction.OpenUrl(GITHUB_RELEASES_URL))
         return
@@ -205,12 +200,9 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate() {
         } catch (err: Throwable) {
             Log.w(TAG, "APK download failed: ${err.message}", err)
             val localizedErr = NativeCore.localizeCoreError(err.message.orEmpty(), isRu())
-                .ifBlank { msg("неизвестная ошибка", "unknown error") }
+                .ifBlank { str(R.string.vm_updater_unknown_error) }
             showToast(
-                msg(
-                    "Ошибка загрузки обновления: $localizedErr",
-                    "Update download failed: $localizedErr",
-                ),
+                str(R.string.vm_updater_update_download_failed, localizedErr),
             )
         } finally {
             _uiState.update {

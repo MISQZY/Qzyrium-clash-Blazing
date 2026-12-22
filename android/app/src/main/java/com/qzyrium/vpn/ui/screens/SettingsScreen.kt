@@ -32,8 +32,9 @@ import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.vpn.HevTunBridge
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Immutable
 private data class SettingsUiSlice(
@@ -292,12 +293,12 @@ private fun SettingsScreenContent(
         listOf("ru" to "Русский", "en" to "English")
     }
 
-    val darkLbl = tr("Тёмная", "Dark")
-    val lightLbl = tr("Светлая", "Light")
-    val systemLbl = tr("Системная", "System")
-    val builtInGroupLbl = tr("Встроенные", "Built-in")
-    val darkGroupLbl = tr("Тёмные", "Dark")
-    val lightGroupLbl = tr("Светлые", "Light")
+    val darkLbl = resStr(R.string.settings_dark)
+    val lightLbl = resStr(R.string.settings_light)
+    val systemLbl = resStr(R.string.settings_system)
+    val builtInGroupLbl = resStr(R.string.settings_built_in)
+    val darkGroupLbl = resStr(R.string.settings_dark_2)
+    val lightGroupLbl = resStr(R.string.settings_light_2)
     val themeOptionGroups = remember(
         slice.customThemes,
         darkLbl,
@@ -339,7 +340,7 @@ private fun SettingsScreenContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "settings-title", contentType = "settings-title") {
-            SectionTitle(title = tr("Настройки", "Settings"))
+            SectionTitle(title = resStr(R.string.settings_settings))
         }
 
         // 0. App Version Banner (clean for everyday users; technical core details live in the collapsible Core group below)

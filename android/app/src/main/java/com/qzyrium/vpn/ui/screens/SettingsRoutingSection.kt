@@ -17,7 +17,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
-import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.resStr
 
 @Composable
 internal fun SettingsSplitTunnelCard(
@@ -29,20 +29,14 @@ internal fun SettingsSplitTunnelCard(
     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
         SettingsSectionHeader(
             iconRes = R.drawable.ic_tabler_radar,
-            title = tr("Раздельное туннелирование", "Per-App Split Tunneling"),
+            title = resStr(R.string.settings_routing_per_app_split_tunneling),
         )
         Spacer(Modifier.height(4.dp))
         Text(
             text = if (settings.enableTun) {
-                tr(
-                    "Исключите выбранные приложения из VPN или направляйте только их.",
-                    "Bypass selected apps from VPN or route only selected apps.",
-                )
+                resStr(R.string.settings_routing_bypass_selected_apps_from_vpn_or)
             } else {
-                tr(
-                    "Доступно только в режиме TUN (сейчас включён режим Прокси).",
-                    "Applies only in TUN mode (currently in Proxy mode).",
-                )
+                resStr(R.string.settings_routing_applies_only_in_tun_mode_currently)
             },
             fontSize = 13.sp,
             color = c.mutedForeground,
@@ -56,7 +50,7 @@ internal fun SettingsSplitTunnelCard(
         if (settings.splitTunnelMode != SplitTunnelMode.DISABLED) {
             Spacer(Modifier.height(10.dp))
             QzyriumFocusableChip(
-                label = "${tr("Выбрать приложения", "Choose Apps")} (${settings.splitTunnelPackages.size})",
+                label = "${resStr(R.string.settings_routing_choose_apps)} (${settings.splitTunnelPackages.size})",
                 active = true,
                 onClick = onOpenAppPicker,
             )
@@ -74,7 +68,7 @@ internal fun SettingsNetworkCard(
     onSetAllowLan: (Boolean) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val proxyLbl = tr("Прокси", "Proxy")
+    val proxyLbl = resStr(R.string.settings_routing_proxy)
     val connModeOptions = remember(proxyLbl) { listOf("TUN", proxyLbl) }
     val modeText = if (settings.enableTun) "TUN" else "$proxyLbl :${settings.mixedPort}"
     val netSummary = buildString {
@@ -84,7 +78,7 @@ internal fun SettingsNetworkCard(
     }
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_network,
-        title = tr("Режим подключения и сеть", "Connection Mode & Network"),
+        title = resStr(R.string.settings_routing_connection_mode_amp_network),
         summary = netSummary,
         expanded = expanded,
         onToggle = onToggleExpanded,
@@ -98,15 +92,9 @@ internal fun SettingsNetworkCard(
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (settings.enableTun) {
-                tr(
-                    "Системный VPN-туннель перехватывает трафик выбранных приложений автоматически.",
-                    "System VPN tunnel intercepts traffic from selected apps automatically.",
-                )
+                resStr(R.string.settings_routing_system_vpn_tunnel_intercepts_traffic_from)
             } else {
-                tr(
-                    "Только локальный HTTP/SOCKS5 прокси на 127.0.0.1:${settings.mixedPort} (Split-Tunnel и IPv6 TUN не применяются).",
-                    "Local HTTP/SOCKS5 proxy only on 127.0.0.1:${settings.mixedPort} (Split-Tunnel & IPv6 TUN do not apply).",
-                )
+                resStr(R.string.settings_routing_local_http_socks5_proxy_only_on, settings.mixedPort)
             },
             fontSize = 13.sp,
             color = c.mutedForeground,
@@ -114,17 +102,14 @@ internal fun SettingsNetworkCard(
         Spacer(Modifier.height(10.dp))
         QzyriumToggleRow(
             title = "IPv6",
-            description = tr("Маршрутизация IPv6 внутри VPN-туннеля.", "Route IPv6 packets inside VPN tunnel."),
+            description = resStr(R.string.settings_routing_route_ipv6_packets_inside_vpn_tunnel),
             checked = settings.ipv6,
             onToggle = { onSetIpv6(!settings.ipv6) },
         )
         Spacer(Modifier.height(4.dp))
         QzyriumToggleRow(
-            title = tr("Доступ по LAN (Allow LAN)", "Allow LAN Proxy"),
-            description = tr(
-                "Разрешить устройствам в Wi-Fi доступ к прокси :${settings.mixedPort}.",
-                "Allow LAN devices to connect to local proxy :${settings.mixedPort}.",
-            ),
+            title = resStr(R.string.settings_routing_allow_lan_proxy),
+            description = resStr(R.string.settings_routing_allow_lan_devices_to_connect_to, settings.mixedPort),
             checked = settings.allowLan,
             onToggle = { onSetAllowLan(!settings.allowLan) },
         )
@@ -144,43 +129,43 @@ internal fun SettingsDnsSnifferCard(
     val dnsSummary = when {
         settings.dnsOverrideEnabled && settings.snifferOverrideEnabled -> "DNS · Sniffer"
         settings.dnsOverrideEnabled -> if (settings.dnsFakeIp) "DNS · Fake-IP" else "DNS · Redir-Host"
-        settings.snifferOverrideEnabled -> if (settings.snifferEnabled) "Sniffer" else tr("Sniffer выкл", "Sniffer off")
-        else -> tr("По умолчанию (из профиля)", "Default (from profile)")
+        settings.snifferOverrideEnabled -> if (settings.snifferEnabled) "Sniffer" else resStr(R.string.settings_routing_sniffer_off)
+        else -> resStr(R.string.settings_routing_default_from_profile)
     }
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_world_search,
-        title = tr("DNS и Sniffer", "DNS & Sniffer"),
+        title = resStr(R.string.settings_routing_dns_amp_sniffer),
         summary = dnsSummary,
         expanded = expanded,
         onToggle = onToggleExpanded,
     ) {
         QzyriumToggleRow(
-            title = tr("Переопределять DNS (127.0.0.1:1053)", "Override DNS (127.0.0.1:1053)"),
-            description = tr("Использовать встроенный DNS ядра.", "Use built-in core DNS resolver."),
+            title = resStr(R.string.settings_routing_override_dns_127_0_0_1),
+            description = resStr(R.string.settings_routing_use_built_in_core_dns_resolver),
             checked = settings.dnsOverrideEnabled,
             onToggle = { onSetDnsOverride(!settings.dnsOverrideEnabled) },
         )
         if (settings.dnsOverrideEnabled) {
             Spacer(Modifier.height(4.dp))
             QzyriumToggleRow(
-                title = tr("Режим Fake-IP", "Fake-IP Mode"),
-                description = tr("Рекомендуется для TUN-режима.", "Recommended for TUN mode."),
+                title = resStr(R.string.settings_routing_fake_ip_mode),
+                description = resStr(R.string.settings_routing_recommended_for_tun_mode),
                 checked = settings.dnsFakeIp,
                 onToggle = { onSetDnsFakeIp(!settings.dnsFakeIp) },
             )
         }
         Spacer(Modifier.height(4.dp))
         QzyriumToggleRow(
-            title = tr("Переопределять Sniffer", "Override Sniffer"),
-            description = tr("Переопределение параметров TLS/HTTP sniffer.", "Override TLS/HTTP domain sniffer."),
+            title = resStr(R.string.settings_routing_override_sniffer),
+            description = resStr(R.string.settings_routing_override_tls_http_domain_sniffer),
             checked = settings.snifferOverrideEnabled,
             onToggle = { onSetSnifferOverride(!settings.snifferOverrideEnabled) },
         )
         if (settings.snifferOverrideEnabled) {
             Spacer(Modifier.height(4.dp))
             QzyriumToggleRow(
-                title = tr("Включить Sniffer (TLS/HTTP)", "Enable Sniffer (TLS/HTTP)"),
-                description = tr("Определять домены по SNI/Host.", "Detect domains via SNI/Host headers."),
+                title = resStr(R.string.settings_routing_enable_sniffer_tls_http),
+                description = resStr(R.string.settings_routing_detect_domains_via_sni_host_headers),
                 checked = settings.snifferEnabled,
                 onToggle = { onSetSnifferEnabled(!settings.snifferEnabled) },
             )
