@@ -33,7 +33,6 @@ impl ProfilesPageView {
         let st_line_copy = self.state.clone();
         let view_sbs = cx.entity().clone();
         let copied_msg = cx.t("connections", "copied");
-        let rendered_copy = self.state.read(cx).profiles_ui.diff_rendered.clone();
 
         let content_size = crate::components::content_viewport_size(self.state.read(cx), window);
         modal_backdrop(
@@ -122,11 +121,12 @@ impl ProfilesPageView {
                         .when(diff_copied, |b| b.border_color(p.success.opacity(0.45)))
                         .text_color(if diff_copied { p.success } else { p.foreground })
                         .on_click(move |_, _, cx| {
+                            let rendered = st_copy.read(cx).profiles_ui.diff_rendered.clone();
                             let copied = cx.t("connections", "copied");
                             copy_with_feedback(
                                 &st_copy,
                                 "diff:copy",
-                                rendered_copy.clone(),
+                                rendered,
                                 copied,
                                 cx,
                             );

@@ -65,7 +65,7 @@ pub struct GlobeView {
     twinkle_shared: Rc<RefCell<TwinkleSharedState>>,
     twinkle_layer: Entity<GlobeTwinkleLayer>,
     last_globe_version: u64,
-    last_locale: String,
+    last_locale: gpui::SharedString,
     globe_reveal: Reveal,
     origin_reveal: Reveal,
     route_reveals: HashMap<String, Reveal>,
@@ -194,7 +194,7 @@ impl GlobeView {
             }
 
             let version_changed = this.last_globe_version != next_ver;
-            let locale_changed = this.last_locale != cx.locale();
+            let locale_changed = this.last_locale.as_ref() != cx.locale();
             let running_changed = this.running != next_running;
             let highlight_changed = this.highlight_route_id.as_deref() != next_highlight;
 
@@ -245,7 +245,7 @@ impl GlobeView {
                     now,
                 );
                 this.last_globe_version = next_ver;
-                this.last_locale = cx.locale().to_string();
+                this.last_locale = gpui::SharedString::from(cx.locale().to_string());
                 this.geom = next_geom;
             }
             if highlight_changed {
@@ -297,7 +297,7 @@ impl GlobeView {
             twinkle_shared,
             twinkle_layer,
             last_globe_version: globe_version,
-            last_locale: cx.locale().to_string(),
+            last_locale: gpui::SharedString::from(cx.locale().to_string()),
             globe_reveal: Reveal::new(now),
             origin_reveal: Reveal::new(now),
             route_reveals,
@@ -901,7 +901,7 @@ impl Render for GlobeView {
                             h,
                             viewport_w,
                             globe_version,
-                            &last_locale,
+                            last_locale.clone(),
                             highlight_id.as_deref(),
                             is_dark,
                             origin_color,

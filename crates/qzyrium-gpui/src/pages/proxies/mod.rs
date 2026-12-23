@@ -78,6 +78,7 @@ pub struct ProxiesPageView {
     expansion_gen: u64,
     anim_start: Instant,
     anim_timer_active: bool,
+    window_active: bool,
     expansion: HashMap<String, (bool, Instant)>,
     testing: HashSet<String>,
     results: HashMap<String, Instant>,
@@ -100,6 +101,13 @@ impl ProxiesPageView {
             cx,
         );
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
+        let sub_act = cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active = window.is_window_active();
+            if this.window_active {
+                cx.notify();
+            }
+        });
+        let window_active = window.is_window_active();
         let list = ListState::new(0, ListAlignment::Top, px(320.0));
         let scrollbar = carousel::CarouselScrollbarHandle::new(list.clone());
         Self {
@@ -114,13 +122,14 @@ impl ProxiesPageView {
             expansion_gen: 0,
             anim_start: Instant::now(),
             anim_timer_active: false,
+            window_active,
             expansion: HashMap::new(),
             testing: HashSet::new(),
             results: HashMap::new(),
             hovered_node: None,
             filter_cache: None,
             rows_cache: None,
-            _subs: vec![sub1, sub2],
+            _subs: vec![sub1, sub2, sub_act],
         }
     }
 
@@ -882,12 +891,14 @@ impl Render for ProxiesPageView {
                                 let still_testing = s.proxies_ui.testing_all
                                     || !s.proxies_ui.testing_groups.is_empty()
                                     || !s.proxies_ui.testing_nodes.is_empty();
-                                if still_testing && !reduced_motion() {
+                                if this.window_active && still_testing && !reduced_motion() {
                                     cx.notify();
                                     true
                                 } else {
                                     this.anim_timer_active = false;
-                                    cx.notify();
+                                    if this.window_active {
+                                        cx.notify();
+                                    }
                                     false
                                 }
                             })

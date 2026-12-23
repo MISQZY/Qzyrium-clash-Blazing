@@ -195,15 +195,12 @@ impl Render for LogsPageView {
             self.last_raw_len = total_count;
         }
 
-        let entries_rc = self.previous.clone();
-        let visible_count = entries_rc.len();
+        let visible_count = self.previous.len();
         let scroll_key = (logs_version, source, level_filter.clone(), query, auto_scroll);
         if auto_scroll && visible_count > 0 && self.last_scrolled_key != scroll_key {
             self.last_scrolled_key = scroll_key;
             self.rows.scroll_to_end();
         }
-        let entries_for_copy = entries_rc.clone();
-        let entries_for_redacted = entries_rc.clone();
         let p_list = p.clone();
         let levels = ["error", "warning", "debug", "info"]
             .map(|key| SharedString::from(cx.t("common", key).to_uppercase()));
@@ -212,8 +209,6 @@ impl Render for LogsPageView {
 
         let st_src_mihomo = self.state.clone();
         let st_src_app = self.state.clone();
-        let st_copy = self.state.clone();
-        let st_copy_redacted = self.state.clone();
         let st_open_dir = self.state.clone();
         let st_row_copy = self.state.clone();
         let logs_copied = self.state.read(cx).is_copied("logs:all");
@@ -321,8 +316,9 @@ impl Render for LogsPageView {
                             } else {
                                 icon_btn(&p, "logs-copy-redacted-btn", "shield-check", 32.0)
                                     .tooltip(app_tooltip(cx.t("logs", "copyRedacted")))
-                                    .on_click(move |_, _, cx| {
-                                        let raw_text: String = entries_for_redacted
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let raw_text: String = this
+                                            .previous
                                             .iter()
                                             .map(|e| {
                                                 format!(
@@ -341,13 +337,13 @@ impl Render for LogsPageView {
                                             );
                                         let msg = cx.t("logs", "copied");
                                         copy_with_feedback(
-                                            &st_copy_redacted,
+                                            &this.state,
                                             "logs:redacted",
                                             redacted,
                                             msg,
                                             cx,
                                         );
-                                    })
+                                    }))
                                     .into_any_element()
                             })
                             .child(if logs_copied {
@@ -369,9 +365,10 @@ impl Render for LogsPageView {
                             } else {
                                 icon_btn(&p, "logs-copy-btn", "copy", 32.0)
                                     .tooltip(app_tooltip(cx.t("logs", "copyLogs")))
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         // Lazy formatting only when user actually clicks Copy!
-                                        let copy_text: String = entries_for_copy
+                                        let copy_text: String = this
+                                            .previous
                                             .iter()
                                             .map(|e| {
                                                 format!(
@@ -386,9 +383,9 @@ impl Render for LogsPageView {
                                             .join("\n");
                                         let msg = cx.t("logs", "copied");
                                         copy_with_feedback(
-                                            &st_copy, "logs:all", copy_text, msg, cx,
+                                            &this.state, "logs:all", copy_text, msg, cx,
                                         );
-                                    })
+                                    }))
                                     .into_any_element()
                             })
                             .child(
@@ -516,8 +513,10 @@ impl Render for LogsPageView {
                                 .py(px(6.0))
                                 .overflow_hidden()
                                 .child(
-                                    list(self.rows.clone(), move |idx, _, cx| {
-                                        let entry = &entries_rc[idx];
+                                    list(
+                                        self.rows.clone(),
+                                        cx.processor(move |this, idx: usize, _, cx| {
+                                        let entry = &this.previous[idx];
                                         let p_c = p_list.clone();
                                         let p_h = p_list.clone();
                                         let norm = normalize_level(&entry.log_type);
@@ -617,7 +616,8 @@ impl Render for LogsPageView {
                                                     )),
                                             )
                                             .into_any_element()
-                                    })
+                                    }),
+                                    )
                                     .size_full()
                                     .pr(px(crate::components::SCROLLBAR_GUTTER)),
                                 )

@@ -21,7 +21,7 @@ fn render_select_menu_row(
     checked: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let p = cx.palette().clone();
+    let p = cx.palette();
     let fg = if checked { p.primary } else { p.foreground };
     let icon_fg = if checked {
         p.primary
