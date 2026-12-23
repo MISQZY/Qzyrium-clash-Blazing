@@ -4,11 +4,9 @@
 mod position;
 mod sections;
 
-pub use position::{
-    classify_hover_zone, compute_tray_popup_position, HoverZoneHit, LogicalRect, PhysicalRect,
-};
+pub use position::{compute_tray_popup_position, LogicalRect, PhysicalRect};
 #[cfg(windows)]
-pub use position::win_hover;
+pub use position::{classify_hover_zone, win_hover, HoverZoneHit};
 
 use gpui::prelude::*;
 use gpui::{div, px, Context, Entity, Render, Window};

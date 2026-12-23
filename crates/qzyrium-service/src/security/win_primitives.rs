@@ -1,4 +1,7 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
+#[cfg(windows)]
+use anyhow::Context;
+#[cfg(windows)]
 use std::path::Path;
 use std::sync::OnceLock;
 

@@ -17,6 +17,7 @@ pub struct PhysicalRect {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(windows, test))]
 pub enum HoverZoneHit {
     Popup,
     Icon,
@@ -24,6 +25,7 @@ pub enum HoverZoneHit {
     Outside,
 }
 
+#[cfg(any(windows, test))]
 pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64, pad: f64) -> bool {
     rw > 0.0
         && rh > 0.0
@@ -38,6 +40,7 @@ pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64, pad: 
 ///
 /// Crucially, the bridge stays narrowed to `[ix0 - icon_tol, ix1 + icon_tol]`
 /// inside the taskbar strip so hovering neighboring tray icons always yields `Outside`.
+#[cfg(any(windows, test))]
 pub fn classify_hover_zone(
     cx: f64,
     cy: f64,

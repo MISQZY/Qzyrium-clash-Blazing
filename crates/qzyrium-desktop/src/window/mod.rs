@@ -40,6 +40,7 @@ pub(crate) enum UiWindowCmd {
         expected_gen: u64,
     },
     HidePopup,
+    #[cfg(windows)]
     ReleaseIdlePopup {
         expected_gen: u64,
     },
@@ -470,6 +471,7 @@ pub(crate) fn spawn_window_coordinator(
                         }
                     }
                 }
+                #[cfg(windows)]
                 UiWindowCmd::ReleaseIdlePopup { expected_gen } => {
                     if hover_gen.load(Ordering::SeqCst) != expected_gen {
                         continue;
