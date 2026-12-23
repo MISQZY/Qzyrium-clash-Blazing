@@ -3,6 +3,7 @@ package com.qzyrium.vpn.ui.screens
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -25,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -115,6 +116,7 @@ internal fun ProxyGroupHeaderRow(
     showIconPlaceholder: Boolean,
     onToggleExpand: (String) -> Unit,
     onTestGroup: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
     var headerFocused by remember { mutableStateOf(false) }
@@ -131,7 +133,7 @@ internal fun ProxyGroupHeaderRow(
         { onToggleExpand(item.groupName) }
     }
 
-    val containerModifier = Modifier
+    val containerModifier = modifier
         .fillMaxWidth()
         .padding(top = if (item.topSpacing) 4.dp else 0.dp)
         .clip(HeaderCardShape)
@@ -172,11 +174,18 @@ internal fun ProxyGroupHeaderRow(
                         .background(if (headerFocused) c.primarySoft else Color.Transparent),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (item.expanded) 90f else 0f,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "groupChevron",
+                    )
                     Icon(
-                        imageVector = if (item.expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                        imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = if (item.expanded) resStr(R.string.proxies_collapse) else resStr(R.string.proxies_expand),
                         tint = if (item.expanded || headerFocused) c.primary else c.mutedForeground,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer { rotationZ = chevronRotation },
                     )
                 }
                 if (!item.iconUrl.isNullOrBlank() || showIconPlaceholder) {
@@ -387,9 +396,10 @@ internal fun ProxyNodeRowItem(
     proxyPort: Int?,
     isTv: Boolean,
     onSelectNode: (group: String, node: String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(bottom = if (isLastRowInGroup) 4.dp else 0.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -460,7 +470,9 @@ private fun ProxyNodeTile(
 
     Column(modifier = tileModifier) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (isTv) 22.dp else 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {

@@ -2,6 +2,7 @@ package com.qzyrium.vpn.ui.components
 
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -451,29 +453,45 @@ fun ProxyIconImage(
     showFallbackPlaceholder: Boolean = false,
 ) {
     val c = LocalQzyriumColors.current
+    if (iconUrl.isNullOrBlank() && !showFallbackPlaceholder) return
+    val wasCachedInitially = remember(iconUrl) {
+        !iconUrl.isNullOrBlank() && ProfileLogoCache.peek(iconUrl) != null
+    }
     val loaded = rememberCachedLogoBitmap(source = iconUrl, proxyPort = proxyPort)
-    if (loaded != null) {
-        Image(
-            bitmap = loaded,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = modifier
-                .size(size)
-                .clip(RoundedCornerShape(cornerRadius)),
-        )
-    } else if (showFallbackPlaceholder) {
-        Box(
-            modifier = modifier
-                .size(size)
-                .clip(RoundedCornerShape(cornerRadius))
-                .background(tonalWellBg(c)),
-            contentAlignment = Alignment.Center,
-        ) {
+    val iconAlpha by animateFloatAsState(
+        targetValue = if (loaded != null) 1f else 0f,
+        animationSpec = tween(durationMillis = if (wasCachedInitially) 0 else 180),
+        label = "proxyIconAlpha",
+    )
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(
+                when {
+                    loaded != null && iconAlpha >= 0.99f -> Color.Transparent
+                    showFallbackPlaceholder -> tonalWellBg(c)
+                    else -> tonalWellBg(c).copy(alpha = 0.55f)
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loaded == null && showFallbackPlaceholder) {
             Icon(
                 painter = painterResource(id = R.drawable.ic_tabler_world),
                 contentDescription = null,
                 tint = c.mutedForeground,
                 modifier = Modifier.size(size * 0.54f),
+            )
+        }
+        if (loaded != null) {
+            Image(
+                bitmap = loaded,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(size)
+                    .graphicsLayer { alpha = iconAlpha },
             )
         }
     }

@@ -1,5 +1,9 @@
 package com.qzyrium.vpn.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -456,6 +460,14 @@ private fun ProxiesListContent(
                     key = { it.key },
                     contentType = { it.contentType },
                 ) { item ->
+                    val itemAnimMod = Modifier.animateItem(
+                        fadeInSpec = tween(durationMillis = 220, delayMillis = 30, easing = FastOutSlowInEasing),
+                        placementSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        fadeOutSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                    )
                     when (item) {
                         is ProxyListItem.GroupHeader -> {
                             ProxyGroupHeaderRow(
@@ -465,6 +477,7 @@ private fun ProxiesListContent(
                                 showIconPlaceholder = anyGroupHasIcon,
                                 onToggleExpand = onToggleExpand,
                                 onTestGroup = onTestGroupDelays,
+                                modifier = itemAnimMod,
                             )
                         }
                         is ProxyListItem.NodeRow -> {
@@ -475,6 +488,7 @@ private fun ProxiesListContent(
                                 proxyPort = slice.proxyPort,
                                 isTv = isTv,
                                 onSelectNode = onSelectNode,
+                                modifier = itemAnimMod,
                             )
                         }
                     }
