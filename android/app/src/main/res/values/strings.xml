@@ -455,6 +455,27 @@
     <string name="vm_updater_update_check_failed">"Update check failed: "%1$s</string>
     <string name="vm_updater_sha_256_checksum_is_missing_please">SHA-256 checksum is missing — please download the update from GitHub Releases</string>
     <string name="vm_updater_update_download_failed">"Update download failed: "%1$s</string>
+    <string name="main_vpn_permission_denied">VPN permission denied</string>
+    <string name="main_apk_install_permission_denied">Permission to install APKs was not granted</string>
+    <string name="main_export_open_dest_failed">Could not open destination file</string>
+    <string name="main_export_failed">Export failed</string>
+    <string name="main_import_file_exceeds_limit">File exceeds %1$s limit</string>
+    <string name="main_backup_exported">Backup exported</string>
+    <string name="main_backup_encryption_password_cleared">Backup encryption password was cleared by the system. Please retry encrypted export.</string>
+    <string name="main_backup_read_file_failed">Could not read selected file</string>
+    <string name="main_import_failed">Import failed</string>
+    <string name="main_backup_import_password_cleared">Backup password was cleared by the system. Please retry import.</string>
+    <string name="main_theme_read_file_failed">Could not read theme file</string>
+    <string name="main_theme_import_failed">Theme import failed</string>
+    <string name="main_theme_template_saved">Theme template saved</string>
+    <string name="main_file_picker_unavailable">No file picker is available on this device</string>
+    <string name="main_blocked_unsafe_url">Blocked unsafe or invalid external URL</string>
+    <string name="main_browser_unavailable">No browser app is available on this device</string>
+    <string name="main_allow_install_unknown_sources">Allow installing updates from this source</string>
+    <string name="main_installer_open_failed">Could not open package installer: %1$s</string>
+    <string name="main_vpn_service_start_failed">Failed to start VPN service</string>
+    <string name="main_vpn_dialog_unavailable">System VPN permission dialog is unavailable on this device</string>
+    <string name="main_add_subscription_first">Add a subscription profile first</string>
 
     <plurals name="logs_entries_count">
         <item quantity="one">%1$d entry</item>

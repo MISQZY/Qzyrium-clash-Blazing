@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -26,6 +27,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.SafeImageLoader
+import com.qzyrium.vpn.core.localizedContext
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -84,9 +86,9 @@ class MainActivity : ComponentActivity() {
         return candidate.takeIf { it.path.startsWith(prefix) && it.isFile }
     }
 
-    private fun localizedMsg(ru: String, en: String): String {
-        val isRu = viewModel.uiState.value.settings.language.equals("ru", ignoreCase = true)
-        return if (isRu) ru else en
+    private fun str(@StringRes id: Int, vararg args: Any): String {
+        val ctx = localizedContext(this, viewModel.uiState.value.settings.language)
+        return if (args.isEmpty()) ctx.getString(id) else ctx.getString(id, *args)
     }
 
     private val vpnPermissionLauncher = registerForActivityResult(
@@ -101,7 +103,7 @@ class MainActivity : ComponentActivity() {
                 startVpnServiceAndBind()
             }
         } else {
-            viewModel.showToast(localizedMsg("Разрешение VPN отклонено", "VPN permission denied"))
+            viewModel.showToast(str(R.string.main_vpn_permission_denied))
         }
     }
 
@@ -116,12 +118,7 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
                 launchApkInstaller(pending)
             } else {
-                viewModel.showToast(
-                    localizedMsg(
-                        "Разрешение на установку APK не предоставлено",
-                        "Permission to install APKs was not granted",
-                    ),
-                )
+                viewModel.showToast(str(R.string.main_apk_install_permission_denied))
             }
         }
     }
@@ -131,8 +128,7 @@ class MainActivity : ComponentActivity() {
     ) { /* optional notification permission on Android 13+ */ }
 
     private fun registerJsonExportLauncher(
-        successRu: String,
-        successEn: String,
+        @StringRes successMsgId: Int,
         onCancel: () -> Unit = {},
         loadPayload: suspend () -> String,
     ) = registerForActivityResult(
@@ -146,16 +142,16 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val payload = loadPayload()
                 val out = contentResolver.openOutputStream(uri)
-                    ?: throw java.io.IOException(localizedMsg("Не удалось открыть файл для записи", "Could not open destination file"))
+                    ?: throw java.io.IOException(str(R.string.main_export_open_dest_failed))
                 out.use { stream ->
                     OutputStreamWriter(stream, Charsets.UTF_8).buffered().use { writer ->
                         writer.write(payload)
                         writer.flush()
                     }
                 }
-                viewModel.showToast(localizedMsg(successRu, successEn))
+                viewModel.showToast(str(successMsgId))
             }.onFailure { err ->
-                viewModel.showToast(err.message ?: localizedMsg("Ошибка экспорта", "Export failed"))
+                viewModel.showToast(err.message ?: str(R.string.main_export_failed))
             }
         }
     }
@@ -163,10 +159,8 @@ class MainActivity : ComponentActivity() {
     private fun registerJsonImportLauncher(
         maxBytes: Long,
         limitLabel: String,
-        readErrRu: String,
-        readErrEn: String,
-        failErrRu: String,
-        failErrEn: String,
+        @StringRes readErrId: Int,
+        @StringRes failErrId: Int,
         onCancel: () -> Unit = {},
         onImport: (String) -> Unit,
     ) = registerForActivityResult(
@@ -183,23 +177,19 @@ class MainActivity : ComponentActivity() {
                     uri = uri,
                     maxBytes = maxBytes,
                     limitErrorMessage = {
-                        localizedMsg(
-                            "Файл превышает лимит $limitLabel",
-                            "File exceeds $limitLabel limit",
-                        )
+                        str(R.string.main_import_file_exceeds_limit, limitLabel)
                     },
-                ) ?: throw java.io.IOException(localizedMsg(readErrRu, readErrEn))
+                ) ?: throw java.io.IOException(str(readErrId))
                 onImport(raw)
             }.onFailure { err ->
                 onCancel()
-                viewModel.showToast(err.message ?: localizedMsg(failErrRu, failErrEn))
+                viewModel.showToast(err.message ?: str(failErrId))
             }
         }
     }
 
     private val exportBackupLauncher = registerJsonExportLauncher(
-        successRu = "Резервная копия экспортирована",
-        successEn = "Backup exported",
+        successMsgId = R.string.main_backup_exported,
         onCancel = { clearPendingBackupState() },
         loadPayload = {
             val requireEncryption =
@@ -207,12 +197,7 @@ class MainActivity : ComponentActivity() {
             val pw = viewModel.pendingBackupPassword
             clearPendingBackupState()
             if (requireEncryption && pw.isNullOrEmpty()) {
-                throw IllegalStateException(
-                    localizedMsg(
-                        "Пароль шифрования был сброшен системой. Повторите экспорт зашифрованной копии.",
-                        "Backup encryption password was cleared by the system. Please retry encrypted export.",
-                    ),
-                )
+                throw IllegalStateException(str(R.string.main_backup_encryption_password_cleared))
             }
             viewModel.exportBackupJsonAsync(pw)
         },
@@ -221,22 +206,15 @@ class MainActivity : ComponentActivity() {
     private val importBackupLauncher = registerJsonImportLauncher(
         maxBytes = AppRepository.MAX_BACKUP_IMPORT_BYTES,
         limitLabel = "100 MiB",
-        readErrRu = "Не удалось прочитать выбранный файл",
-        readErrEn = "Could not read selected file",
-        failErrRu = "Ошибка импорта",
-        failErrEn = "Import failed",
+        readErrId = R.string.main_backup_read_file_failed,
+        failErrId = R.string.main_import_failed,
         onCancel = { clearPendingBackupState() },
         onImport = {
             val passwordExpected = restoredPendingBackupImportPasswordExpected
             val pw = viewModel.pendingBackupPassword
             clearPendingBackupState()
             if (passwordExpected && pw.isNullOrEmpty()) {
-                viewModel.showToast(
-                    localizedMsg(
-                        "Пароль резервной копии был сброшен системой. Повторите импорт.",
-                        "Backup password was cleared by the system. Please retry import.",
-                    ),
-                )
+                viewModel.showToast(str(R.string.main_backup_import_password_cleared))
             } else {
                 viewModel.importBackupJson(it, pw)
             }
@@ -246,16 +224,13 @@ class MainActivity : ComponentActivity() {
     private val importThemeFileLauncher = registerJsonImportLauncher(
         maxBytes = AppConstants.MAX_THEME_IMPORT_BYTES.toLong(),
         limitLabel = "256 KiB",
-        readErrRu = "Не удалось прочитать файл темы",
-        readErrEn = "Could not read theme file",
-        failErrRu = "Ошибка импорта темы",
-        failErrEn = "Theme import failed",
+        readErrId = R.string.main_theme_read_file_failed,
+        failErrId = R.string.main_theme_import_failed,
         onImport = { viewModel.importCustomThemeJson(it) },
     )
 
     private val exportThemeTemplateLauncher = registerJsonExportLauncher(
-        successRu = "Шаблон темы сохранён",
-        successEn = "Theme template saved",
+        successMsgId = R.string.main_theme_template_saved,
         loadPayload = { viewModel.sampleThemeTemplateJson() },
     )
 
@@ -273,47 +248,27 @@ class MainActivity : ComponentActivity() {
     ) {
         runCatching(action).onFailure {
             onFailure()
-            viewModel.showToast(
-                localizedMsg(
-                    "Файловый менеджер недоступен на этом устройстве",
-                    "No file picker is available on this device",
-                ),
-            )
+            viewModel.showToast(str(R.string.main_file_picker_unavailable))
         }
     }
 
     private fun openExternalUrl(url: String) {
         val trimmed = url.trim()
         if (!SafeImageLoader.isValidHttpsExternalUrl(trimmed)) {
-            viewModel.showToast(
-                localizedMsg(
-                    "Заблокирован небезопасный или некорректный URL",
-                    "Blocked unsafe or invalid external URL",
-                ),
-            )
+            viewModel.showToast(str(R.string.main_blocked_unsafe_url))
             return
         }
         runCatching {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
         }.onFailure {
-            viewModel.showToast(
-                localizedMsg(
-                    "На этом устройстве не найден браузер",
-                    "No browser app is available on this device",
-                ),
-            )
+            viewModel.showToast(str(R.string.main_browser_unavailable))
         }
     }
 
     private fun installDownloadedApk(apkFile: File) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
             pendingInstallApk = apkFile
-            viewModel.showToast(
-                localizedMsg(
-                    "Разрешите установку обновлений из этого источника",
-                    "Allow installing updates from this source",
-                ),
-            )
+            viewModel.showToast(str(R.string.main_allow_install_unknown_sources))
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:$packageName"),
@@ -340,12 +295,7 @@ class MainActivity : ComponentActivity() {
             }
             startActivity(intent)
         }.onFailure { err ->
-            viewModel.showToast(
-                localizedMsg(
-                    "Не удалось запустить установщик: ${err.message}",
-                    "Could not open package installer: ${err.message}",
-                ),
-            )
+            viewModel.showToast(str(R.string.main_installer_open_failed, err.message.orEmpty()))
         }
     }
 
@@ -499,12 +449,7 @@ class MainActivity : ComponentActivity() {
         if (started) {
             VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
         } else {
-            viewModel.showToast(
-                localizedMsg(
-                    "Не удалось запустить VPN-сервис",
-                    "Failed to start VPN service",
-                ),
-            )
+            viewModel.showToast(str(R.string.main_vpn_service_start_failed))
         }
     }
 
@@ -517,12 +462,7 @@ class MainActivity : ComponentActivity() {
         pendingEnableTunSwitch = forTunSwitch
         runCatching { vpnPermissionLauncher.launch(prepareIntent) }.onFailure {
             pendingEnableTunSwitch = false
-            viewModel.showToast(
-                localizedMsg(
-                    "Системный диалог VPN недоступен на этом устройстве",
-                    "System VPN permission dialog is unavailable on this device",
-                ),
-            )
+            viewModel.showToast(str(R.string.main_vpn_dialog_unavailable))
         }
         return true
     }
@@ -531,7 +471,7 @@ class MainActivity : ComponentActivity() {
         val state = viewModel.uiState.value
         if (state.activeProfile == null) {
             viewModel.selectDestination(NavDestination.PROFILES)
-            viewModel.showToast(localizedMsg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+            viewModel.showToast(str(R.string.main_add_subscription_first))
             return
         }
         if (state.settings.enableTun && prepareVpnPermissionIfNeeded(forTunSwitch = false)) {

@@ -454,6 +454,27 @@
     <string name="vm_updater_update_check_failed">"Не удалось проверить обновления: "%1$s</string>
     <string name="vm_updater_sha_256_checksum_is_missing_please">Контрольная сумма SHA-256 отсутствует — скачайте обновление со страницы релизов GitHub</string>
     <string name="vm_updater_update_download_failed">"Ошибка загрузки обновления: "%1$s</string>
+    <string name="main_vpn_permission_denied">Разрешение VPN отклонено</string>
+    <string name="main_apk_install_permission_denied">Разрешение на установку APK не предоставлено</string>
+    <string name="main_export_open_dest_failed">Не удалось открыть файл для записи</string>
+    <string name="main_export_failed">Ошибка экспорта</string>
+    <string name="main_import_file_exceeds_limit">Файл превышает лимит %1$s</string>
+    <string name="main_backup_exported">Резервная копия экспортирована</string>
+    <string name="main_backup_encryption_password_cleared">Пароль шифрования был сброшен системой. Повторите экспорт зашифрованной копии.</string>
+    <string name="main_backup_read_file_failed">Не удалось прочитать выбранный файл</string>
+    <string name="main_import_failed">Ошибка импорта</string>
+    <string name="main_backup_import_password_cleared">Пароль резервной копии был сброшен системой. Повторите импорт.</string>
+    <string name="main_theme_read_file_failed">Не удалось прочитать файл темы</string>
+    <string name="main_theme_import_failed">Ошибка импорта темы</string>
+    <string name="main_theme_template_saved">Шаблон темы сохранён</string>
+    <string name="main_file_picker_unavailable">Файловый менеджер недоступен на этом устройстве</string>
+    <string name="main_blocked_unsafe_url">Заблокирован небезопасный или некорректный URL</string>
+    <string name="main_browser_unavailable">На этом устройстве не найден браузер</string>
+    <string name="main_allow_install_unknown_sources">Разрешите установку обновлений из этого источника</string>
+    <string name="main_installer_open_failed">Не удалось запустить установщик: %1$s</string>
+    <string name="main_vpn_service_start_failed">Не удалось запустить VPN-сервис</string>
+    <string name="main_vpn_dialog_unavailable">Системный диалог VPN недоступен на этом устройстве</string>
+    <string name="main_add_subscription_first">Сначала добавьте профиль подписки</string>
 
     <plurals name="logs_entries_count">
         <item quantity="one">%1$d запись</item>
