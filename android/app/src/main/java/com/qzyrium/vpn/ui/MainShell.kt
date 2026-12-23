@@ -2,6 +2,8 @@ package com.qzyrium.vpn.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +83,7 @@ import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.dividerColor
+import com.qzyrium.vpn.ui.theme.phoneBottomBarBg
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.ui.theme.resStr
@@ -269,6 +273,20 @@ internal fun AdaptiveQzyriumShell(
                     }
                 } else {
                     destinationContent()
+                }
+                if (!isWide && state.activeDestination != NavDestination.DASHBOARD) {
+                    val bottomFadeColor = phoneBottomBarBg(c).copy(alpha = if (c.isDark) 0.72f else 0.55f)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(18.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, bottomFadeColor),
+                                ),
+                            ),
+                    )
                 }
             }
         }
@@ -595,19 +613,30 @@ private fun PhoneDesktopBottomBar(
     onSelect: (NavDestination) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val barBg = phoneBottomBarBg(c)
+    val hairline = dividerColor(c)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(c.sidebar)
+            .background(barBg)
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = dividerColor(c))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.8.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, hairline, hairline, Color.Transparent),
+                    ),
+                ),
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
-                .padding(horizontal = 4.dp),
+                .height(64.dp)
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
@@ -619,36 +648,60 @@ private fun PhoneDesktopBottomBar(
                 } else {
                     active == item.dest
                 }
+                val itemTint by animateColorAsState(
+                    targetValue = if (selected) c.primary else c.mutedForeground,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "navItemTint",
+                )
+                val pillColor by animateColorAsState(
+                    targetValue = if (selected) {
+                        c.primary.copy(alpha = if (c.isDark) 0.16f else 0.12f)
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 200),
+                    label = "navPillColor",
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { onSelect(item.dest) }
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Box {
-                        Icon(
-                            painter = painterResource(id = item.iconRes),
-                            contentDescription = tr(item.labelRu, item.labelEn),
-                            tint = if (selected) c.primary else c.mutedForeground,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        if (hasAppUpdate && item.dest == NavDestination.SETTINGS) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(c.primary),
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(pillColor),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box {
+                            Icon(
+                                painter = painterResource(id = item.iconRes),
+                                contentDescription = tr(item.labelRu, item.labelEn),
+                                tint = itemTint,
+                                modifier = Modifier.size(20.dp),
                             )
+                            if (hasAppUpdate && item.dest == NavDestination.SETTINGS) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(c.primary),
+                                )
+                            }
                         }
                     }
                     Text(
                         text = tr(item.labelRu, item.labelEn),
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) c.primary else c.mutedForeground,
+                        color = itemTint,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,

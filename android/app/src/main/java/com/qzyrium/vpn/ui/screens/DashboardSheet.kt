@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -39,8 +38,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -64,6 +69,7 @@ import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.cardBorderColor
+import com.qzyrium.vpn.ui.theme.phoneBottomBarBg
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Job
@@ -293,18 +299,53 @@ internal fun PhoneDashboardSheetLayout(
             }
         }
 
-        // Sheet keeps fixed maxPanelHeight and moves via placement-only IntOffset (zero re-layout!)
-        val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        // Sheet keeps fixed maxPanelHeight and moves via placement-only IntOffset (zero re-layout!).
+        // Full-width edge-to-edge with top-only contour stroke so no vertical border seams appear.
+        val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        val sheetCornerPx = with(density) { 24.dp.toPx() }
+        val sheetStrokePx = with(density) { 1.dp.toPx() }
+        val sheetBorderColor = cardBorderColor(c)
+        val bottomBarBg = phoneBottomBarBg(c)
+        val sheetBg = c.card.copy(alpha = 0.97f)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(maxPanelHeight)
                 .offset { IntOffset(0, ((1f - sheetProgress.floatValue) * travelPx).roundToInt()) }
-                .padding(horizontal = 10.dp)
                 .clip(sheetShape)
-                .background(c.card.copy(alpha = 0.96f))
-                .border(1.dp, cardBorderColor(c), sheetShape)
+                .background(sheetBg)
+                .drawWithContent {
+                    drawContent()
+                    val r = sheetCornerPx.coerceAtMost(size.width * 0.5f)
+                    val halfStroke = sheetStrokePx * 0.5f
+                    val path = Path().apply {
+                        moveTo(halfStroke, r)
+                        arcTo(
+                            rect = Rect(halfStroke, halfStroke, r * 2f - halfStroke, r * 2f - halfStroke),
+                            startAngleDegrees = 180f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false,
+                        )
+                        lineTo(size.width - r, halfStroke)
+                        arcTo(
+                            rect = Rect(
+                                size.width - r * 2f + halfStroke,
+                                halfStroke,
+                                size.width - halfStroke,
+                                r * 2f - halfStroke,
+                            ),
+                            startAngleDegrees = 270f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false,
+                        )
+                    }
+                    drawPath(
+                        path = path,
+                        color = sheetBorderColor,
+                        style = Stroke(width = sheetStrokePx),
+                    )
+                }
                 .nestedScroll(sheetNestedScroll)
                 .draggable(
                     state = sheetDragState,
@@ -390,6 +431,20 @@ internal fun PhoneDashboardSheetLayout(
                 }
             }
         }
+
+        // Smoothly feather the bottom of the sheet into the phone bottom navigation bar
+        // in both collapsed and expanded positions.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(22.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, bottomBarBg),
+                    ),
+                ),
+        )
     }
 }
 

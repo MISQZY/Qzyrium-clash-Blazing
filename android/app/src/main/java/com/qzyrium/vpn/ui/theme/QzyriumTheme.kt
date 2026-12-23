@@ -334,6 +334,13 @@ fun tonalTrackBg(c: QzyriumColors): Color =
 fun tonalThumbBg(c: QzyriumColors): Color =
     if (c.isDark) mixColor(c.foreground, 0.11f, c.card) else c.card
 
+/**
+ * Harmonized phone bottom navigation bar surface blending `card` and `sidebar`
+ * so the bottom chrome transitions smoothly across all themes (including Material You dark).
+ */
+fun phoneBottomBarBg(c: QzyriumColors): Color =
+    if (c.isDark) mixColor(c.card, 0.45f, c.sidebar) else mixColor(c.card, 0.70f, c.sidebar)
+
 private fun relativeLuminance(c: Color): Float {
     fun lin(ch: Float): Float =
         if (ch <= 0.03928f) ch / 12.92f else ((ch + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
