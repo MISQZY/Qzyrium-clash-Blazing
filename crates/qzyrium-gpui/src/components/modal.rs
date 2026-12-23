@@ -48,7 +48,7 @@ fn modal_backdrop_at(
 ) -> Stateful<gpui::Div> {
     let closing = closing_id == Some(id);
     let dim_base = div()
-        .id(gpui::SharedString::from(format!("modal-dim-{id}")))
+        .id((id, 1usize))
         .absolute()
         .inset_0()
         .bg(gpui::black().opacity(0.7))
