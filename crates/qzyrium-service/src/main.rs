@@ -70,7 +70,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    bail!("Usage: qzyrium-service [--run-service | --run-console | --install --source-mihomo <path> [--geo-dir <path>] [--owner-sid <sid>] [--expected-sha256 <sha256>] | --update-mihomo <path> [--expected-sha256 <sha256>] | --uninstall | --status]")
+    bail!("Usage: qzyrium-service [--run-service | --run-console | --install --source-mihomo <path> [--geo-dir <path>] [--owner-sid <sid>] --expected-sha256 <sha256> | --update-mihomo <path> --expected-sha256 <sha256> | --uninstall | --status]")
 }
 
 fn main() {

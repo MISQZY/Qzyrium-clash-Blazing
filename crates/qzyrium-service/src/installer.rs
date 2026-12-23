@@ -454,9 +454,20 @@ mod imp {
                         }
                     }
                     Err(e) => {
-                        let code = e.to_string();
-                        if !code.contains("1060") {
-                            // 1060 = ERROR_SERVICE_DOES_NOT_EXIST
+                        let is_not_found = e.chain().any(|cause| {
+                            cause
+                                .downcast_ref::<windows::core::Error>()
+                                .is_some_and(|we| {
+                                    we.code()
+                                        == windows::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST
+                                            .to_hresult()
+                                })
+                        }) || {
+                            let full = format!("{e:#}");
+                            full.contains("0x80070424") || full.contains("1060")
+                        };
+                        if !is_not_found {
+                            // 1060 / 0x80070424 = ERROR_SERVICE_DOES_NOT_EXIST
                             first_err.get_or_insert(e);
                         }
                     }

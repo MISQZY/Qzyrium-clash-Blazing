@@ -262,4 +262,16 @@ mod tests {
         assert!(target.join("sentinel.txt").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn program_files_has_admin_only_ntfs_acl_ignoring_inherit_only_aces() {
+        let pf = Path::new(r"C:\Program Files");
+        if pf.exists() {
+            assert!(
+                acl::has_admin_only_ntfs_acl(pf),
+                r"C:\Program Files should pass admin-only NTFS ACL check"
+            );
+        }
+    }
 }

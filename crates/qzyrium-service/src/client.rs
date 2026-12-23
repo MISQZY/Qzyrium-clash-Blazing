@@ -8,16 +8,26 @@ use std::time::Duration;
 fn verify_pipe_server_is_privileged(
     client: &tokio::net::windows::named_pipe::NamedPipeClient,
 ) -> Result<()> {
-    use anyhow::Context;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows::Win32::Security::{
-        CheckTokenMembership, GetTokenInformation, TokenElevation, TokenUser, PSID,
-        TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    use windows::core::{HSTRING, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
     };
-    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::Security::{
+        CheckTokenMembership, DuplicateToken, GetTokenInformation, SecurityIdentification,
+        TokenElevation, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_HANDLE,
+        SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+        SERVICE_STATUS_PROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -46,58 +56,132 @@ fn verify_pipe_server_is_privileged(
         }
     }
 
+    struct OwnedScHandle(SC_HANDLE);
+    impl Drop for OwnedScHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseServiceHandle(self.0);
+            }
+        }
+    }
+
+    let sid_to_string = |sid: PSID| -> Option<String> {
+        let mut sid_pwstr = PWSTR::null();
+        if unsafe { ConvertSidToStringSidW(sid, &mut sid_pwstr) }.is_ok() && !sid_pwstr.is_null() {
+            let sid_str = unsafe { sid_pwstr.to_string() }.ok();
+            unsafe {
+                LocalFree(sid_pwstr.0 as *mut c_void);
+            }
+            sid_str
+        } else {
+            None
+        }
+    };
+
     let raw_pipe = HANDLE(client.as_raw_handle());
+
+    // Tier 1: Verify the pipe kernel object's own owner SID (works from non-elevated clients).
+    let mut owner_sid = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let sec_err = unsafe {
+        GetSecurityInfo(
+            raw_pipe,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner_sid),
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+    };
+    if sec_err.is_ok() && !sd.0.is_null() {
+        let owner_sid_str = if !owner_sid.0.is_null() {
+            sid_to_string(owner_sid)
+        } else {
+            None
+        };
+        unsafe {
+            let _ = LocalFree(HLOCAL(sd.0).0);
+        }
+        if matches!(owner_sid_str.as_deref(), Some("S-1-5-18" | "S-1-5-32-544")) {
+            return Ok(());
+        }
+    }
+
     let mut server_pid: u32 = 0;
     if unsafe { GetNamedPipeServerProcessId(raw_pipe, &mut server_pid) } == 0 || server_pid == 0 {
         bail!("Failed to determine named pipe server process ID");
     }
 
-    let proc_handle = unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server_pid)
+    // Tier 2: Match pipe server PID against the running Windows SCM service PID (unprivileged safe).
+    if let Ok(scm_raw) = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) } {
+        let scm = OwnedScHandle(scm_raw);
+        let svc_name = HSTRING::from(crate::protocol::SERVICE_NAME);
+        if let Ok(svc_raw) = unsafe { OpenServiceW(scm.0, &svc_name, SERVICE_QUERY_STATUS) } {
+            let svc = OwnedScHandle(svc_raw);
+            let mut ssp = SERVICE_STATUS_PROCESS::default();
+            let mut bytes_needed = 0u32;
+            let buf = unsafe {
+                std::slice::from_raw_parts_mut(
+                    (&mut ssp as *mut SERVICE_STATUS_PROCESS).cast::<u8>(),
+                    std::mem::size_of::<SERVICE_STATUS_PROCESS>(),
+                )
+            };
+            if unsafe {
+                QueryServiceStatusEx(svc.0, SC_STATUS_PROCESS_INFO, Some(buf), &mut bytes_needed)
+            }
+            .is_ok()
+                && ssp.dwCurrentState == SERVICE_RUNNING
+                && ssp.dwProcessId != 0
+                && ssp.dwProcessId == server_pid
+            {
+                return Ok(());
+            }
+        }
     }
-    .context("Failed to open named pipe server process")?;
-    let proc_handle = OwnedHandle(proc_handle);
+
+    // Tier 3: Elevated token fallback (e.g., dev/test server running elevated outside SCM).
+    let proc_handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server_pid) } {
+        Ok(h) => OwnedHandle(h),
+        Err(e) => {
+            bail!("Refusing to connect to unverified named pipe server (pid {server_pid}): failed to open process ({e})");
+        }
+    };
 
     let mut token_raw = HANDLE::default();
-    unsafe { OpenProcessToken(proc_handle.0, TOKEN_QUERY, &mut token_raw) }
-        .context("Failed to open named pipe server token")?;
+    if let Err(e) = unsafe { OpenProcessToken(proc_handle.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token_raw) } {
+        bail!("Refusing to connect to unverified named pipe server (pid {server_pid}): failed to open token ({e})");
+    }
     let token = OwnedHandle(token_raw);
 
-    // 1. Query token user SID — LocalSystem (S-1-5-18) is always trusted.
+    // Query token user SID — LocalSystem (S-1-5-18) is always trusted.
     let mut needed: u32 = 0;
     let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut needed) };
-    if needed == 0 || needed > 4096 {
-        bail!("Unexpected TOKEN_USER buffer size from pipe server");
-    }
-    let mut user_buf = vec![0u8; needed as usize];
-    unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            Some(user_buf.as_mut_ptr() as *mut _),
-            needed,
-            &mut needed,
-        )
-    }
-    .context("Failed to read pipe server TOKEN_USER")?;
-    let token_user = unsafe { &*(user_buf.as_ptr() as *const TOKEN_USER) };
-    let mut sid_pwstr = windows::core::PWSTR::null();
-    if unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr) }.is_ok()
-        && !sid_pwstr.is_null()
-    {
-        let sid_str = unsafe { sid_pwstr.to_string() }.unwrap_or_default();
-        unsafe {
-            LocalFree(sid_pwstr.0 as *mut c_void);
+    if needed > 0 && needed <= 4096 {
+        let mut user_buf = vec![0u8; needed as usize];
+        if unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                Some(user_buf.as_mut_ptr() as *mut _),
+                needed,
+                &mut needed,
+            )
         }
-        if sid_str == "S-1-5-18" {
-            return Ok(());
+        .is_ok()
+        {
+            let token_user = unsafe { &*(user_buf.as_ptr() as *const TOKEN_USER) };
+            if sid_to_string(token_user.User.Sid).as_deref() == Some("S-1-5-18") {
+                return Ok(());
+            }
         }
     }
 
-    // 2. Otherwise require an elevated token belonging to Built-in Administrators (S-1-5-32-544).
+    // Otherwise require an elevated token belonging to Built-in Administrators (S-1-5-32-544).
     let mut elevation = TOKEN_ELEVATION::default();
     let mut elev_len: u32 = 0;
-    unsafe {
+    if let Err(e) = unsafe {
         GetTokenInformation(
             token.0,
             TokenElevation,
@@ -105,11 +189,19 @@ fn verify_pipe_server_is_privileged(
             std::mem::size_of::<TOKEN_ELEVATION>() as u32,
             &mut elev_len,
         )
+    } {
+        bail!("Refusing to connect to unverified named pipe server (pid {server_pid}): failed to query elevation ({e})");
     }
-    .context("Failed to query pipe server elevation status")?;
     if elevation.TokenIsElevated == 0 {
         bail!("Refusing to send credentials to unprivileged named pipe server (pid {server_pid})");
     }
+
+    // CheckTokenMembership requires an impersonation token, not a primary process token.
+    let mut imp_token_raw = HANDLE::default();
+    if let Err(e) = unsafe { DuplicateToken(token.0, SecurityIdentification, &mut imp_token_raw) } {
+        bail!("Refusing to connect to unverified named pipe server (pid {server_pid}): DuplicateToken failed ({e})");
+    }
+    let imp_token = OwnedHandle(imp_token_raw);
 
     let mut admin_sid_buf = [0u8; 68];
     let mut admin_sid_len = admin_sid_buf.len() as u32;
@@ -125,14 +217,15 @@ fn verify_pipe_server_is_privileged(
         bail!("Failed to construct Administrators SID");
     }
     let mut is_admin = windows::Win32::Foundation::BOOL(0);
-    unsafe {
+    if let Err(e) = unsafe {
         CheckTokenMembership(
-            token.0,
+            imp_token.0,
             PSID(admin_sid_buf.as_mut_ptr() as *mut c_void),
             &mut is_admin,
         )
+    } {
+        bail!("CheckTokenMembership failed on pipe server token (pid {server_pid}): {e}");
     }
-    .context("CheckTokenMembership failed on pipe server token")?;
     if !is_admin.as_bool() {
         bail!("Refusing to connect to non-administrator named pipe server (pid {server_pid})");
     }

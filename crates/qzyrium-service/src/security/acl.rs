@@ -208,7 +208,7 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
 /// or TrustedInstaller) and grants no write/modify/delete/WRITE_DAC/WRITE_OWNER access to
 /// non-admin principals.
 #[cfg(windows)]
-fn has_admin_only_ntfs_acl(path: &Path) -> bool {
+pub(super) fn has_admin_only_ntfs_acl(path: &Path) -> bool {
     use std::ffi::c_void;
     use windows::core::HSTRING;
     use windows::Win32::Security::Authorization::{
@@ -301,12 +301,18 @@ fn has_admin_only_ntfs_acl(path: &Path) -> bool {
         {
             return false;
         }
+        const INHERIT_ONLY_ACE: u8 = 0x08;
         for idx in 0..size_info.AceCount {
             let mut ace_ptr: *mut c_void = std::ptr::null_mut();
             if unsafe { GetAce(dacl, idx, &mut ace_ptr) }.is_err() || ace_ptr.is_null() {
                 return false;
             }
             let ace = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
+            // Skip inherit-only ACEs (e.g. CREATOR OWNER on C:\Program Files\) that do not
+            // grant access on this object itself.
+            if (ace.Header.AceFlags & INHERIT_ONLY_ACE) != 0 {
+                continue;
+            }
             if ace.Header.AceType == ACCESS_ALLOWED_ACE_TYPE && (ace.Mask & DANGEROUS_WRITE_MASK) != 0 {
                 let ace_sid = PSID(&ace.SidStart as *const u32 as *mut c_void);
                 let Some(sid_str) = sid_to_string(ace_sid) else {
