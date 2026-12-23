@@ -563,8 +563,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 _logs.value = emptyList()
             }
             invalidateProfileYamlCache()
-            val dropCrop = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            val dropCrop = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
             _uiState.update {
                 it.copy(
                     installedApps = emptyList(),

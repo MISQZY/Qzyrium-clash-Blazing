@@ -652,9 +652,10 @@ class QzyriumVpnService : VpnService() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        ) {
+        // `10` matches legacy `TRIM_MEMORY_RUNNING_LOW` for pre-API 34 foreground services.
+        val shouldTrim = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE && level >= 10)
+        if (shouldTrim) {
             trimLogsForMemoryPressure(32)
             scope.launch {
                 if (::apiClient.isInitialized) {
