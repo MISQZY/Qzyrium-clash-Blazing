@@ -759,3 +759,52 @@ fn modal_outside_click_dismisses_and_inside_click_stays_open(cx: &mut TestAppCon
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
+
+#[gpui::test]
+fn modal_outside_click_dismisses_inside_root_wrapper_after_focus_loss(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_rt, sandbox_dir, services) = create_test_services();
+    cx.update(|app| {
+        init_gpui_headless(app, "ru", "dark", &[]);
+    });
+
+    let state = cx.new(|cx| {
+        let mut s = AppState::new(services.clone(), cx);
+        s.settings = qzyrium_core::settings::default_app_config_json();
+        s.whats_new_open = true;
+        s
+    });
+
+    let state_for_win = state.clone();
+    let window = cx.add_window(move |window, cx| {
+        let view = cx.new(|cx| {
+            qzyrium_gpui::QzyriumRootView::from_state(state_for_win, window, cx)
+        });
+        gpui_component::Root::new(view, window, cx)
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(size(px(900.0), px(700.0)));
+    vcx.run_until_parked();
+
+    // Simulate focus loss / unmounted focused input leaving Root without a focused child.
+    vcx.update(|window, cx| {
+        window.blur(cx);
+        let _ = window.focused(cx);
+    });
+    vcx.run_until_parked();
+
+    vcx.simulate_mouse_down(
+        gpui::point(px(24.0), px(60.0)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    vcx.run_until_parked();
+    assert!(
+        vcx.read(|cx| !state.read(cx).whats_new_open),
+        "outside click must dismiss modal even inside gpui_component::Root after focus loss"
+    );
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}

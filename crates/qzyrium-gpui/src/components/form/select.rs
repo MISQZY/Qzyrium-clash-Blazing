@@ -79,7 +79,8 @@ fn attach_select_menu<T: Clone + 'static>(
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_select = Rc::new(on_select);
-    btn.dropdown_menu(move |mut menu, window, _| {
+    btn.dropdown_menu(move |mut menu, window, cx| {
+        crate::register_open_select_menu(cx);
         let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
             .clamp(160.0, f32::from(menu_max_h).max(160.0)));
         menu = menu.min_w(menu_min_w).max_h(clamped_h);
@@ -447,7 +448,8 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
             if cfg.disabled {
                 return btn.disabled(true).into_any_element();
             }
-            btn.dropdown_menu(move |mut menu, window, _| {
+            btn.dropdown_menu(move |mut menu, window, cx| {
+        crate::register_open_select_menu(cx);
                 let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
                     .clamp(160.0, f32::from(cfg.menu_max_h).max(160.0)));
                 menu = menu.min_w(cfg.menu_min_w).max_h(clamped_h);

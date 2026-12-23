@@ -869,6 +869,7 @@ impl AppState {
             return;
         }
         self.profiles_ui.info_saving = true;
+        cx.notify();
         let updated_id = updated.id.clone();
         self.spawn_tokio_ok(
             cx,
@@ -924,7 +925,8 @@ impl AppState {
             return;
         }
         self.profiles_ui.editor_saving = true;
-        let is_active = self.profiles_ui.active_id.as_deref() == Some(id.as_str());
+        cx.notify();
+        let id_done = id.clone();
         let content_c = content.clone();
         self.spawn_tokio_ok(
             cx,
@@ -944,8 +946,10 @@ impl AppState {
             move |res, s, cx| {
                 s.profiles_ui.editor_saving = false;
                 if res.is_some() {
-                    s.finish_close("file-editor-backdrop");
-                    if is_active {
+                    if s.profiles_ui.editor_dialog_id.as_deref() == Some(id_done.as_str()) {
+                        s.finish_close("file-editor-backdrop");
+                    }
+                    if s.profiles_ui.active_id.as_deref() == Some(id_done.as_str()) {
                         s.apply_active_profile_yaml(content, cx);
                     }
                     let msg = cx.t("profiles", "profileYamlSaved");

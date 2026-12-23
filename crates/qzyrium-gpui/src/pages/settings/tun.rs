@@ -6,7 +6,9 @@ use crate::components::form::{
     multiline_field, parse_optional_u64_field, parse_string_list, parse_u64_field,
     setting_input_row, setting_row, setting_toggle_row, settings_select, warning_banner,
 };
-use crate::components::{page_spacing, render_switch_visual, surface_card};
+use crate::components::{
+    content_viewport_size, page_spacing_for, render_switch_visual, surface_card,
+};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab};
 use crate::theme::ActiveQzyriumPalette;
@@ -63,7 +65,7 @@ impl SettingsPageView {
         let st_tog = self.state.clone();
         let st_admin = self.state.clone();
 
-        let (pad, _gap) = page_spacing(window);
+        let (pad, _gap) = page_spacing_for(content_viewport_size(s, window).width);
         let footer = tun_dirty.then(|| {
             subpage_footer_bar(
                 &p,
@@ -161,7 +163,7 @@ impl SettingsPageView {
         });
         subpage_shell(
             "tun-sub-scroll",
-            window,
+            pad,
             |body| {
                 body
             .child(subpage_header_with_reset(

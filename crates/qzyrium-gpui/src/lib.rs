@@ -14,11 +14,16 @@ pub mod theme;
 use components::sidebar::tab_icon_name;
 use components::{lucide_icon, render_ambient_glows};
 use gpui::{
-    AnimationExt as _, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
-    ObjectFit, Render, Window, actions, div, img, prelude::*, px,
+    AnimationExt as _, App, Context, DismissEvent, Entity, FocusHandle, Focusable, Global,
+    IntoElement, KeyBinding, ObjectFit, Render, WeakEntity, Window, WindowId, actions, div, img,
+    prelude::*, px,
 };
 use gpui_component::StyledExt;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub use assets::{QzyriumAssets, register_fonts};
 pub use i18n::{ActiveI18n, I18n};
@@ -53,6 +58,72 @@ enum ActivePage {
     Rules(Entity<pages::rules::RulesPageView>),
     ProfileConfig(Entity<pages::profile_config::ProfileConfigPageView>),
     Settings(Entity<pages::settings::SettingsPageView>),
+}
+
+#[derive(Default)]
+struct ActiveRootViews(HashMap<WindowId, WeakEntity<QzyriumRootView>>);
+impl Global for ActiveRootViews {}
+
+#[derive(Default)]
+struct SelectMenuDismissTracker {
+    open_count: usize,
+    last_dismissed: Option<Instant>,
+}
+impl Global for SelectMenuDismissTracker {}
+
+/// Tracks an open `gpui_component::menu::PopupMenu` created by our Select controls so clicking
+/// a modal backdrop while a dropdown is open dismisses only the dropdown instead of the modal.
+pub(crate) fn register_open_select_menu(cx: &mut Context<gpui_component::menu::PopupMenu>) {
+    if !cx.has_global::<SelectMenuDismissTracker>() {
+        cx.set_global(SelectMenuDismissTracker::default());
+    }
+    cx.global_mut::<SelectMenuDismissTracker>().open_count += 1;
+
+    let released = Rc::new(Cell::new(false));
+    let released_sub = released.clone();
+    cx.subscribe_self(move |_, _: &DismissEvent, cx| {
+        if !released_sub.replace(true) && cx.has_global::<SelectMenuDismissTracker>() {
+            let tracker = cx.global_mut::<SelectMenuDismissTracker>();
+            tracker.open_count = tracker.open_count.saturating_sub(1);
+            tracker.last_dismissed = Some(Instant::now());
+        }
+    })
+    .detach();
+
+    cx.on_release(move |_, cx| {
+        if !released.replace(true) && cx.has_global::<SelectMenuDismissTracker>() {
+            let tracker = cx.global_mut::<SelectMenuDismissTracker>();
+            tracker.open_count = tracker.open_count.saturating_sub(1);
+            tracker.last_dismissed = Some(Instant::now());
+        }
+    })
+    .detach();
+}
+
+/// Closes the active modal from a backdrop/`modal_guard` click even when focus was lost inside
+/// a `gpui_component::Root` wrapper, unless a `Select` dropdown is open or was just dismissed.
+pub(crate) fn request_close_modal_from_backdrop(window: &mut Window, cx: &mut App) {
+    if let Some(tracker) = cx.try_global::<SelectMenuDismissTracker>() {
+        if tracker.open_count > 0 {
+            return;
+        }
+        if tracker
+            .last_dismissed
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(60))
+        {
+            return;
+        }
+    }
+    let wid = window.window_handle().window_id();
+    let root = cx
+        .try_global::<ActiveRootViews>()
+        .and_then(|g| g.0.get(&wid).cloned())
+        .and_then(|w| w.upgrade());
+    if let Some(root) = root {
+        root.update(cx, |this, cx| this.handle_close_modal(window, cx));
+    } else {
+        window.dispatch_action(Box::new(CloseModal), cx);
+    }
 }
 
 pub struct QzyriumRootView {
@@ -98,6 +169,15 @@ impl QzyriumRootView {
         let active_page = Self::build_page(initial_tab, &state, window, cx);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let wid = window.window_handle().window_id();
+        let weak_self = cx.entity().downgrade();
+        if !cx.has_global::<ActiveRootViews>() {
+            cx.set_global(ActiveRootViews::default());
+        }
+        cx.global_mut::<ActiveRootViews>()
+            .0
+            .retain(|_, w| w.upgrade().is_some());
+        cx.global_mut::<ActiveRootViews>().0.insert(wid, weak_self);
         let any_modal = {
             let s = state.read(cx);
             s.has_page_modal_open()
@@ -149,6 +229,18 @@ impl QzyriumRootView {
         }
     }
 
+    fn handle_close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.state.read(cx);
+        if !s.tour_open && !s.whats_new_open && !s.sysproxy_tun_warning_open {
+            if let ActivePage::Profiles(ref v) = self.active_page {
+                if v.update(cx, |v, cx| v.handle_escape_close(window, cx)) {
+                    return;
+                }
+            }
+        }
+        self.state.update(cx, |s, cx| s.close_active_modal(cx));
+    }
+
     fn matches_tab(page: &ActivePage, tab: NavTab) -> bool {
         matches!(
             (page, tab),
@@ -183,6 +275,14 @@ impl QzyriumRootView {
 
 impl Render for QzyriumRootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus_handle.contains_focused(window, cx) && window.focused(cx).is_none() {
+            let fh = self.focus_handle.clone();
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx).is_none() {
+                    window.focus(&fh, cx);
+                }
+            });
+        }
         let p = cx.palette().clone();
         let s = self.state.read(cx);
         let position = s.sidebar_position;
@@ -551,15 +651,7 @@ impl Render for QzyriumRootView {
                 });
             }))
             .on_action(cx.listener(|this, _: &CloseModal, window, cx| {
-                let s = this.state.read(cx);
-                if !s.tour_open && !s.whats_new_open && !s.sysproxy_tun_warning_open {
-                    if let ActivePage::Profiles(ref v) = this.active_page {
-                        if v.update(cx, |v, cx| v.handle_escape_close(window, cx)) {
-                            return;
-                        }
-                    }
-                }
-                this.state.update(cx, |s, cx| s.close_active_modal(cx));
+                this.handle_close_modal(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let s = this.state.read(cx);

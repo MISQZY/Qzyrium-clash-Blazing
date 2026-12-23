@@ -185,7 +185,7 @@ pub fn render_smart_clipboard_banner(
         .absolute()
         .bottom(px(20.0))
         .left(px(20.0))
-        .w_full()
+        .right(px(20.0))
         .max_w(px(360.0))
         .occlude()
         .px(px(14.0))

@@ -299,7 +299,7 @@ pub fn modal_guard(id: &'static str, closing: bool) -> Stateful<Div> {
         .on_any_mouse_down(move |ev, window, cx| {
             cx.stop_propagation();
             if !closing && ev.button == gpui::MouseButton::Left {
-                window.dispatch_action(Box::new(crate::CloseModal), cx);
+                crate::request_close_modal_from_backdrop(window, cx);
             }
         })
         .on_scroll(|_, _, cx| cx.stop_propagation())

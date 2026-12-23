@@ -105,8 +105,15 @@ impl ProfilesPageView {
                 )
             })
             .when(create_expanded, |col| {
-                col
-                    // Rule Type selector (all 33 types)
+                col.child(
+                    div()
+                        .id("re-create-form-scroll")
+                        .w_full()
+                        .when(is_narrow, |d| d.max_h(px(226.0)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        // Rule Type selector (all 33 types)
                     .child(
                         div()
                             .flex()
@@ -307,7 +314,8 @@ impl ProfilesPageView {
                                     .child(cx.t("profiles", "addRuleAppend")),
                             ),
                     )
+                    .overflow_y_scrollbar(),
+                )
             })
-            .overflow_y_scrollbar()
     }
 }

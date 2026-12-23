@@ -561,10 +561,9 @@ impl AppState {
                         if starting {
                             if let Some((seq, val)) = persisted {
                                 s.apply_persisted_settings(seq, val);
-                                if auto_enable_proxy {
-                                    s.sys_proxy_enabled = true;
-                                    s.settings["sysProxy"]["enable"] = json!(true);
-                                }
+                                s.sys_proxy_enabled = s.settings["sysProxy"]["enable"]
+                                    .as_bool()
+                                    .unwrap_or(false);
                             } else if let Some(err) = persist_err {
                                 let localized = Self::localize_error(&anyhow::anyhow!(err), cx);
                                 s.push_toast(localized, ToastKind::Warning, cx);

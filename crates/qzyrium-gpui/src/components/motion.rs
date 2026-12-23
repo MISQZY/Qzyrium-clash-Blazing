@@ -1,5 +1,9 @@
 use gpui::{Animation, AnimationExt, AnyElement, Div, ElementId, IntoElement, Styled, px};
-use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+use std::time::Duration;
+#[cfg(any(windows, target_os = "linux"))]
+use std::time::Instant;
 
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub(super) fn parse_gtk_animations_disabled(contents: &str) -> bool {

@@ -55,7 +55,7 @@ fn modal_backdrop_at(
         .when(!closing, |el| {
             el.on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
                 cx.stop_propagation();
-                window.dispatch_action(Box::new(crate::CloseModal), cx);
+                crate::request_close_modal_from_backdrop(window, cx);
             })
         });
     let dim_el = if reduced_motion() {

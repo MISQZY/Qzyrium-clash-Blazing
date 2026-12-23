@@ -6,7 +6,7 @@ use super::{
     subpage_header_with_reset, subpage_shell,
 };
 use crate::components::form::parse_optional_u64_field;
-use crate::components::page_spacing;
+use crate::components::{content_viewport_size, page_spacing_for};
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind, normalized_core_channel};
 use crate::theme::ActiveQzyriumPalette;
@@ -23,7 +23,7 @@ impl SettingsPageView {
         let appearance = window.appearance();
         let mihomo_dirty = self.is_mihomo_dirty(cx);
         let st_back = self.state.clone();
-        let (pad, _gap) = page_spacing(window);
+        let (pad, _gap) = page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
 
         let footer = mihomo_dirty.then(|| {
             subpage_footer_bar(
@@ -47,7 +47,7 @@ impl SettingsPageView {
 
         subpage_shell(
             "mihomo-sub-scroll",
-            window,
+            pad,
             |body| {
                 body.child(subpage_header_with_reset(
                     &p,

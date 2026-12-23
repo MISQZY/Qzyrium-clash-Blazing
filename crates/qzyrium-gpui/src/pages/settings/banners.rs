@@ -1,7 +1,7 @@
 use super::{SettingsPageView, persist_capture_settings};
 use crate::components::form::{setting_toggle_row, warning_callout};
 use crate::components::toolbar::toolbar_btn;
-use crate::components::{card_frame, lucide_icon, page_heading, page_spacing};
+use crate::components::{card_frame, lucide_icon, page_heading};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
@@ -207,11 +207,10 @@ impl SettingsPageView {
 
 pub(super) fn subpage_shell(
     scroll_id: &'static str,
-    window: &Window,
+    pad: Pixels,
     content: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
     footer: Option<Div>,
 ) -> Div {
-    let (pad, _gap) = page_spacing(window);
     let inner = content(
         div()
             .w_full()

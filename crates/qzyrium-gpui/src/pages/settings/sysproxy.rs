@@ -6,7 +6,9 @@ use crate::components::form::{
     multiline_field, parse_string_list, setting_input_row, setting_row, settings_select,
     warning_banner,
 };
-use crate::components::{page_spacing, render_switch_visual, surface_card};
+use crate::components::{
+    content_viewport_size, page_spacing_for, render_switch_visual, surface_card,
+};
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
@@ -33,7 +35,7 @@ impl SettingsPageView {
         let disabled = tun_en || s.busy;
         let sp_dirty = self.is_sysproxy_dirty(cx);
 
-        let (pad, _gap) = page_spacing(window);
+        let (pad, _gap) = page_spacing_for(content_viewport_size(s, window).width);
         let footer = sp_dirty.then(|| {
             subpage_footer_bar(
                 &p,
@@ -87,7 +89,7 @@ impl SettingsPageView {
         });
         subpage_shell(
             "sp-sub-scroll",
-            window,
+            pad,
             |body| {
                 body
                     .child(subpage_header_with_reset(
