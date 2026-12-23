@@ -194,9 +194,9 @@ internal fun DesktopControlPanelBody(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = if (compact) 8.dp else 14.dp),
+                .padding(horizontal = if (compact) 16.dp else 18.dp, vertical = if (compact) 4.dp else 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp),
         ) {
             Text(
                 text = statusLabel,
@@ -210,7 +210,7 @@ internal fun DesktopControlPanelBody(
             DesktopPowerButton(
                 state = slice.vpnState,
                 onClick = onToggleVpn,
-                size = if (compact) 110.dp else 132.dp,
+                size = if (compact) 96.dp else 132.dp,
                 focusRequester = powerFocusRequester,
                 onInteractionPreviewChanged = onPowerPreviewChanged,
             )
@@ -218,7 +218,7 @@ internal fun DesktopControlPanelBody(
             SessionDurationText(
                 connected = running && liveMetricsActive,
                 connectedSinceMs = slice.vpnConnectedSinceMs,
-                fontSize = if (compact) 21.sp else 24.sp,
+                fontSize = if (compact) 20.sp else 24.sp,
                 inactiveAlpha = 0.18f,
             )
         }
@@ -231,7 +231,7 @@ internal fun DesktopControlPanelBody(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -274,7 +274,7 @@ internal fun DesktopControlPanelBody(
                 }
             }
 
-            SessionTrafficColumns(running = running && liveMetricsActive)
+            SessionTrafficColumns(running = running && liveMetricsActive, compact = compact)
 
             AnimatedVisibility(
                 visible = running && liveMetricsActive && showTrafficChart,
@@ -311,8 +311,13 @@ internal fun DesktopControlPanelBody(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = if (compact) 6.dp else 10.dp,
+                    bottom = if (compact) 16.dp else 10.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
         ) {
             val active = slice.activeProfile
             if (active != null) {
@@ -532,9 +537,10 @@ private fun GlobeRoutePill(
 }
 
 @Composable
-private fun SessionTrafficColumns(running: Boolean) {
+private fun SessionTrafficColumns(running: Boolean, compact: Boolean = false) {
     val isRu = LocalIsRussian.current
     val traffic by VpnIpcClient.traffic.collectAsStateWithLifecycle()
+    val totalFontSize = if (compact) 18.sp else 19.sp
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -544,6 +550,7 @@ private fun SessionTrafficColumns(running: Boolean) {
             label = resStr(R.string.traffic_chart_download),
             totalText = formatBytes(if (running) traffic.sessionDownload else 0L, isRu = isRu),
             speedText = formatSpeed(if (running) traffic.down else 0L, isRu = isRu),
+            totalFontSize = totalFontSize,
             modifier = Modifier.weight(1f),
         )
         TrafficColumn(
@@ -551,6 +558,7 @@ private fun SessionTrafficColumns(running: Boolean) {
             label = resStr(R.string.traffic_chart_upload),
             totalText = formatBytes(if (running) traffic.sessionUpload else 0L, isRu = isRu),
             speedText = formatSpeed(if (running) traffic.up else 0L, isRu = isRu),
+            totalFontSize = totalFontSize,
             modifier = Modifier.weight(1f),
         )
     }
@@ -562,6 +570,7 @@ private fun TrafficColumn(
     label: String,
     totalText: String,
     speedText: String,
+    totalFontSize: TextUnit = 19.sp,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
@@ -590,7 +599,7 @@ private fun TrafficColumn(
         }
         Text(
             text = totalText,
-            fontSize = 19.sp,
+            fontSize = totalFontSize,
             fontWeight = FontWeight.Medium,
             color = c.foreground,
             maxLines = 1,

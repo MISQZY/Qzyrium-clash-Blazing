@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -50,7 +51,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -103,14 +106,17 @@ internal fun PhoneDashboardSheetLayout(
             .clipToBounds(),
     ) {
         val totalHeight = maxHeight
-        val minPanelHeight = 134.dp.coerceAtMost((totalHeight * 0.45f).coerceAtLeast(108.dp))
-        val maxPanelHeight = (totalHeight * 0.68f)
+        val minPanelHeight = 126.dp.coerceAtMost((totalHeight * 0.45f).coerceAtLeast(104.dp))
+        val maxAllowedHeight = (totalHeight * 0.78f)
             .coerceAtLeast(minPanelHeight)
-            .coerceAtMost(508.dp)
-        val travelDp = (maxPanelHeight - minPanelHeight).coerceAtLeast(1.dp)
+            .coerceAtMost(580.dp)
 
         val density = LocalDensity.current
-        val travelPx = with(density) { travelDp.toPx() }
+        val minPanelHeightPx = with(density) { minPanelHeight.toPx() }
+        val fallbackMaxPx = with(density) { maxAllowedHeight.toPx() }
+        var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+        val travelPx = ((if (sheetHeightPx > 0f) sheetHeightPx else fallbackMaxPx) - minPanelHeightPx)
+            .coerceAtLeast(1f)
         val scope = rememberCoroutineScope()
 
         val panelExpanded = !slice.dashboardSheetCollapsed
@@ -184,6 +190,11 @@ internal fun PhoneDashboardSheetLayout(
             derivedStateOf { sheetProgress.floatValue > 0.02f }
         }
         val bodyScrollState = rememberScrollState()
+        LaunchedEffect(isExpandedLayerActive) {
+            if (!isExpandedLayerActive && bodyScrollState.value > 0) {
+                bodyScrollState.scrollTo(0)
+            }
+        }
 
         // Vertical globe route cards (matching Desktop globe_footer.rs) floating above the collapsed sheet
         val hasRoutes = slice.globeLocations.routes.isNotEmpty() || slice.globeLocations.pendingNodes.isNotEmpty()
@@ -299,19 +310,21 @@ internal fun PhoneDashboardSheetLayout(
             }
         }
 
-        // Sheet keeps fixed maxPanelHeight and moves via placement-only IntOffset (zero re-layout!).
-        // Full-width edge-to-edge with top-only contour stroke so no vertical border seams appear.
+        // Sheet measures to its exact intrinsic content height (bounded by maxAllowedHeight)
+        // and moves via placement-only IntOffset (zero re-layout during drag!).
+        // Full-width edge-to-edge with opaque surface and top-only contour stroke.
         val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         val sheetCornerPx = with(density) { 24.dp.toPx() }
         val sheetStrokePx = with(density) { 1.dp.toPx() }
         val sheetBorderColor = cardBorderColor(c)
         val bottomBarBg = phoneBottomBarBg(c)
-        val sheetBg = c.card.copy(alpha = 0.97f)
+        val sheetBg = c.card
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(maxPanelHeight)
+                .heightIn(min = minPanelHeight, max = maxAllowedHeight)
+                .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
                 .offset { IntOffset(0, ((1f - sheetProgress.floatValue) * travelPx).roundToInt()) }
                 .clip(sheetShape)
                 .background(sheetBg)
@@ -360,18 +373,18 @@ internal fun PhoneDashboardSheetLayout(
                     },
                 ),
         ) {
-            // Generous 44dp accessible drag/tap handle at top of sheet
+            // Compact 30dp accessible drag/tap handle at top of sheet
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(30.dp)
                     .clickable { animateSheetTo(sheetProgress.floatValue < 0.5f, 0f) },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
                         .width(44.dp)
-                        .height(4.5.dp)
+                        .height(4.dp)
                         .clip(RoundedCornerShape(99.dp))
                         .background(c.mutedForeground.copy(alpha = 0.42f)),
                 )
@@ -379,33 +392,33 @@ internal fun PhoneDashboardSheetLayout(
 
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1f, fill = false)
                     .fillMaxWidth(),
             ) {
-                // Expanded content mounted only when active -> prevents collapsed TalkBack/focus bleed
-                if (isExpandedLayerActive) {
-                    Box(
+                // Keep expanded body mounted so the sheet sizes tightly to its exact content height.
+                // Gate semantics, scrolling, and callbacks when collapsed.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val p = sheetProgress.floatValue
+                            alpha = ((p - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                            translationY = (1f - p) * 18f * density.density
+                        }
+                        .then(if (!isExpandedLayerActive) Modifier.clearAndSetSemantics {} else Modifier),
+                ) {
+                    DesktopControlPanelBody(
+                        slice = slice,
+                        powerFocusRequester = powerFocusRequester,
+                        onToggleVpn = { if (isExpandedLayerActive) onToggleVpn() },
+                        onNavigate = { dest -> if (isExpandedLayerActive) onNavigate(dest) },
+                        compact = true,
+                        liveMetricsActive = isExpandedLayerActive,
+                        onPowerPreviewChanged = onPowerPreviewChanged,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val p = sheetProgress.floatValue
-                                alpha = ((p - 0.16f) / 0.84f).coerceIn(0f, 1f)
-                                translationY = (1f - p) * 18f * density.density
-                            },
-                    ) {
-                        DesktopControlPanelBody(
-                            slice = slice,
-                            powerFocusRequester = powerFocusRequester,
-                            onToggleVpn = onToggleVpn,
-                            onNavigate = onNavigate,
-                            compact = true,
-                            liveMetricsActive = isExpandedLayerActive,
-                            onPowerPreviewChanged = onPowerPreviewChanged,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(bodyScrollState, enabled = true),
-                        )
-                    }
+                            .fillMaxWidth()
+                            .verticalScroll(bodyScrollState, enabled = isExpandedLayerActive),
+                    )
                 }
 
                 // Collapsed bar sits at top of sheet and crossfades out smoothly on GPU
@@ -414,7 +427,7 @@ internal fun PhoneDashboardSheetLayout(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .height((minPanelHeight - 44.dp).coerceAtLeast(68.dp))
+                            .height((minPanelHeight - 30.dp).coerceAtLeast(68.dp))
                             .graphicsLayer {
                                 val p = sheetProgress.floatValue
                                 alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
@@ -438,7 +451,7 @@ internal fun PhoneDashboardSheetLayout(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(22.dp)
+                .height(14.dp)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(Color.Transparent, bottomBarBg),

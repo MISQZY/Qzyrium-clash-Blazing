@@ -562,7 +562,7 @@ fun DesktopPowerButton(
 
     Box(
         modifier = modifier
-            .size(buttonSize + if (isLargeButton) 36.dp else 20.dp)
+            .size(buttonSize + if (isLargeButton) 24.dp else 16.dp)
             .graphicsLayer { clip = false }
             .drawWithCache {
                 val cached = bitmapCache.getOrRender(
