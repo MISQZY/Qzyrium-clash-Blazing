@@ -762,7 +762,7 @@ pub fn render_sidebar(
                     if is_horizontal {
                         nav.flex_row().items_center().gap(px(8.0))
                     } else {
-                        nav.flex_col().pt(px(8.0)).pb(px(12.0)).overflow_y_scroll()
+                        nav.flex_col().pt(px(8.0)).pb(px(12.0))
                     }
                 })
                 .child(
