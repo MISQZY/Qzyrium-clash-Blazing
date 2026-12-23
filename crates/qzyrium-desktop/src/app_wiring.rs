@@ -505,7 +505,16 @@ pub(crate) fn run_app() -> Result<()> {
 
     // Final safety cleanup if window loop exits cleanly without firing `on_app_quit`.
     let stop_res = if !cleanup_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        tokio_rt.block_on(hooks.shutdown_and_restore_proxy())
+        match tokio_rt.block_on(tokio::time::timeout(
+            Duration::from_secs(5),
+            hooks.shutdown_and_restore_proxy(),
+        )) {
+            Ok(res) => res,
+            Err(_) => {
+                warn!("Final cleanup after app exit timed out after 5s");
+                Ok(())
+            }
+        }
     } else {
         Ok(())
     };

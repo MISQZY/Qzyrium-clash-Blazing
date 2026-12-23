@@ -120,16 +120,11 @@ fn open_verified_update_source(
 
 #[cfg(any(windows, target_os = "linux"))]
 fn sha256_file_handle(file: &mut std::fs::File) -> Result<String> {
-    use std::io::{Read, Seek};
+    use std::io::Seek;
     file.rewind()?;
-    let mut buf = Vec::new();
-    // Bound update binary hash check at 250 MiB matching updater download cap.
+    // Bound update binary hash check at 250 MiB matching updater download cap (streaming, no full-file Vec).
     const MAX_UPDATE_BYTES: u64 = 250 * 1024 * 1024;
-    file.take(MAX_UPDATE_BYTES + 1).read_to_end(&mut buf)?;
-    if buf.len() as u64 > MAX_UPDATE_BYTES {
-        bail!("Update source exceeds 250 MiB size limit");
-    }
-    Ok(qzyrium_core::atomic::sha256_hex(&buf))
+    qzyrium_core::atomic::sha256_reader_capped(&mut *file, MAX_UPDATE_BYTES)
 }
 
 fn replace_binary_with_extension_atomically(

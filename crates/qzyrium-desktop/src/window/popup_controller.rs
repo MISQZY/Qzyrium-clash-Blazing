@@ -251,6 +251,7 @@ pub(super) fn spawn_popup_watchers(
                     break;
                 }
                 if !tray_popup::win_hover::is_hwnd_visible(popup_hwnd) {
+                    let _ = tx_hide_bg.send(UiWindowCmd::HidePopup);
                     break;
                 }
                 let Some((cx_pos, cy_pos)) = tray_popup::win_hover::cursor_pos_physical() else {

@@ -43,6 +43,10 @@ pub(crate) enum UiWindowCmd {
     ReleaseIdlePopup {
         expected_gen: u64,
     },
+    #[cfg(windows)]
+    RescheduleIdlePopup {
+        expected_gen: u64,
+    },
 }
 
 struct WarmPopup {
@@ -109,7 +113,11 @@ fn close_any_window(handle: gpui::AnyWindowHandle, cx: &mut gpui::AsyncApp) {
     });
 }
 
-async fn ensure_windowed(cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
+async fn ensure_windowed(
+    cx: &mut gpui::AsyncApp,
+    windowing_lock: &Arc<tokio::sync::Mutex<()>>,
+) -> anyhow::Result<()> {
+    let _guard = windowing_lock.lock().await;
     if cx.update(|cx| cx.graphical_environment()).is_none() {
         cx.update(|cx| {
             cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
@@ -121,6 +129,7 @@ async fn ensure_windowed(cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
 
 async fn detach_gpu_if_empty_and_trim(
     cx: &mut gpui::AsyncApp,
+    windowing_lock: &Arc<tokio::sync::Mutex<()>>,
     wait_for_destroy: bool,
     allow_detach: bool,
     trim: Option<(Arc<AtomicU64>, u64)>,
@@ -143,20 +152,22 @@ async fn detach_gpu_if_empty_and_trim(
             }
         }
     }
-    if let Some((ref gen_watch, expected_gen)) = trim {
-        if gen_watch.load(Ordering::SeqCst) != expected_gen {
-            return;
+    if allow_detach {
+        let _guard = windowing_lock.lock().await;
+        if let Some((ref gen_watch, expected_gen)) = trim {
+            if gen_watch.load(Ordering::SeqCst) != expected_gen {
+                return;
+            }
         }
-    }
-    if allow_detach
-        && cx.update(|cx| cx.windows().is_empty())
-        && cx.update(|cx| cx.graphical_environment()).is_some()
-    {
-        if let Err(e) = cx
-            .update(|cx| cx.request_windowing(WindowingRequest::Headless))
-            .await
+        if cx.update(|cx| cx.windows().is_empty())
+            && cx.update(|cx| cx.graphical_environment()).is_some()
         {
-            warn!("Failed to detach GPU to headless mode: {e}");
+            if let Err(e) = cx
+                .update(|cx| cx.request_windowing(WindowingRequest::Headless))
+                .await
+            {
+                warn!("Failed to detach GPU to headless mode: {e}");
+            }
         }
     }
     if let Some((gen_watch, expected_gen)) = trim {
@@ -186,6 +197,7 @@ pub(crate) fn spawn_window_coordinator(
         let hover_gen = Arc::new(AtomicU64::new(0));
         let dwell_gen = Arc::new(AtomicU64::new(0));
         let icon_hovered = Arc::new(AtomicBool::new(false));
+        let windowing_lock = Arc::new(tokio::sync::Mutex::new(()));
         let mut suppress_move_until: Option<Instant> = None;
 
         let set_popup_visible = |visible: bool, cx: &mut gpui::AsyncApp| {
@@ -273,6 +285,9 @@ pub(crate) fn spawn_window_coordinator(
                         if !tray_popup::win_hover::point_in_rect(
                             cx_pos, cy_pos, x, y, width, height, pad,
                         ) {
+                            let _ = tx_open_now.send(UiWindowCmd::RescheduleIdlePopup {
+                                expected_gen: pending_gen,
+                            });
                             return;
                         }
                     }
@@ -313,8 +328,8 @@ pub(crate) fn spawn_window_coordinator(
                             });
                             warm.visible = false;
                             set_popup_visible(false, cx);
-                            schedule_idle_release(gen_at_open, true);
                         }
+                        schedule_idle_release(gen_at_open, true);
                     }
                     #[cfg(not(windows))]
                     {
@@ -324,7 +339,7 @@ pub(crate) fn spawn_window_coordinator(
                             set_popup_visible(false, cx);
                         }
                     }
-                    if let Err(e) = ensure_windowed(cx).await {
+                    if let Err(e) = ensure_windowed(cx, &windowing_lock).await {
                         error!("Failed to re-attach GPU windowing: {e}");
                         continue;
                     }
@@ -368,6 +383,7 @@ pub(crate) fn spawn_window_coordinator(
                     set_popup_visible(false, cx);
                     detach_gpu_if_empty_and_trim(
                         cx,
+                        &windowing_lock,
                         had_any,
                         cfg!(windows),
                         Some((hover_gen.clone(), gen_at_cmd)),
@@ -390,9 +406,11 @@ pub(crate) fn spawn_window_coordinator(
                                 set_popup_visible(false, cx);
                                 if main_win.is_none() {
                                     let gen_detach = hover_gen.clone();
+                                    let lock_detach = windowing_lock.clone();
                                     cx.spawn(async move |cx| {
                                         detach_gpu_if_empty_and_trim(
                                             cx,
+                                            &lock_detach,
                                             true,
                                             true,
                                             Some((gen_detach, gen_at_hide)),
@@ -440,6 +458,7 @@ pub(crate) fn spawn_window_coordinator(
                             set_popup_visible(false, cx);
                             detach_gpu_if_empty_and_trim(
                                 cx,
+                                &windowing_lock,
                                 true,
                                 main_win.is_none(),
                                 Some((hover_gen.clone(), gen_at_hide)),
@@ -462,9 +481,11 @@ pub(crate) fn spawn_window_coordinator(
                         close_any_window(pop.handle, cx);
                         if main_win.is_none() {
                             let gen_detach = hover_gen.clone();
+                            let lock_detach = windowing_lock.clone();
                             cx.spawn(async move |cx| {
                                 detach_gpu_if_empty_and_trim(
                                     cx,
+                                    &lock_detach,
                                     true,
                                     cfg!(windows),
                                     Some((gen_detach, expected_gen)),
@@ -475,6 +496,14 @@ pub(crate) fn spawn_window_coordinator(
                         } else {
                             schedule_memory_trim_guarded(cx, 250, hover_gen.clone(), expected_gen);
                         }
+                    }
+                }
+                #[cfg(windows)]
+                UiWindowCmd::RescheduleIdlePopup { expected_gen } => {
+                    if hover_gen.load(Ordering::SeqCst) == expected_gen
+                        && popup_win.as_ref().is_some_and(|w| !w.visible)
+                    {
+                        schedule_idle_release(expected_gen, main_win.is_some());
                     }
                 }
                 UiWindowCmd::HoverEnter {
@@ -511,8 +540,14 @@ pub(crate) fn spawn_window_coordinator(
                 UiWindowCmd::HoverLeave => {
                     icon_hovered.store(false, Ordering::SeqCst);
                     if !popup_win.as_ref().is_some_and(|w| w.visible) {
-                        hover_gen.fetch_add(1, Ordering::SeqCst);
+                        let gen_at_leave = hover_gen.fetch_add(1, Ordering::SeqCst) + 1;
                         dwell_gen.store(0, Ordering::SeqCst);
+                        #[cfg(windows)]
+                        if popup_win.is_some() {
+                            schedule_idle_release(gen_at_leave, main_win.is_some());
+                        }
+                        #[cfg(not(windows))]
+                        let _ = gen_at_leave;
                     }
                 }
                 UiWindowCmd::OpenPopupNow {
@@ -528,7 +563,7 @@ pub(crate) fn spawn_window_coordinator(
                     if popup_win.as_ref().is_some_and(|w| w.visible) {
                         continue;
                     }
-                    if let Err(e) = ensure_windowed(cx).await {
+                    if let Err(e) = ensure_windowed(cx, &windowing_lock).await {
                         warn!("Failed to attach GPU for tray popup: {e}");
                         continue;
                     }
@@ -651,7 +686,14 @@ pub(crate) fn spawn_window_coordinator(
                             cx,
                         );
                     } else {
-                        detach_gpu_if_empty_and_trim(cx, false, main_win.is_none(), None).await;
+                        detach_gpu_if_empty_and_trim(
+                            cx,
+                            &windowing_lock,
+                            false,
+                            main_win.is_none(),
+                            None,
+                        )
+                        .await;
                     }
                 }
             }

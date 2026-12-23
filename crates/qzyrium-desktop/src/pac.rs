@@ -93,29 +93,31 @@ impl PacServer {
                             let mut parts = req_line.split_whitespace();
                             let method = parts.next().unwrap_or("");
                             let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
-                            let resp = if !host_ok {
-                                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-                            } else if matches!(method, "GET" | "HEAD") && path == "/proxy.pac" {
-                                let body: Arc<str> = script_for_req
-                                    .read()
-                                    .map(|s| Arc::clone(&*s))
-                                    .unwrap_or_else(|_| Arc::from(""));
-                                let head = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-                                    body.len()
-                                );
-                                if method == "HEAD" {
-                                    head
+                            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                                if !host_ok {
+                                    let _ = stream
+                                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                        .await;
+                                } else if matches!(method, "GET" | "HEAD") && path == "/proxy.pac" {
+                                    let body: Arc<str> = script_for_req
+                                        .read()
+                                        .map(|s| Arc::clone(&*s))
+                                        .unwrap_or_else(|_| Arc::from(""));
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                                        body.len()
+                                    );
+                                    if stream.write_all(head.as_bytes()).await.is_ok()
+                                        && method == "GET"
+                                    {
+                                        let _ = stream.write_all(body.as_bytes()).await;
+                                    }
                                 } else {
-                                    format!("{head}{body}")
+                                    let _ = stream
+                                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                        .await;
                                 }
-                            } else {
-                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-                            };
-                            let _ = tokio::time::timeout(
-                                Duration::from_secs(3),
-                                stream.write_all(resp.as_bytes()),
-                            )
+                            })
                             .await;
                             let _ = stream.shutdown().await;
                         });

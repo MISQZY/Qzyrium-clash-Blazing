@@ -171,7 +171,7 @@ enum LoggerCmd {
 }
 
 pub struct FileLogger {
-    tx: SyncSender<LoggerCmd>,
+    tx: Option<SyncSender<LoggerCmd>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -212,7 +212,7 @@ impl FileLogger {
             })
             .ok();
         Self {
-            tx,
+            tx: Some(tx),
             worker: Mutex::new(worker),
         }
     }
@@ -229,20 +229,25 @@ impl FileLogger {
         retention_days: u64,
     ) {
         // Non-blocking try_send so async Tokio tasks never stall on disk I/O or log rotation.
-        let _ = self.tx.try_send(LoggerCmd::Write {
-            msg: msg.clone(),
-            max_size_mb,
-            max_archives,
-            retention_days,
-        });
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(LoggerCmd::Write {
+                msg: msg.clone(),
+                max_size_mb,
+                max_archives,
+                retention_days,
+            });
+        }
     }
 
     pub fn flush(&self) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
         let (ack_tx, ack_rx) = mpsc::channel();
         let mut cmd = LoggerCmd::Flush(ack_tx);
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            match self.tx.try_send(cmd) {
+            match tx.try_send(cmd) {
                 Ok(()) => {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if !remaining.is_zero() {
@@ -265,8 +270,12 @@ impl FileLogger {
 
 impl Drop for FileLogger {
     fn drop(&mut self) {
-        // Non-blocking shutdown enqueue prevents hanging if the 4096-item channel is full during a disk stall.
-        let _ = self.tx.try_send(LoggerCmd::Shutdown);
+        // Drop the sender before joining so the worker always exits via `Err(Disconnected)`
+        // even if the 4096-item channel was full when `try_send(Shutdown)` failed.
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.try_send(LoggerCmd::Shutdown);
+            drop(tx);
+        }
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
@@ -379,5 +388,30 @@ mod tests {
             })
             .count();
         assert_eq!(remaining_archives, 2);
+    }
+
+    #[test]
+    fn drop_does_not_deadlock_when_channel_is_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let logger = FileLogger::new(dir.path());
+        let msg = LogMessage {
+            log_type: "info".into(),
+            payload: "burst entry".into(),
+            time: "12:00:00".into(),
+            timestamp_ms: 0,
+            source: LogSource::App,
+        };
+        for _ in 0..5000 {
+            logger.write_log(&msg, 1, 1);
+        }
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(logger);
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "FileLogger::drop hung with full channel"
+        );
     }
 }
