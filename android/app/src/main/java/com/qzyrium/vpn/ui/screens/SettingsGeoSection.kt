@@ -28,7 +28,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.R
@@ -58,10 +57,9 @@ internal fun GeoDatabasesSection(
         Text(
             text = resStr(R.string.settings_geo_geoip_geosite_databases),
             fontSize = 13.sp,
+            lineHeight = 18.sp,
             fontWeight = FontWeight.SemiBold,
             color = c.mutedForeground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
         for (kind in GeoDatabaseKind.entries) {
             val sizeBytes = geoFileSizes[kind] ?: 0L
@@ -82,18 +80,16 @@ internal fun GeoDatabasesSection(
                     Text(
                         text = kind.displayName,
                         fontSize = 14.sp,
+                        lineHeight = 18.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = if (sizeBytes > 0L) formatBytes(sizeBytes, isRu = isRu) else "—",
                         fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.mutedForeground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 QzyriumFocusableChip(

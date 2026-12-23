@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
@@ -118,7 +117,7 @@ internal fun DesktopGroupedSelectSettingRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isTv) 46.dp else 42.dp)
+                    .heightIn(min = if (isTv) 46.dp else 42.dp)
                     .dpadFocusableSurface(
                         focused = focused || expanded,
                         shape = RoundedCornerShape(10.dp),
@@ -128,7 +127,7 @@ internal fun DesktopGroupedSelectSettingRow(
                         focusedBorderWidth = 1.8.dp,
                     )
                     .dpadClickable(onFocusChange = { focused = it }, onClick = { expanded = true })
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -148,10 +147,9 @@ internal fun DesktopGroupedSelectSettingRow(
                     Text(
                         text = selectedLabel,
                         fontSize = if (isTv) 15.sp else 14.sp,
+                        lineHeight = 19.sp,
                         fontWeight = FontWeight.Medium,
                         color = c.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Icon(
@@ -303,9 +301,9 @@ internal fun DesktopGroupedSelectSettingRow(
 
     if (isPhone) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.foreground)
-                Text(hint, fontSize = 13.sp, color = c.mutedForeground)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = c.foreground)
+                Text(hint, fontSize = 13.sp, lineHeight = 18.sp, color = c.mutedForeground)
             }
             dropdownBox(Modifier.fillMaxWidth())
         }
@@ -315,9 +313,12 @@ internal fun DesktopGroupedSelectSettingRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.foreground)
-                Text(hint, fontSize = 13.sp, color = c.mutedForeground)
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(title, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = c.foreground)
+                Text(hint, fontSize = 13.sp, lineHeight = 18.sp, color = c.mutedForeground)
             }
             dropdownBox(Modifier.width(220.dp))
         }
@@ -365,9 +366,8 @@ internal fun CollapsibleSettingsGroupCard(
                     Text(
                         text = summary,
                         fontSize = 13.sp,
+                        lineHeight = 18.sp,
                         color = c.mutedForeground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 24.dp),
                     )
                 }
@@ -416,10 +416,10 @@ internal fun SettingsSectionHeader(
         Text(
             text = title,
             fontSize = 15.sp,
+            lineHeight = 20.sp,
             fontWeight = FontWeight.SemiBold,
             color = c.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
     }
 }

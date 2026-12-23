@@ -160,22 +160,23 @@ fun QzyriumToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = title,
                 fontSize = titleFontSize,
+                lineHeight = 20.sp,
                 fontWeight = titleFontWeight,
                 color = titleColor,
-                maxLines = if (description == null) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
             )
             if (!description.isNullOrBlank()) {
                 Text(
                     text = description,
                     fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     color = c.mutedForeground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

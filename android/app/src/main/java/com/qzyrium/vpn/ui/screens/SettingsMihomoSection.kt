@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.os.Build
@@ -119,18 +118,16 @@ internal fun SettingsMihomoCoreCard(
                 Text(
                     text = coreLabel,
                     fontSize = 14.sp,
+                    lineHeight = 18.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "${resStr(R.string.settings_mihomo_core)} ${coreVersion.ifBlank { "…" }} · ${s.userAgent}",
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             QzyriumBadge(
@@ -156,34 +153,30 @@ internal fun SettingsMihomoCoreCard(
             Text(
                 text = "APK v${BuildConfig.VERSION_NAME} · ABI $abi",
                 fontSize = 11.sp,
+                lineHeight = 16.sp,
                 fontFamily = FontFamily.Monospace,
                 color = c.mutedForeground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "Builder: ${if (NativeCore.isLoaded) "JNI" else "Fallback"} · Engine: ${vpnDiagnostics.activeTunEngine.ifBlank { s.tunEngine.name.lowercase() }} · HEV: ${if (hevAvailable) "on" else "off"} · Mihomo: ${mihomoVersion ?: "—"}",
                 fontSize = 11.sp,
+                lineHeight = 16.sp,
                 fontFamily = FontFamily.Monospace,
                 color = c.mutedForeground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "AUTO: ${autoTestSummary.autoGroupCount} groups · ${autoTestSummary.candidateCount} candidates · min $autoIntervalLabel",
                 fontSize = 11.sp,
+                lineHeight = 16.sp,
                 fontFamily = FontFamily.Monospace,
                 color = c.mutedForeground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "Session: starts=${vpnDiagnostics.coreStarts} · readyProbes=${vpnDiagnostics.readinessProbes} · reloads=${vpnDiagnostics.reloads} · pingProbes=$manualDelayProbeCount · monitor=${formatDuration(vpnDiagnostics.trafficMonitorActiveMs)}",
                 fontSize = 11.sp,
+                lineHeight = 16.sp,
                 fontFamily = FontFamily.Monospace,
                 color = c.mutedForeground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
 

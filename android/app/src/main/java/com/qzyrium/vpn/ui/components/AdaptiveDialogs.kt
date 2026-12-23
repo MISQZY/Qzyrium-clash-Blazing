@@ -531,7 +531,7 @@ fun DesktopTextField(
             { Text(it, color = c.mutedForeground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         },
         label = label?.let {
-            { Text(it, color = c.mutedForeground, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            { Text(it, color = c.mutedForeground, fontSize = 13.sp, lineHeight = 16.sp) }
         },
         shape = RoundedCornerShape(10.dp),
         colors = OutlinedTextFieldDefaults.colors(
