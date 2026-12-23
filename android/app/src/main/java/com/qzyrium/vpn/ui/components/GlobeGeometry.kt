@@ -922,6 +922,200 @@ internal class GlobePhysicsState {
     var lastDragNanos: Long = 0L
 }
 
+internal const val DOT_SPRITE_SIZE = 32f
+internal const val DOT_QUAD_HALF_RATIO = 16f / 29f
+private const val MAX_QUADS_PER_DRAW = 4096
+
+/**
+ * Shared 32x32 pure-white anti-aliased circle sprite used by [BatchedDotQuadMesh].
+ * Includes a 1.5px transparent gutter so bilinear filtering never clips at quad edges.
+ */
+internal object GlobeDotSpriteCache {
+    @Volatile
+    private var sprite: Bitmap? = null
+
+    fun get(): Bitmap? {
+        val existing = sprite
+        if (existing != null && !existing.isRecycled) return existing
+        synchronized(this) {
+            val recheck = sprite
+            if (recheck != null && !recheck.isRecycled) return recheck
+            val created = runCatching {
+                val size = DOT_SPRITE_SIZE.toInt()
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = AndroidCanvas(bmp)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = android.graphics.Color.WHITE
+                }
+                val half = DOT_SPRITE_SIZE * 0.5f
+                canvas.drawCircle(half, half, 14.5f, paint)
+                bmp
+            }.getOrNull()
+            sprite = created
+            return created
+        }
+    }
+}
+
+/**
+ * Preallocated GPU quad mesh rendered in a single `Canvas.drawVertices` call on API 28+.
+ * Replaces hundreds of expensive per-dot `drawPoints(Cap.ROUND)` CPU/GPU tessellations
+ * with textured hardware triangle quads (zero per-frame heap allocations).
+ */
+internal class BatchedDotQuadMesh(initialCapacity: Int = 2048) {
+    private var capacity: Int = initialCapacity.coerceAtLeast(64)
+    private var verts = FloatArray(capacity * 8)
+    private var texs = FloatArray(capacity * 8)
+    private var colors = IntArray(capacity * 4)
+    private var indices = ShortArray(minOf(capacity, MAX_QUADS_PER_DRAW) * 6)
+    var quadCount: Int = 0
+        private set
+
+    init {
+        populateTexsAndIndices(0, capacity)
+    }
+
+    private fun populateTexsAndIndices(startQuad: Int, endQuad: Int) {
+        val s = DOT_SPRITE_SIZE
+        for (q in startQuad until endQuad) {
+            val tb = q * 8
+            texs[tb] = 0f
+            texs[tb + 1] = 0f
+            texs[tb + 2] = s
+            texs[tb + 3] = 0f
+            texs[tb + 4] = s
+            texs[tb + 5] = s
+            texs[tb + 6] = 0f
+            texs[tb + 7] = s
+        }
+        val idxQuads = minOf(endQuad, MAX_QUADS_PER_DRAW)
+        if (startQuad < idxQuads) {
+            for (q in startQuad until idxQuads) {
+                val ib = q * 6
+                val v = q * 4
+                indices[ib] = v.toShort()
+                indices[ib + 1] = (v + 1).toShort()
+                indices[ib + 2] = (v + 2).toShort()
+                indices[ib + 3] = v.toShort()
+                indices[ib + 4] = (v + 2).toShort()
+                indices[ib + 5] = (v + 3).toShort()
+            }
+        }
+    }
+
+    private fun ensureCapacity(needed: Int) {
+        if (needed <= capacity) return
+        val oldCap = capacity
+        var nextCap = oldCap
+        while (nextCap < needed) {
+            nextCap *= 2
+        }
+        verts = verts.copyOf(nextCap * 8)
+        texs = texs.copyOf(nextCap * 8)
+        colors = colors.copyOf(nextCap * 4)
+        val oldIdxQuads = indices.size / 6
+        val nextIdxQuads = minOf(nextCap, MAX_QUADS_PER_DRAW)
+        if (nextIdxQuads > oldIdxQuads) {
+            indices = indices.copyOf(nextIdxQuads * 6)
+        }
+        capacity = nextCap
+        populateTexsAndIndices(oldCap, nextCap)
+    }
+
+    fun reset() {
+        quadCount = 0
+    }
+
+    fun addDot(x: Float, y: Float, half: Float, argb: Int) {
+        val q = quadCount
+        if (q >= capacity) ensureCapacity(q + 1)
+        val vb = q * 8
+        val left = x - half
+        val top = y - half
+        val right = x + half
+        val bottom = y + half
+        verts[vb] = left
+        verts[vb + 1] = top
+        verts[vb + 2] = right
+        verts[vb + 3] = top
+        verts[vb + 4] = right
+        verts[vb + 5] = bottom
+        verts[vb + 6] = left
+        verts[vb + 7] = bottom
+
+        val cb = q * 4
+        colors[cb] = argb
+        colors[cb + 1] = argb
+        colors[cb + 2] = argb
+        colors[cb + 3] = argb
+        quadCount = q + 1
+    }
+
+    fun addDotsFromPairs(coords: FloatArray, floatCount: Int, half: Float, argb: Int) {
+        val count = floatCount / 2
+        if (count <= 0) return
+        ensureCapacity(quadCount + count)
+        var i = 0
+        val limit = count * 2
+        var q = quadCount
+        val vArr = verts
+        val cArr = colors
+        while (i < limit) {
+            val x = coords[i]
+            val y = coords[i + 1]
+            i += 2
+            val vb = q * 8
+            val left = x - half
+            val top = y - half
+            val right = x + half
+            val bottom = y + half
+            vArr[vb] = left
+            vArr[vb + 1] = top
+            vArr[vb + 2] = right
+            vArr[vb + 3] = top
+            vArr[vb + 4] = right
+            vArr[vb + 5] = bottom
+            vArr[vb + 6] = left
+            vArr[vb + 7] = bottom
+
+            val cb = q * 4
+            cArr[cb] = argb
+            cArr[cb + 1] = argb
+            cArr[cb + 2] = argb
+            cArr[cb + 3] = argb
+            q++
+        }
+        quadCount = q
+    }
+
+    fun draw(nc: AndroidCanvas, paint: Paint) {
+        val total = quadCount
+        if (total <= 0) return
+        var offsetQuad = 0
+        while (offsetQuad < total) {
+            val chunk = minOf(total - offsetQuad, MAX_QUADS_PER_DRAW)
+            val vertOffsetFloats = offsetQuad * 8
+            val colorOffset = offsetQuad * 4
+            nc.drawVertices(
+                AndroidCanvas.VertexMode.TRIANGLES,
+                chunk * 8,
+                verts,
+                vertOffsetFloats,
+                texs,
+                vertOffsetFloats,
+                colors,
+                colorOffset,
+                indices,
+                0,
+                chunk * 6,
+                paint,
+            )
+            offsetQuad += chunk
+        }
+    }
+}
+
 /**
  * Reusable fixed-size 256x256 normalized radial glow Bitmap.
  * Keyed strictly by `(glowInnerArgb, glowMidArgb)` so pinch-to-zoom and viewport resizes

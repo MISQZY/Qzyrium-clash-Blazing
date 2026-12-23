@@ -2,8 +2,10 @@ package com.qzyrium.vpn.ui.components
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.BitmapShader
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -12,7 +14,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -260,6 +264,19 @@ fun QzyriumGlobe(
     }
     val glowRect = remember { RectF() }
     val dotsCache = remember { ProjectedAndroidDotsCache() }
+    val dotMesh = remember { BatchedDotQuadMesh() }
+    val dotVerticesPaint = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            GlobeDotSpriteCache.get()?.let { sprite ->
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    shader = BitmapShader(sprite, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                }
+            }
+        } else {
+            null
+        }
+    }
     val bucket0CoordsHolder = remember { arrayOf(FloatArray(512)) }
     val bucket1CoordsHolder = remember { arrayOf(FloatArray(512)) }
     val bucket2CoordsHolder = remember { arrayOf(FloatArray(512)) }
@@ -350,10 +367,8 @@ fun QzyriumGlobe(
                     abs(routeRevealState.floatValue - targetRouteReveal) > 0.005f
                 val targetPreview = if (powerPreviewRef[0] && windowFocusedRef[0]) 1f else 0f
                 val previewAnimating = abs(previewProgressState.floatValue - targetPreview) > 0.003f
-                val cameraMoving = physics.dragging ||
-                    physics.pinching ||
-                    abs(physics.velPhi) > 0.002f ||
-                    abs(physics.velTheta) > 0.002f ||
+                val cameraMoving = (!physics.dragging && !physics.pinching &&
+                    (abs(physics.velPhi) > 0.002f || abs(physics.velTheta) > 0.002f)) ||
                     abs(physics.targetPhi - renderedPhiState.floatValue) > 0.0005f ||
                     abs(physics.targetTheta - renderedThetaState.floatValue) > 0.0005f ||
                     abs(physics.targetScale - renderedScaleState.floatValue) > 0.0005f
@@ -699,250 +714,357 @@ fun QzyriumGlobe(
         IntArray(resolved.size) { idx -> resolved[idx].toArgb() }
     }
 
-    Spacer(
+    Box(
         modifier = modifier
             .clipToBounds()
-            .then(gestureMod)
-            .graphicsLayer {}
-            .drawWithCache {
-                val w = size.width
-                val h = size.height
-                val reservedEndPx = reservedEndDp.toPx()
-                val reservedTopPx = reservedTopDp.toPx()
-                val reservedBottomPx = reservedBottomDp.toPx()
-                val rimStrokePx = 1.1f * this.density
-                val baseArcStrokePx = 1.9f * this.density
-                val activeArcStrokePx = 2.8f * this.density
-                val baseDashStrokePx = 2.4f * this.density
-                val activeDashStrokePx = 3.2f * this.density
-                leaderPaint.strokeWidth = 1.0f * this.density
-                labelPaint.textSize = (if (!interactive) 12.5f else 11.5f) * this.density
-                sphereFillPaint.color = surfaceColor.toArgb()
-                sphereRimPaint.strokeWidth = rimStrokePx
+            .then(gestureMod),
+    ) {
+        // Static sphere backdrop isolated in its own RenderNode: never re-recorded while rotating or twinkling.
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {}
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val reservedEndPx = reservedEndDp.toPx()
+                    val reservedTopPx = reservedTopDp.toPx()
+                    val reservedBottomPx = reservedBottomDp.toPx()
+                    val rimStrokePx = 1.1f * this.density
+                    sphereFillPaint.color = surfaceColor.toArgb()
+                    sphereRimPaint.strokeWidth = rimStrokePx
 
-                val glowBitmap = glowHolder.getOrRender(
-                    glowInnerArgb = glowInner.toArgb(),
-                    glowMidArgb = glowMid.toArgb(),
-                )
-                val originBaseColor = c.mutedForeground
-                val labelTextColor = c.foreground
-                val rimActiveArgb = rimColor.toArgb()
-                val rimInactiveArgb = c.foreground.copy(alpha = 0.16f).toArgb()
-
-                onDrawBehind {
-                    if (w <= 4f || h <= 4f) return@onDrawBehind
-
-                    val phi = renderedPhiState.floatValue
-                    val theta = renderedThetaState.floatValue
-                    val scale = renderedScaleState.floatValue
-                    val preview = previewProgressState.floatValue
-                    val age = revealAgeState.floatValue
-                    val routeAge = routeRevealState.floatValue
-                    val dashPhase = dashPhaseState.floatValue
-                    val _highlightTick = highlightTickState.floatValue
-
-                    val layout = computeGlobeLayout(
-                        w = w,
-                        h = h,
-                        density = this.density,
-                        reservedEndPx = reservedEndPx,
-                        reservedTopPx = reservedTopPx,
-                        reservedBottomPx = reservedBottomPx,
-                        scale = scale,
+                    val glowBitmap = glowHolder.getOrRender(
+                        glowInnerArgb = glowInner.toArgb(),
+                        glowMidArgb = glowMid.toArgb(),
                     )
-                    val radius = layout.radius
-                    val cx = layout.cx
-                    val cy = layout.cy
-                    val dotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 6.0f * this.density)
+                    val rimActiveArgb = rimColor.toArgb()
+                    val rimInactiveArgb = c.foreground.copy(alpha = 0.16f).toArgb()
 
-                    val power = (age / REVEAL_SECONDS).coerceIn(0f, 1f)
-                    val intensity = easeOutCubic(power)
-                    val isConnectedNow = connectedRef[0]
-                    val (dotIntensity, glowIntensity) = effectiveGlobeIntensity(intensity, preview, isConnectedNow)
-                    val markersAlpha = easeOutCubic(routeAge / 0.35f)
+                    onDrawBehind {
+                        if (w <= 4f || h <= 4f) return@onDrawBehind
 
-                    // Precompute rotation matrix elements once per frame (matches Desktop `globe.rs`)
-                    val sp = sin(phi)
-                    val cp = cos(phi)
-                    val st = sin(theta)
-                    val ct = cos(theta)
-                    val spst = sp * st
-                    val cpst = cp * st
-                    val spct = sp * ct
-                    val cpct = cp * ct
+                        val scale = renderedScaleState.floatValue
+                        val preview = previewProgressState.floatValue
+                        val age = revealAgeState.floatValue
+                        val layout = computeGlobeLayout(
+                            w = w,
+                            h = h,
+                            density = this.density,
+                            reservedEndPx = reservedEndPx,
+                            reservedTopPx = reservedTopPx,
+                            reservedBottomPx = reservedBottomPx,
+                            scale = scale,
+                        )
+                        val radius = layout.radius
+                        val cx = layout.cx
+                        val cy = layout.cy
+                        val power = (age / REVEAL_SECONDS).coerceIn(0f, 1f)
+                        val intensity = easeOutCubic(power)
+                        val isConnectedNow = connectedRef[0]
+                        val (_, glowIntensity) = effectiveGlobeIntensity(intensity, preview, isConnectedNow)
 
-                    drawIntoCanvas { canvas ->
-                        val nc = canvas.nativeCanvas
+                        drawIntoCanvas { canvas ->
+                            val nc = canvas.nativeCanvas
 
-                        // 0. Normalized radial glow Bitmap scaled dynamically with zero allocations
-                        if (glowBitmap != null && !glowBitmap.isRecycled && glowIntensity > 0.005f) {
-                            val margin = minOf(
-                                (cx - radius).coerceAtLeast(0f),
-                                (cy - radius).coerceAtLeast(0f),
-                                (w - (cx + radius)).coerceAtLeast(0f),
-                                (h - (cy + radius)).coerceAtLeast(0f),
-                            )
-                            val glowScale = (margin / (154f * this.density)).coerceIn(0f, 1f)
-                            if (glowScale > 0.01f) {
-                                val glowRadius = radius + (radius * 0.46f) * glowScale
-                                glowRect.set(cx - glowRadius, cy - glowRadius, cx + glowRadius, cy + glowRadius)
-                                glowPaint.alpha = (glowIntensity * 255f).toInt().coerceIn(0, 255)
-                                nc.drawBitmap(glowBitmap, null, glowRect, glowPaint)
+                            // 0. Normalized radial glow Bitmap scaled dynamically with zero allocations
+                            if (glowBitmap != null && !glowBitmap.isRecycled && glowIntensity > 0.005f) {
+                                val margin = minOf(
+                                    (cx - radius).coerceAtLeast(0f),
+                                    (cy - radius).coerceAtLeast(0f),
+                                    (w - (cx + radius)).coerceAtLeast(0f),
+                                    (h - (cy + radius)).coerceAtLeast(0f),
+                                )
+                                val glowScale = (margin / (154f * this.density)).coerceIn(0f, 1f)
+                                if (glowScale > 0.01f) {
+                                    val glowRadius = radius + (radius * 0.46f) * glowScale
+                                    glowRect.set(cx - glowRadius, cy - glowRadius, cx + glowRadius, cy + glowRadius)
+                                    glowPaint.alpha = (glowIntensity * 255f).toInt().coerceIn(0, 255)
+                                    nc.drawBitmap(glowBitmap, null, glowRect, glowPaint)
+                                }
+                            }
+
+                            // 1. Direct crisp vector sphere + rim (razor sharp at 4.5x zoom, 0 Bitmap churn).
+                            //    When all 4 viewport corners lie inside the sphere, fill via fast rect and skip off-screen rim.
+                            val farX = maxOf(cx, w - cx)
+                            val farY = maxOf(cy, h - cy)
+                            val innerR = radius - 2f
+                            if (innerR > 0f && farX * farX + farY * farY < innerR * innerR) {
+                                nc.drawRect(0f, 0f, w, h, sphereFillPaint)
+                            } else {
+                                nc.drawCircle(cx, cy, radius, sphereFillPaint)
+                                sphereRimPaint.color = if (isConnectedNow || preview > 0.15f) rimActiveArgb else rimInactiveArgb
+                                nc.drawCircle(cx, cy, radius, sphereRimPaint)
                             }
                         }
+                    }
+                },
+        )
 
-                        // 1. Direct crisp vector sphere + rim (razor sharp at 4.5x zoom, 0 Bitmap churn).
-                        //    When all 4 viewport corners lie inside the sphere, fill via fast rect and skip off-screen rim.
-                        val farX = maxOf(cx, w - cx)
-                        val farY = maxOf(cy, h - cy)
-                        val innerR = radius - 2f
-                        if (innerR > 0f && farX * farX + farY * farY < innerR * innerR) {
-                            nc.drawRect(0f, 0f, w, h, sphereFillPaint)
-                        } else {
-                            nc.drawCircle(cx, cy, radius, sphereFillPaint)
-                            sphereRimPaint.color = if (isConnectedNow || preview > 0.15f) rimActiveArgb else rimInactiveArgb
-                            nc.drawCircle(cx, cy, radius, sphereRimPaint)
-                        }
+        // Rotating foreground layer isolated in its own RenderNode.
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {}
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val reservedEndPx = reservedEndDp.toPx()
+                    val reservedTopPx = reservedTopDp.toPx()
+                    val reservedBottomPx = reservedBottomDp.toPx()
+                    val baseArcStrokePx = 1.9f * this.density
+                    val activeArcStrokePx = 2.8f * this.density
+                    val baseDashStrokePx = 2.4f * this.density
+                    val activeDashStrokePx = 3.2f * this.density
+                    leaderPaint.strokeWidth = 1.0f * this.density
+                    labelPaint.textSize = (if (!interactive) 12.5f else 11.5f) * this.density
 
-                        // 2. Cached 2D projection + batched drawPoints for static land, soft-faded edge dots,
-                        //    and up to 4 tiny zero-alloc intensity-bucketed drawPoints calls for living-city lights.
-                        val pts = points
-                        if (pts.isNotEmpty()) {
-                            val twinkleAllowed = twinkleEnabledRef[0] && animatorsEnabledRef[0] && dotLayers != null
-                            val twinkleStrength = if (twinkleAllowed) dotIntensity else 0f
-                            val useTwinkle = twinkleStrength > 0.001f
-                            dotsCache.updateIfNeeded(
-                                phi = phi,
-                                theta = theta,
-                                radius = radius,
-                                cx = cx,
-                                cy = cy,
-                                sp = sp,
-                                cp = cp,
-                                st = st,
-                                ct = ct,
-                                spst = spst,
-                                cpst = cpst,
-                                spct = spct,
-                                cpct = cpct,
-                                points = pts,
-                                layers = dotLayers,
-                                useTwinkle = useTwinkle,
-                                w = w,
-                                h = h,
-                                density = this.density,
-                            )
+                    val originBaseColor = c.mutedForeground
+                    val labelTextColor = c.foreground
 
-                            val blendedDotArgb = mixColor(activeDotColor, dotIntensity, inactiveDotColor).toArgb()
-                            if (!useTwinkle) {
-                                if (dotsCache.staticCount > 0) {
-                                    dotPaint.strokeWidth = dotDiameter
-                                    dotPaint.color = blendedDotArgb
-                                    nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
-                                }
-                                if (dotsCache.staticEdgeCount > 0) {
-                                    edgeDotPaint.strokeWidth = dotDiameter
-                                    val baseA = (blendedDotArgb ushr 24) and 0xFF
-                                    val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
-                                    edgeDotPaint.color = (edgeA shl 24) or (blendedDotArgb and 0x00FFFFFF)
-                                    nc.drawPoints(dotsCache.staticEdgeCoords, 0, dotsCache.staticEdgeCount, edgeDotPaint)
-                                }
-                            } else {
-                                val baseArgb = quietBaseDotArgb(blendedDotArgb, c.isDark, twinkleStrength)
-                                dotPaint.strokeWidth = dotDiameter
-                                dotPaint.color = baseArgb
-                                if (dotsCache.staticCount > 0) {
-                                    nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
-                                }
-                                if (dotsCache.staticEdgeCount > 0) {
-                                    edgeDotPaint.strokeWidth = dotDiameter
-                                    val baseA = (baseArgb ushr 24) and 0xFF
-                                    val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
-                                    edgeDotPaint.color = (edgeA shl 24) or (baseArgb and 0x00FFFFFF)
-                                    nc.drawPoints(dotsCache.staticEdgeCoords, 0, dotsCache.staticEdgeCount, edgeDotPaint)
-                                }
+                    onDrawBehind {
+                        if (w <= 4f || h <= 4f) return@onDrawBehind
 
-                                val tCount = dotsCache.twinkleCount
-                                if (tCount > 0) {
-                                    val tNow = twinkleTimeState.floatValue
-                                    val tX = dotsCache.twinkleX
-                                    val tY = dotsCache.twinkleY
-                                    val tPhase = dotsCache.twinklePhase
-                                    val tSpeed = dotsCache.twinkleSpeed
-                                    val tSpark = dotsCache.twinkleSpark
+                        val phi = renderedPhiState.floatValue
+                        val theta = renderedThetaState.floatValue
+                        val scale = renderedScaleState.floatValue
+                        val preview = previewProgressState.floatValue
+                        val age = revealAgeState.floatValue
+                        val routeAge = routeRevealState.floatValue
+                        val dashPhase = dashPhaseState.floatValue
+                        val _highlightTick = highlightTickState.floatValue
 
-                                    var b0 = bucket0CoordsHolder[0]
-                                    var b1 = bucket1CoordsHolder[0]
-                                    var b2 = bucket2CoordsHolder[0]
-                                    var b3 = bucket3CoordsHolder[0]
-                                    var n0 = 0
-                                    var n1 = 0
-                                    var n2 = 0
-                                    var n3 = 0
+                        val layout = computeGlobeLayout(
+                            w = w,
+                            h = h,
+                            density = this.density,
+                            reservedEndPx = reservedEndPx,
+                            reservedTopPx = reservedTopPx,
+                            reservedBottomPx = reservedBottomPx,
+                            scale = scale,
+                        )
+                        val radius = layout.radius
+                        val cx = layout.cx
+                        val cy = layout.cy
+                        val dotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 6.0f * this.density)
 
-                                    for (i in 0 until tCount) {
-                                        val wave = 0.5f + 0.5f * sin(tNow * tSpeed[i] + tPhase[i])
-                                        when (twinkleBucketIndex(wave, tSpark[i], twinkleStrength)) {
-                                            0 -> {
-                                                if (n0 + 2 > b0.size) {
-                                                    b0 = b0.copyOf(b0.size * 2)
-                                                    bucket0CoordsHolder[0] = b0
+                        val power = (age / REVEAL_SECONDS).coerceIn(0f, 1f)
+                        val intensity = easeOutCubic(power)
+                        val isConnectedNow = connectedRef[0]
+                        val (dotIntensity, _) = effectiveGlobeIntensity(intensity, preview, isConnectedNow)
+                        val markersAlpha = easeOutCubic(routeAge / 0.35f)
+
+                        // Precompute rotation matrix elements once per frame (matches Desktop `globe.rs`)
+                        val sp = sin(phi)
+                        val cp = cos(phi)
+                        val st = sin(theta)
+                        val ct = cos(theta)
+                        val spst = sp * st
+                        val cpst = cp * st
+                        val spct = sp * ct
+                        val cpct = cp * ct
+
+                        drawIntoCanvas { canvas ->
+                            val nc = canvas.nativeCanvas
+
+                            // 2. Cached 2D projection + single batched drawVertices quad mesh on API 28+
+                            //    (with drawPoints fallback on API 24-27).
+                            val pts = points
+                            if (pts.isNotEmpty()) {
+                                val twinkleAllowed = twinkleEnabledRef[0] && animatorsEnabledRef[0] && dotLayers != null
+                                val twinkleStrength = if (twinkleAllowed) dotIntensity else 0f
+                                val useTwinkle = twinkleStrength > 0.001f
+                                dotsCache.updateIfNeeded(
+                                    phi = phi,
+                                    theta = theta,
+                                    radius = radius,
+                                    cx = cx,
+                                    cy = cy,
+                                    sp = sp,
+                                    cp = cp,
+                                    st = st,
+                                    ct = ct,
+                                    spst = spst,
+                                    cpst = cpst,
+                                    spct = spct,
+                                    cpct = cpct,
+                                    points = pts,
+                                    layers = dotLayers,
+                                    useTwinkle = useTwinkle,
+                                    w = w,
+                                    h = h,
+                                    density = this.density,
+                                )
+
+                                val blendedDotArgb = mixColor(activeDotColor, dotIntensity, inactiveDotColor).toArgb()
+                                val meshPaint = dotVerticesPaint
+                                if (meshPaint != null) {
+                                    val dotHalf = dotDiameter * DOT_QUAD_HALF_RATIO
+                                    dotMesh.reset()
+                                    if (!useTwinkle) {
+                                        if (dotsCache.staticCount > 0) {
+                                            dotMesh.addDotsFromPairs(dotsCache.staticCoords, dotsCache.staticCount, dotHalf, blendedDotArgb)
+                                        }
+                                        if (dotsCache.staticEdgeCount > 0) {
+                                            val baseA = (blendedDotArgb ushr 24) and 0xFF
+                                            val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
+                                            val edgeArgb = (edgeA shl 24) or (blendedDotArgb and 0x00FFFFFF)
+                                            dotMesh.addDotsFromPairs(dotsCache.staticEdgeCoords, dotsCache.staticEdgeCount, dotHalf, edgeArgb)
+                                        }
+                                    } else {
+                                        val baseArgb = quietBaseDotArgb(blendedDotArgb, c.isDark, twinkleStrength)
+                                        if (dotsCache.staticCount > 0) {
+                                            dotMesh.addDotsFromPairs(dotsCache.staticCoords, dotsCache.staticCount, dotHalf, baseArgb)
+                                        }
+                                        if (dotsCache.staticEdgeCount > 0) {
+                                            val baseA = (baseArgb ushr 24) and 0xFF
+                                            val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
+                                            val edgeArgb = (edgeA shl 24) or (baseArgb and 0x00FFFFFF)
+                                            dotMesh.addDotsFromPairs(dotsCache.staticEdgeCoords, dotsCache.staticEdgeCount, dotHalf, edgeArgb)
+                                        }
+
+                                        val tCount = dotsCache.twinkleCount
+                                        if (tCount > 0) {
+                                            val tNow = twinkleTimeState.floatValue
+                                            val tX = dotsCache.twinkleX
+                                            val tY = dotsCache.twinkleY
+                                            val tPhase = dotsCache.twinklePhase
+                                            val tSpeed = dotsCache.twinkleSpeed
+                                            val tSpark = dotsCache.twinkleSpark
+                                            val c1 = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 1)
+                                            val c2 = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 2)
+                                            val c3 = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 3)
+                                            val haloArgb = twinkleHaloArgb(blendedDotArgb, c.isDark, twinkleStrength)
+                                            val h2 = dotHalf * 1.12f
+                                            val h3 = dotHalf * 1.22f
+                                            val haloHalf = dotDiameter * 1.95f * DOT_QUAD_HALF_RATIO
+
+                                            for (i in 0 until tCount) {
+                                                val wave = 0.5f + 0.5f * sin(tNow * tSpeed[i] + tPhase[i])
+                                                val tx = tX[i]
+                                                val ty = tY[i]
+                                                when (twinkleBucketIndex(wave, tSpark[i], twinkleStrength)) {
+                                                    0 -> dotMesh.addDot(tx, ty, dotHalf, baseArgb)
+                                                    1 -> dotMesh.addDot(tx, ty, dotHalf, c1)
+                                                    2 -> dotMesh.addDot(tx, ty, h2, c2)
+                                                    else -> {
+                                                        dotMesh.addDot(tx, ty, haloHalf, haloArgb)
+                                                        dotMesh.addDot(tx, ty, h3, c3)
+                                                    }
                                                 }
-                                                b0[n0++] = tX[i]
-                                                b0[n0++] = tY[i]
-                                            }
-                                            1 -> {
-                                                if (n1 + 2 > b1.size) {
-                                                    b1 = b1.copyOf(b1.size * 2)
-                                                    bucket1CoordsHolder[0] = b1
-                                                }
-                                                b1[n1++] = tX[i]
-                                                b1[n1++] = tY[i]
-                                            }
-                                            2 -> {
-                                                if (n2 + 2 > b2.size) {
-                                                    b2 = b2.copyOf(b2.size * 2)
-                                                    bucket2CoordsHolder[0] = b2
-                                                }
-                                                b2[n2++] = tX[i]
-                                                b2[n2++] = tY[i]
-                                            }
-                                            else -> {
-                                                if (n3 + 2 > b3.size) {
-                                                    b3 = b3.copyOf(b3.size * 2)
-                                                    bucket3CoordsHolder[0] = b3
-                                                }
-                                                b3[n3++] = tX[i]
-                                                b3[n3++] = tY[i]
                                             }
                                         }
                                     }
-
-                                    if (n0 > 0) {
-                                        nc.drawPoints(b0, 0, n0, dotPaint)
+                                    dotMesh.draw(nc, meshPaint)
+                                } else if (!useTwinkle) {
+                                    if (dotsCache.staticCount > 0) {
+                                        dotPaint.strokeWidth = dotDiameter
+                                        dotPaint.color = blendedDotArgb
+                                        nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
                                     }
-                                    if (n1 > 0) {
-                                        dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 1)
-                                        nc.drawPoints(b1, 0, n1, dotPaint)
+                                    if (dotsCache.staticEdgeCount > 0) {
+                                        edgeDotPaint.strokeWidth = dotDiameter
+                                        val baseA = (blendedDotArgb ushr 24) and 0xFF
+                                        val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
+                                        edgeDotPaint.color = (edgeA shl 24) or (blendedDotArgb and 0x00FFFFFF)
+                                        nc.drawPoints(dotsCache.staticEdgeCoords, 0, dotsCache.staticEdgeCount, edgeDotPaint)
                                     }
-                                    if (n2 > 0) {
-                                        dotPaint.strokeWidth = dotDiameter * 1.12f
-                                        dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 2)
-                                        nc.drawPoints(b2, 0, n2, dotPaint)
-                                    }
-                                    if (n3 > 0) {
-                                        haloPaint.strokeWidth = dotDiameter * 1.95f
-                                        haloPaint.color = twinkleHaloArgb(blendedDotArgb, c.isDark, twinkleStrength)
-                                        nc.drawPoints(b3, 0, n3, haloPaint)
-
-                                        dotPaint.strokeWidth = dotDiameter * 1.22f
-                                        dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 3)
-                                        nc.drawPoints(b3, 0, n3, dotPaint)
-                                    }
+                                } else {
+                                    val baseArgb = quietBaseDotArgb(blendedDotArgb, c.isDark, twinkleStrength)
                                     dotPaint.strokeWidth = dotDiameter
+                                    dotPaint.color = baseArgb
+                                    if (dotsCache.staticCount > 0) {
+                                        nc.drawPoints(dotsCache.staticCoords, 0, dotsCache.staticCount, dotPaint)
+                                    }
+                                    if (dotsCache.staticEdgeCount > 0) {
+                                        edgeDotPaint.strokeWidth = dotDiameter
+                                        val baseA = (baseArgb ushr 24) and 0xFF
+                                        val edgeA = (baseA * 0.45f).toInt().coerceIn(8, 255)
+                                        edgeDotPaint.color = (edgeA shl 24) or (baseArgb and 0x00FFFFFF)
+                                        nc.drawPoints(dotsCache.staticEdgeCoords, 0, dotsCache.staticEdgeCount, edgeDotPaint)
+                                    }
+
+                                    val tCount = dotsCache.twinkleCount
+                                    if (tCount > 0) {
+                                        val tNow = twinkleTimeState.floatValue
+                                        val tX = dotsCache.twinkleX
+                                        val tY = dotsCache.twinkleY
+                                        val tPhase = dotsCache.twinklePhase
+                                        val tSpeed = dotsCache.twinkleSpeed
+                                        val tSpark = dotsCache.twinkleSpark
+
+                                        var b0 = bucket0CoordsHolder[0]
+                                        var b1 = bucket1CoordsHolder[0]
+                                        var b2 = bucket2CoordsHolder[0]
+                                        var b3 = bucket3CoordsHolder[0]
+                                        var n0 = 0
+                                        var n1 = 0
+                                        var n2 = 0
+                                        var n3 = 0
+
+                                        for (i in 0 until tCount) {
+                                            val wave = 0.5f + 0.5f * sin(tNow * tSpeed[i] + tPhase[i])
+                                            when (twinkleBucketIndex(wave, tSpark[i], twinkleStrength)) {
+                                                0 -> {
+                                                    if (n0 + 2 > b0.size) {
+                                                        b0 = b0.copyOf(b0.size * 2)
+                                                        bucket0CoordsHolder[0] = b0
+                                                    }
+                                                    b0[n0++] = tX[i]
+                                                    b0[n0++] = tY[i]
+                                                }
+                                                1 -> {
+                                                    if (n1 + 2 > b1.size) {
+                                                        b1 = b1.copyOf(b1.size * 2)
+                                                        bucket1CoordsHolder[0] = b1
+                                                    }
+                                                    b1[n1++] = tX[i]
+                                                    b1[n1++] = tY[i]
+                                                }
+                                                2 -> {
+                                                    if (n2 + 2 > b2.size) {
+                                                        b2 = b2.copyOf(b2.size * 2)
+                                                        bucket2CoordsHolder[0] = b2
+                                                    }
+                                                    b2[n2++] = tX[i]
+                                                    b2[n2++] = tY[i]
+                                                }
+                                                else -> {
+                                                    if (n3 + 2 > b3.size) {
+                                                        b3 = b3.copyOf(b3.size * 2)
+                                                        bucket3CoordsHolder[0] = b3
+                                                    }
+                                                    b3[n3++] = tX[i]
+                                                    b3[n3++] = tY[i]
+                                                }
+                                            }
+                                        }
+
+                                        if (n0 > 0) {
+                                            nc.drawPoints(b0, 0, n0, dotPaint)
+                                        }
+                                        if (n1 > 0) {
+                                            dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 1)
+                                            nc.drawPoints(b1, 0, n1, dotPaint)
+                                        }
+                                        if (n2 > 0) {
+                                            dotPaint.strokeWidth = dotDiameter * 1.12f
+                                            dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 2)
+                                            nc.drawPoints(b2, 0, n2, dotPaint)
+                                        }
+                                        if (n3 > 0) {
+                                            haloPaint.strokeWidth = dotDiameter * 1.95f
+                                            haloPaint.color = twinkleHaloArgb(blendedDotArgb, c.isDark, twinkleStrength)
+                                            nc.drawPoints(b3, 0, n3, haloPaint)
+
+                                            dotPaint.strokeWidth = dotDiameter * 1.22f
+                                            dotPaint.color = twinkleBucketArgb(blendedDotArgb, c.isDark, twinkleStrength, 3)
+                                            nc.drawPoints(b3, 0, n3, dotPaint)
+                                        }
+                                        dotPaint.strokeWidth = dotDiameter
+                                    }
                                 }
                             }
-                        }
 
                         // 3. Origin marker (also visible while disconnected / DIRECT mode), plus 3D tunnel arcs & country labels
                         val activeGeom = if (isConnectedNow) geom else displayedGeomHolder[0]
@@ -1219,5 +1341,6 @@ fun QzyriumGlobe(
                     }
                 }
             },
-    )
+        )
+    }
 }
