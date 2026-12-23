@@ -52,6 +52,12 @@ It is the next-generation native successor to the Electron-based [Qzyrium-clash 
 | Crash-safe System Proxy & PAC recovery journal (WinINet / `networksetup` / GNOME & KDE) | ✅ | ⚠️ (can leave stale proxy) |
 | Open source (**GPL-3.0**) & zero Google Play Services required on Android | ✅ | ⚠️ |
 
+### Benchmarks: Classic vs Blazing
+
+<div align="center">
+  <img src=".github/assets/benchmark-en.png" alt="Qzyrium-clash Classic vs Blazing Benchmark" width="100%">
+</div>
+
 ### Supported Platforms
 
 | Platform | Requirements | Distribution |

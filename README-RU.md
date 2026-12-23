@@ -52,6 +52,12 @@
 | Отказоустойчивый журнал восстановления System Proxy и PAC (WinINet / `networksetup` / GNOME и KDE) | ✅ | ⚠️ (может оставлять сломанный прокси) |
 | Открытый исходный код (**GPL-3.0**) и отсутствие Google Play Services на Android | ✅ | ⚠️ |
 
+### Бенчмарки: Classic vs Blazing
+
+<div align="center">
+  <img src=".github/assets/benchmark-ru.png" alt="Сравнение производительности Qzyrium-clash Classic и Blazing" width="100%">
+</div>
+
 ### Поддерживаемые платформы
 
 | Платформа | Требования | Распространение |
