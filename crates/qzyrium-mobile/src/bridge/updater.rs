@@ -114,7 +114,13 @@ fn mirror_geo_file(primary_path: &Path, alt_path: &Path) -> std::io::Result<()> 
             let _ = std::fs::remove_file(&tmp_path);
             return Err(err);
         }
-        let f = std::fs::OpenOptions::new().write(true).open(&tmp_path)?;
+        let f = match std::fs::OpenOptions::new().write(true).open(&tmp_path) {
+            Ok(file) => file,
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(err);
+            }
+        };
         if let Err(err) = f.sync_all() {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(err);

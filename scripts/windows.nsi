@@ -198,7 +198,7 @@ Section
         Exec '"$INSTDIR\${APP_EXE}"'
   !else
     ClearErrors
-    ExecWait '"$INSTDIR\${APP_EXE}" --portable --portable-exe "$EXEPATH"' $0
+    ExecWait '"$INSTDIR\${APP_EXE}" --portable --portable-exe "$EXEPATH" $R0' $0
     IfErrors failed
     SetErrorLevel $0
   !endif
@@ -253,13 +253,12 @@ Section "Uninstall"
   nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
   !insertmacro KillScopedMihomo
   Sleep 500
-  ; Remove TUN helper service via system sc.exe (never execute user-writable $INSTDIR binaries elevated)
+  ; Remove TUN helper service and its data directory in a single elevated PowerShell invocation
+  ; (never execute user-writable $INSTDIR binaries elevated; avoids double UAC and stop/delete race).
   ClearErrors
   ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
   StrCmp $0 "" skip_uninstall_service
-    ExecShellWait "runas" "$SYSDIR\sc.exe" "stop QzyriumTunService"
-    Sleep 500
-    ExecShellWait "runas" "$SYSDIR\sc.exe" "delete QzyriumTunService"
+    ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Stop-Service -Name QzyriumTunService -Force -ErrorAction SilentlyContinue; $$s=Get-Service -Name QzyriumTunService -ErrorAction SilentlyContinue; if($$s){try{$$s.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))}catch{}}; & (Join-Path $$env:SystemRoot 'System32\sc.exe') delete QzyriumTunService | Out-Null; $$d=Join-Path $$env:ProgramData 'Qzyrium\service'; if((Test-Path -LiteralPath $$d) -and -not ((Get-Item -LiteralPath $$d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $$d -Recurse -Force -ErrorAction SilentlyContinue}"`
     Sleep 500
   skip_uninstall_service:
   ClearErrors
