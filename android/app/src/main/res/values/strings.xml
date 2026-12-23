@@ -488,4 +488,8 @@
         <item quantity="one">%1$d line</item>
         <item quantity="other">%1$d lines</item>
     </plurals>
+    <plurals name="backup_restored_profiles">
+        <item quantity="one">Restored backup (%1$d profile)</item>
+        <item quantity="other">Restored backup (%1$d profiles)</item>
+    </plurals>
 </resources>

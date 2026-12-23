@@ -99,18 +99,25 @@ internal fun QzyriumViewModel.applyProxyDelayResults(
                     val existing = this[nodeName] ?: ProxyNodeInfo(name = nodeName)
                     this[nodeName] = existing.copy(delay = delay)
                 }
-                // Propagate fresh positive leaf delays upward to nested groups whose active member
-                // was tested when Mihomo didn't return a positive delay directly for the group.
-                for (group in cur.proxyGroups) {
-                    val curNow = group.now
-                    if (curNow.isBlank()) continue
-                    val direct = results[group.name]
-                    if (direct != null && direct > 0) continue
-                    val leafDelay = results[curNow] ?: this[curNow]?.delay ?: continue
-                    if (leafDelay > 0 && curNow in results) {
-                        val existingGroupNode = this[group.name] ?: ProxyNodeInfo(name = group.name, type = group.type)
-                        this[group.name] = existingGroupNode.copy(delay = leafDelay)
+                // Propagate fresh positive leaf delays upward through multi-level nested groups
+                // when Mihomo didn't return a positive delay directly for the enclosing group.
+                val freshDelays = results.toMutableMap()
+                repeat(cur.proxyGroups.size) {
+                    var changed = false
+                    for (group in cur.proxyGroups) {
+                        val curNow = group.now
+                        if (curNow.isBlank()) continue
+                        val existingFresh = freshDelays[group.name]
+                        if (existingFresh != null && existingFresh > 0) continue
+                        val leafDelay = freshDelays[curNow] ?: continue
+                        if (leafDelay > 0) {
+                            val existingGroupNode = this[group.name] ?: ProxyNodeInfo(name = group.name, type = group.type)
+                            this[group.name] = existingGroupNode.copy(delay = leafDelay)
+                            freshDelays[group.name] = leafDelay
+                            changed = true
+                        }
                     }
+                    if (!changed) return@apply
                 }
             }
         }

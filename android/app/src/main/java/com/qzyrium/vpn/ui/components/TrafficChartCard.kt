@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -152,12 +153,18 @@ fun LiveTrafficChartCard(
     val maxUp = remember(samples) { samples.maxOfOrNull { it.up } ?: 0L }
     val rawMax = maxOf(maxDown, maxUp)
     val scaleMax = remember(rawMax) { dynamicSpeedCeiling(rawMax) }
-    val animatedScale by animateFloatAsState(
+    val animatedScaleState = animateFloatAsState(
         targetValue = scaleMax.toFloat(),
         animationSpec = tween(durationMillis = 220),
         label = "trafficScaleMax",
     )
-    val plotScaleMax = animatedScale.roundToLong().coerceAtLeast(1L)
+    val density = LocalDensity.current
+    val fillPath = remember { Path() }
+    val linePath = remember { Path() }
+    val strokeW = with(density) { 1.8.dp.toPx() }
+    val lineStroke = remember(strokeW) {
+        Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
     val peakLabel = remember(scaleMax, isRu) {
         if (scaleMax > 0L) formatAxisSpeed(scaleMax, isRu) else "—"
     }
@@ -218,44 +225,59 @@ fun LiveTrafficChartCard(
 
                 if (samples.isEmpty()) return@Canvas
 
-                val downVals = samples.map { it.down }
-                val upVals = samples.map { it.up }
-                val downPts = seriesPoints(downVals, VpnIpcClient.TRAFFIC_HISTORY_CAPACITY, plotScaleMax, 0f, yTop, w, h)
-                val upPts = seriesPoints(upVals, VpnIpcClient.TRAFFIC_HISTORY_CAPACITY, plotScaleMax, 0f, yTop, w, h)
-
-                val strokeW = 1.8.dp.toPx()
+                val plotScaleMax = animatedScaleState.value.roundToLong().coerceAtLeast(1L)
+                val denom = plotScaleMax.toDouble()
+                val slots = VpnIpcClient.TRAFFIC_HISTORY_CAPACITY.coerceAtLeast(2)
+                val startIdx = (samples.size - slots).coerceAtLeast(0)
+                val count = samples.size - startIdx
+                val dx = w / (slots - 1).toFloat()
+                val offset = slots - count
                 val dotR = 2.6.dp.toPx()
 
-                fun drawSeries(pts: List<Pair<Float, Float>>, peak: Long, color: Color, fillAlpha: Float) {
-                    if (pts.isEmpty()) return
-                    if (pts.size >= 2) {
+                fun drawSeries(isDown: Boolean, peak: Long, color: Color, fillAlpha: Float) {
+                    if (count == 0) return
+                    val firstRaw = samples[startIdx].let { if (isDown) it.down else it.up }
+                    val firstX = offset * dx
+                    val firstY = yTop + h * (1f - (firstRaw.toDouble() / denom).coerceIn(0.0, 1.0).toFloat())
+                    var lastX = firstX
+                    var lastY = firstY
+
+                    if (count >= 2) {
                         if (peak > 0L && fillAlpha > 0f) {
-                            val fillPath = Path().apply {
-                                moveTo(pts.first().first, yBot)
-                                for (pt in pts) lineTo(pt.first, pt.second)
-                                lineTo(pts.last().first, yBot)
-                                close()
+                            fillPath.reset()
+                            fillPath.moveTo(firstX, yBot)
+                            fillPath.lineTo(firstX, firstY)
+                            for (i in 1 until count) {
+                                val s = samples[startIdx + i]
+                                val raw = if (isDown) s.down else s.up
+                                val x = (offset + i) * dx
+                                val y = yTop + h * (1f - (raw.toDouble() / denom).coerceIn(0.0, 1.0).toFloat())
+                                fillPath.lineTo(x, y)
+                                lastX = x
+                                lastY = y
                             }
+                            fillPath.lineTo(lastX, yBot)
+                            fillPath.close()
                             drawPath(fillPath, color = color.copy(alpha = fillAlpha))
                         }
-                        val linePath = Path().apply {
-                            moveTo(pts.first().first, pts.first().second)
-                            for (i in 1 until pts.size) {
-                                lineTo(pts[i].first, pts[i].second)
-                            }
+                        linePath.reset()
+                        linePath.moveTo(firstX, firstY)
+                        for (i in 1 until count) {
+                            val s = samples[startIdx + i]
+                            val raw = if (isDown) s.down else s.up
+                            val x = (offset + i) * dx
+                            val y = yTop + h * (1f - (raw.toDouble() / denom).coerceIn(0.0, 1.0).toFloat())
+                            linePath.lineTo(x, y)
+                            lastX = x
+                            lastY = y
                         }
-                        drawPath(
-                            path = linePath,
-                            color = color,
-                            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                        )
+                        drawPath(path = linePath, color = color, style = lineStroke)
                     }
-                    val last = pts.last()
-                    drawCircle(color = color, radius = dotR, center = Offset(last.first, last.second))
+                    drawCircle(color = color, radius = dotR, center = Offset(lastX, lastY))
                 }
 
-                drawSeries(upPts, maxUp, upColor, fillAlpha = if (c.isDark) 0.14f else 0.10f)
-                drawSeries(downPts, maxDown, downColor, fillAlpha = if (c.isDark) 0.20f else 0.14f)
+                drawSeries(isDown = false, maxUp, upColor, fillAlpha = if (c.isDark) 0.14f else 0.10f)
+                drawSeries(isDown = true, maxDown, downColor, fillAlpha = if (c.isDark) 0.20f else 0.14f)
             }
 
             if (midLabel.isNotEmpty()) {

@@ -307,6 +307,7 @@ internal fun QzyriumViewModel.startDashboardGlobePolling(staggerInitial: Boolean
                     lastPollSignature = sig
                     globeUnchangedPolls.set(0)
                     recomputeGlobeLocations(liveConnectionChains = chains)
+                    globeResolveJob?.join()
                     0
                 }
                 // One-shot per VPN session latency probe for active exit nodes lacking recorded history.

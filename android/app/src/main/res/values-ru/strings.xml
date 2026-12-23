@@ -503,4 +503,10 @@
         <item quantity="many">%1$d строк</item>
         <item quantity="other">%1$d строк</item>
     </plurals>
+    <plurals name="backup_restored_profiles">
+        <item quantity="one">Резервная копия восстановлена (%1$d профиль)</item>
+        <item quantity="few">Резервная копия восстановлена (%1$d профиля)</item>
+        <item quantity="many">Резервная копия восстановлена (%1$d профилей)</item>
+        <item quantity="other">Резервная копия восстановлена (%1$d профилей)</item>
+    </plurals>
 </resources>

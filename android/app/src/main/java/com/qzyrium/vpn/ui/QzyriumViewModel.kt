@@ -1001,6 +1001,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         proxySelectJobs.values.forEach { it.cancel() }
         proxySelectJobs.clear()
         cancelAllDelayTests()
+        proxyDelayRunner.close()
         settingsCoalescer.flushPendingReloadNow()
         VpnIpcClient.unbind(getApplication())
         clearPendingBackup()

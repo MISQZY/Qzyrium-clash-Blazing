@@ -10,6 +10,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -25,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -61,6 +64,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -68,6 +72,7 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.ui.theme.mixColor
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -423,16 +428,38 @@ fun DesktopPowerButton(
     val hoverBorder = accent.copy(alpha = 0.55f)
 
     val motion = remember { PowerButtonMotionState() }
+    val switchingRef = remember { BooleanArray(1) }
+    val animatorsEnabledState = remember {
+        mutableStateOf(powerAnimatorsEnabled(context.applicationContext))
+    }
+    val tvOrbitActiveUntilMs = remember { mutableLongStateOf(0L) }
     val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
     val hoverTState = remember { mutableFloatStateOf(0f) }
     val pressTState = remember { mutableFloatStateOf(0f) }
     val rimAngleState = remember { mutableFloatStateOf(POWER_REST_ARC_ANGLE) }
 
     val interactionActive = !switching && (focusedState.value || pointerHoveredState.value || pointerPressedState.value || keyPressedState.value)
-    motion.active = interactionActive
-    motion.pressed = !switching && (pointerPressedState.value || keyPressedState.value)
-    if (!interactionActive) {
-        motion.targetAngle = POWER_REST_ARC_ANGLE
+    SideEffect {
+        switchingRef[0] = switching
+        motion.active = interactionActive
+        motion.pressed = !switching && (pointerPressedState.value || keyPressedState.value)
+        if (!interactionActive) {
+            motion.targetAngle = POWER_REST_ARC_ANGLE
+        }
+        if (switching) {
+            tvOrbitActiveUntilMs.longValue = 0L
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val appCtx = context.applicationContext
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                animatorsEnabledState.value = powerAnimatorsEnabled(appCtx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(interactionActive, onInteractionPreviewChanged) {
@@ -449,16 +476,26 @@ fun DesktopPowerButton(
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNanos = 0L
+            var wasTvOrbiting = false
             while (true) {
-                val animAllowed = powerAnimatorsEnabled(context.applicationContext)
+                val animAllowed = animatorsEnabledState.value
+                val isSwitching = switchingRef[0]
+                val nowUptime = SystemClock.uptimeMillis()
                 val tvFocusOrbiting = animAllowed &&
-                    !switching &&
+                    !isSwitching &&
                     focusedState.value &&
                     !pointerHoveredState.value &&
-                    !pointerPressedState.value
-                val needsFrame = tvFocusOrbiting ||
+                    !pointerPressedState.value &&
+                    nowUptime < tvOrbitActiveUntilMs.longValue
+                if (wasTvOrbiting && !tvFocusOrbiting && !pointerHoveredState.value && !pointerPressedState.value) {
+                    motion.targetAngle = POWER_REST_ARC_ANGLE
+                }
+                wasTvOrbiting = tvFocusOrbiting
+                val hoverOrPressSettling =
                     abs((if (motion.active) 1f else 0f) - motion.hoverT) > 0.003f ||
-                    abs((if (motion.pressed) 1f else 0f) - motion.pressT) > 0.003f ||
+                    abs((if (motion.pressed) 1f else 0f) - motion.pressT) > 0.003f
+                val needsFrame = tvFocusOrbiting ||
+                    hoverOrPressSettling ||
                     abs(wrapAngleDiff(motion.targetAngle - motion.rimAngle)) > 0.004f
                 if (!needsFrame) {
                     lastNanos = 0L
@@ -475,6 +512,9 @@ fun DesktopPowerButton(
                     hoverTState.floatValue = motion.hoverT
                     pressTState.floatValue = motion.pressT
                     rimAngleState.floatValue = motion.rimAngle
+                }
+                if (tvFocusOrbiting && !hoverOrPressSettling) {
+                    delay(33L)
                 }
             }
         }
@@ -892,6 +932,9 @@ fun DesktopPowerButton(
                             KeyEventType.KeyDown -> {
                                 if (!keyPressedState.value) {
                                     keyPressedState.value = true
+                                    if (focusedState.value) {
+                                        tvOrbitActiveUntilMs.longValue = SystemClock.uptimeMillis() + 12_000L
+                                    }
                                     wakeChannel.trySend(Unit)
                                 }
                             }
@@ -907,8 +950,12 @@ fun DesktopPowerButton(
                 }
                 .onFocusChanged { focusState ->
                     val focused = focusState.isFocused || focusState.hasFocus
+                    val gainedFocus = focused && !focusedState.value
                     focusedState.value = focused
-                    if (!focused) {
+                    if (gainedFocus) {
+                        tvOrbitActiveUntilMs.longValue = SystemClock.uptimeMillis() + 12_000L
+                    } else if (!focused) {
+                        tvOrbitActiveUntilMs.longValue = 0L
                         keyPressedState.value = false
                     }
                     wakeChannel.trySend(Unit)

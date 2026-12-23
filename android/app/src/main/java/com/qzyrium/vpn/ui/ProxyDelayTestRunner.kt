@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -132,6 +133,10 @@ internal class BoundedProxyDelayRunner(
     private val gate = Semaphore(maxConcurrency.coerceIn(1, 32))
     private val sharedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val inFlight = ConcurrentHashMap<DelayProbeKey, InFlightProbe>()
+
+    fun close() {
+        sharedScope.cancel()
+    }
 
     suspend fun runProbes(
         uniqueProbes: List<DelayProbeKey>,

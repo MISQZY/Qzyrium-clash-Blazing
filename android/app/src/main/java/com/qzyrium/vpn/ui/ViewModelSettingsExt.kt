@@ -11,6 +11,7 @@ import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.NormalizedCropRect
 import com.qzyrium.vpn.core.SafeImageLoader
+import com.qzyrium.vpn.core.localizedContext
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.isActive
@@ -252,12 +253,12 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String, password: Str
                 if (!_uiState.value.vpn.state.isActive) {
                     apiClient.port = settings.controllerPort
                 }
-                val restoredRu = settings.language.startsWith("ru", ignoreCase = true)
-                val restoredMsg = if (restoredRu) {
-                    "Резервная копия восстановлена ($count)"
-                } else {
-                    "Restored backup ($count profiles)"
-                }
+                val restoredCtx = localizedContext(getApplication(), settings.language)
+                val restoredMsg = restoredCtx.resources.getQuantityString(
+                    R.plurals.backup_restored_profiles,
+                    count,
+                    count,
+                )
                 clearLiveBackgroundBlur()
                 _uiState.update {
                     it.copy(

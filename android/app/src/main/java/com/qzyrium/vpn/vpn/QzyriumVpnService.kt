@@ -1385,6 +1385,14 @@ class QzyriumVpnService : VpnService() {
                             if (err is CancellationException) throw err
                             activeTunEngineName = ""
                             stopProtectServerLocked()
+                            synchronized(tunLock) {
+                                runCatching { vpnInterface?.close() }
+                                vpnInterface = null
+                                activeTunIpv6 = false
+                                activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+                                activeTunSplitTunnelPackages = emptySet()
+                                activeTunExcludeSelf = true
+                            }
                             appendLog(
                                 "warning",
                                 "Direct Mihomo TUN restart failed (${err?.message}); falling back to HevTunBridge",

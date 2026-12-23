@@ -211,7 +211,7 @@ internal fun DesktopControlPanelBody(
                 state = slice.vpnState,
                 onClick = onToggleVpn,
                 size = if (compact) 110.dp else 132.dp,
-                modifier = Modifier.focusRequester(powerFocusRequester),
+                focusRequester = powerFocusRequester,
                 onInteractionPreviewChanged = onPowerPreviewChanged,
             )
 
