@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -49,8 +50,8 @@ import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.normalizeGlobeRouteColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -389,16 +390,25 @@ fun QzyriumGlobe(
                 }
 
                 // Pace idle twinkle (120ms normal / 240ms Battery Saver) and TV auto-rotation
+                // using a wakeable wait so touch/zoom events respond immediately with zero delay stall.
                 if (!cameraMoving && !revealing && !previewAnimating && !highlightAnimating) {
-                    if (isAuto) {
-                        delay(32L)
+                    val sleepMs = if (isAuto) {
+                        32L
                     } else if (twinkleLoopActive) {
                         val nowMs = SystemClock.elapsedRealtime()
                         if (nowMs - powerSaveCache[0] >= 10_000L || powerSaveCache[0] == 0L) {
                             powerSaveCache[0] = nowMs
                             powerSaveCache[1] = if (powerManager?.isPowerSaveMode == true) 1L else 0L
                         }
-                        delay(androidTwinkleDelayMs(powerSaveCache[1] != 0L))
+                        androidTwinkleDelayMs(powerSaveCache[1] != 0L)
+                    } else {
+                        0L
+                    }
+                    if (sleepMs > 0L) {
+                        while (wakeChannel.tryReceive().isSuccess) {
+                            // Drain stale wake tokens before sleeping
+                        }
+                        withTimeoutOrNull(sleepMs) { wakeChannel.receive() }
                     }
                 }
 
@@ -547,17 +557,23 @@ fun QzyriumGlobe(
                         physics.velTheta = 0f
                         var changed = false
                         val zoom = event.calculateZoom()
-                        if (zoom.isFinite() && abs(zoom - 1f) > 0.002f) {
-                            physics.targetScale = applyPinchZoomScale(physics.targetScale, zoom)
+                        if (zoom.isFinite() && abs(zoom - 1f) > 1e-4f) {
+                            val nextScale = applyPinchZoomScale(physics.targetScale, zoom)
+                            physics.targetScale = nextScale
+                            renderedScaleState.floatValue = nextScale
                             changed = true
                         }
                         val pan = event.calculatePan()
                         if (pan.x.isFinite() && pan.y.isFinite() && hypot(pan.x, pan.y) > 0.1f) {
                             val zoomFactor = renderedScaleState.floatValue.coerceAtLeast(MIN_GLOBE_SCALE)
-                            val sens = 0.0058f / zoomFactor
-                            physics.targetPhi += (pan.x / density) * sens
-                            physics.targetTheta = (physics.targetTheta + (pan.y / density) * sens)
+                            val sens = 0.0064f / zoomFactor
+                            val nextPhi = physics.targetPhi + (pan.x / density) * sens
+                            val nextTheta = (physics.targetTheta + (pan.y / density) * sens)
                                 .coerceIn(-MAX_THETA, MAX_THETA)
+                            physics.targetPhi = nextPhi
+                            physics.targetTheta = nextTheta
+                            renderedPhiState.floatValue = nextPhi
+                            renderedThetaState.floatValue = nextTheta
                             changed = true
                         }
                         if (changed) {
@@ -577,14 +593,18 @@ fun QzyriumGlobe(
                         }
                         if (startedDrag && stepDist > 0.1f) {
                             val now = System.nanoTime()
-                            val dt = ((now - physics.lastDragNanos) / 1_000_000_000f).coerceAtLeast(0.004f)
+                            val dt = ((now - physics.lastDragNanos) / 1_000_000_000f).coerceIn(0.008f, 0.05f)
                             val zoomFactor = renderedScaleState.floatValue.coerceAtLeast(MIN_GLOBE_SCALE)
-                            val sens = 0.0058f / zoomFactor
+                            val sens = 0.0064f / zoomFactor
                             val maxVel = 8.0f / zoomFactor
                             val dPhi = (pan.x / density) * sens
                             val dTheta = (pan.y / density) * sens
-                            physics.targetPhi += dPhi
-                            physics.targetTheta = (physics.targetTheta + dTheta).coerceIn(-MAX_THETA, MAX_THETA)
+                            val nextPhi = physics.targetPhi + dPhi
+                            val nextTheta = (physics.targetTheta + dTheta).coerceIn(-MAX_THETA, MAX_THETA)
+                            physics.targetPhi = nextPhi
+                            physics.targetTheta = nextTheta
+                            renderedPhiState.floatValue = nextPhi
+                            renderedThetaState.floatValue = nextTheta
 
                             val instVp = (dPhi / dt).coerceIn(-maxVel, maxVel)
                             val instVt = (dTheta / dt).coerceIn(-maxVel, maxVel)
@@ -683,6 +703,7 @@ fun QzyriumGlobe(
         modifier = modifier
             .clipToBounds()
             .then(gestureMod)
+            .graphicsLayer {}
             .drawWithCache {
                 val w = size.width
                 val h = size.height
@@ -770,10 +791,18 @@ fun QzyriumGlobe(
                             }
                         }
 
-                        // 1. Direct crisp vector sphere + rim (razor sharp at 3.2x zoom, 0 Bitmap churn)
-                        nc.drawCircle(cx, cy, radius, sphereFillPaint)
-                        sphereRimPaint.color = if (isConnectedNow || preview > 0.15f) rimActiveArgb else rimInactiveArgb
-                        nc.drawCircle(cx, cy, radius, sphereRimPaint)
+                        // 1. Direct crisp vector sphere + rim (razor sharp at 4.5x zoom, 0 Bitmap churn).
+                        //    When all 4 viewport corners lie inside the sphere, fill via fast rect and skip off-screen rim.
+                        val farX = maxOf(cx, w - cx)
+                        val farY = maxOf(cy, h - cy)
+                        val innerR = radius - 2f
+                        if (innerR > 0f && farX * farX + farY * farY < innerR * innerR) {
+                            nc.drawRect(0f, 0f, w, h, sphereFillPaint)
+                        } else {
+                            nc.drawCircle(cx, cy, radius, sphereFillPaint)
+                            sphereRimPaint.color = if (isConnectedNow || preview > 0.15f) rimActiveArgb else rimInactiveArgb
+                            nc.drawCircle(cx, cy, radius, sphereRimPaint)
+                        }
 
                         // 2. Cached 2D projection + batched drawPoints for static land, soft-faded edge dots,
                         //    and up to 4 tiny zero-alloc intensity-bucketed drawPoints calls for living-city lights.

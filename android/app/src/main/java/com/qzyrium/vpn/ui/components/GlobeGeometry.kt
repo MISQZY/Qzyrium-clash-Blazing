@@ -109,7 +109,7 @@ internal const val DEFAULT_PHI = -1.95f
 internal const val DEFAULT_THETA = 0.55f
 internal const val DEFAULT_GLOBE_SCALE = 1.0f
 internal const val MIN_GLOBE_SCALE = 0.65f
-internal const val MAX_GLOBE_SCALE = 3.2f
+internal const val MAX_GLOBE_SCALE = 4.5f
 internal const val INERTIA_FRICTION = 3.2f
 internal const val CAMERA_LERP_SPEED = 22.0f
 internal const val SCALE_LERP_SPEED = 16.0f
@@ -165,15 +165,15 @@ internal fun computeScrollZoomScale(currentScale: Float, scrollDeltaY: Float): F
 }
 
 internal fun nextDoubleTapZoomScale(currentScale: Float): Float = when {
-    currentScale < 1.6f -> 2.0f
-    currentScale < 2.8f -> MAX_GLOBE_SCALE
+    currentScale < 1.8f -> 2.2f
+    currentScale < 3.6f -> MAX_GLOBE_SCALE
     else -> DEFAULT_GLOBE_SCALE
 }
 
 internal fun applyPinchZoomScale(currentScale: Float, rawZoom: Float): Float {
     val clamped = currentScale.coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
-    if (!rawZoom.isFinite() || rawZoom <= 0f || abs(rawZoom - 1f) <= 0.002f) return clamped
-    val gain = rawZoom.pow(1.25f)
+    if (!rawZoom.isFinite() || rawZoom <= 0f || abs(rawZoom - 1f) <= 1e-4f) return clamped
+    val gain = rawZoom.pow(1.35f)
     return (clamped * gain).coerceIn(MIN_GLOBE_SCALE, MAX_GLOBE_SCALE)
 }
 

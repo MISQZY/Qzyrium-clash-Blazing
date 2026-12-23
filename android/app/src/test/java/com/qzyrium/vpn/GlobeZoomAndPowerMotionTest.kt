@@ -136,20 +136,21 @@ class GlobeZoomAndPowerMotionTest {
         assertEquals(MIN_GLOBE_SCALE, computeScrollZoomScale(MIN_GLOBE_SCALE, 5f), 1e-4f)
         assertEquals(DEFAULT_GLOBE_SCALE, computeScrollZoomScale(DEFAULT_GLOBE_SCALE, Float.NaN), 1e-4f)
 
-        // Double-tap cycles 1.0 -> 2.0 -> MAX_GLOBE_SCALE (3.2) -> 1.0.
+        // Double-tap cycles 1.0 -> 2.2 -> MAX_GLOBE_SCALE (4.5) -> 1.0.
         val step1 = nextDoubleTapZoomScale(DEFAULT_GLOBE_SCALE)
-        assertEquals(2.0f, step1, 1e-4f)
+        assertEquals(2.2f, step1, 1e-4f)
         val step2 = nextDoubleTapZoomScale(step1)
         assertEquals(MAX_GLOBE_SCALE, step2, 1e-4f)
         val step3 = nextDoubleTapZoomScale(step2)
         assertEquals(DEFAULT_GLOBE_SCALE, step3, 1e-4f)
 
-        // Pinch zoom applies 1.25x ergonomic gain and clamps cleanly.
+        // Pinch zoom applies 1.35x ergonomic gain with fine deadzone and clamps cleanly.
         val pinched = applyPinchZoomScale(DEFAULT_GLOBE_SCALE, 1.5f)
         assertTrue(pinched > 1.5f && pinched < MAX_GLOBE_SCALE)
-        assertEquals(MAX_GLOBE_SCALE, applyPinchZoomScale(2.5f, 3.0f), 1e-4f)
+        assertEquals(MAX_GLOBE_SCALE, applyPinchZoomScale(3.5f, 3.0f), 1e-4f)
         assertEquals(MIN_GLOBE_SCALE, applyPinchZoomScale(0.8f, 0.2f), 1e-4f)
-        assertEquals(DEFAULT_GLOBE_SCALE, applyPinchZoomScale(DEFAULT_GLOBE_SCALE, 1.001f), 1e-4f)
+        assertTrue(applyPinchZoomScale(DEFAULT_GLOBE_SCALE, 1.001f) > DEFAULT_GLOBE_SCALE)
+        assertEquals(DEFAULT_GLOBE_SCALE, applyPinchZoomScale(DEFAULT_GLOBE_SCALE, 1.00005f), 1e-4f)
         assertEquals(DEFAULT_GLOBE_SCALE, applyPinchZoomScale(DEFAULT_GLOBE_SCALE, Float.NaN), 1e-4f)
     }
 }
