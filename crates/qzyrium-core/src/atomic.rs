@@ -48,6 +48,28 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(digest(&SHA256, bytes).as_ref())
 }
 
+/// Stream a reader up to `max_bytes` and compute its lowercase hex-encoded SHA-256 digest.
+pub fn sha256_reader_capped<R: Read>(reader: R, max_bytes: u64) -> Result<String> {
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    let mut hasher = DigestContext::new(&SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = limited
+            .read(&mut buf)
+            .context("Failed to read stream for SHA-256 hashing")?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            bail!("Input exceeds {max_bytes} byte limit");
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finish().as_ref()))
+}
+
 /// Stream a file and compute its lowercase hex-encoded SHA-256 digest.
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)
@@ -513,5 +535,15 @@ mod tests {
         write_atomic_checked(&target, br#"{"good":3}"#, true, is_json).unwrap();
         assert_eq!(fs::read(&target).unwrap(), br#"{"good":3}"#);
         assert_eq!(fs::read(&bak).unwrap(), br#"{"good":2}"#);
+    }
+
+    #[test]
+    fn sha256_reader_capped_enforces_exact_boundary() {
+        let data = b"hello world";
+        assert_eq!(
+            sha256_reader_capped(std::io::Cursor::new(data), data.len() as u64).unwrap(),
+            sha256_hex(data)
+        );
+        assert!(sha256_reader_capped(std::io::Cursor::new(data), (data.len() - 1) as u64).is_err());
     }
 }

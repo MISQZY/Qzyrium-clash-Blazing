@@ -188,15 +188,15 @@ pub fn convert_subscription_with_options(
 
 fn decode_header_text(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some(b64) = trimmed
+    let decoded = if let Some(b64) = trimmed
         .strip_prefix("base64:")
         .or_else(|| trimmed.strip_prefix("BASE64:"))
     {
-        if let Some(decoded) = decode_base64(b64) {
-            return decoded.trim().to_string();
-        }
-    }
-    decode_url(trimmed)
+        decode_base64(b64).unwrap_or_else(|| decode_url(trimmed))
+    } else {
+        decode_url(trimmed)
+    };
+    decoded
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .collect::<String>()

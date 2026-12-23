@@ -86,7 +86,7 @@ pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
                     if s.bytes().any(|b| b < 0x20 || b == 0x7F) {
                         clean_log_message(s)
                     } else {
-                        s.to_string()
+                        s.trim_end().to_string()
                     }
                 })
                 .unwrap_or_else(|| text.to_string());
@@ -110,7 +110,10 @@ pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
         let cleaned_unquoted = if unquoted.bytes().any(|b| b < 0x20 || b == 0x7F) {
             clean_log_message(&unquoted)
         } else {
-            unquoted
+            let trimmed_len = unquoted.trim_end().len();
+            let mut s = unquoted;
+            s.truncate(trimmed_len);
+            s
         };
         return (level, cleaned_unquoted);
     }

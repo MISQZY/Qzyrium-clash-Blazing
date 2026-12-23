@@ -35,6 +35,8 @@ pub fn logo_cache_path(url: &str, logos_dir: &Path) -> PathBuf {
 pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
     static RE_EVENT_HANDLER: OnceLock<regex::Regex> = OnceLock::new();
     static RE_HREF: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_URL_FUNC: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_CSS_UNSAFE: OnceLock<regex::Regex> = OnceLock::new();
 
     if bytes.is_empty() {
         bail!("Empty SVG payload");
@@ -43,9 +45,7 @@ pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
     let lower = text.to_ascii_lowercase();
     if !lower.contains("<svg")
         || lower.contains("<script")
-        || lower.contains("<style")
         || lower.contains("@import")
-        || lower.contains("url(")
         || lower.contains("javascript:")
         || lower.contains("<foreignobject")
         || lower.contains("<use")
@@ -65,6 +65,39 @@ pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
         || lower.contains("data:")
     {
         bail!("Rejected unsafe SVG payload");
+    }
+    let re_css_unsafe = RE_CSS_UNSAFE.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:expression\s*\(|behavior\s*:|-moz-binding\s*:)").unwrap()
+    });
+    if re_css_unsafe.is_match(&lower) {
+        bail!("Rejected unsafe SVG payload");
+    }
+    // Allow internal fragment-only `url(#id)` references (gradients, masks, clip-paths)
+    // while rejecting any external/scheme/unclosed `url(...)`.
+    let re_url_func = RE_URL_FUNC.get_or_init(|| regex::Regex::new(r"(?i)\burl\s*\(").unwrap());
+    for m in re_url_func.find_iter(&lower) {
+        let rest = &lower[m.end()..];
+        let Some(close_idx) = rest.find(')') else {
+            bail!("Rejected unsafe SVG payload");
+        };
+        let mut arg = rest[..close_idx].trim();
+        if let Some(stripped) = arg
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| arg.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        {
+            arg = stripped.trim();
+        }
+        let Some(frag) = arg.strip_prefix('#') else {
+            bail!("Rejected unsafe SVG payload");
+        };
+        if frag.is_empty()
+            || !frag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+        {
+            bail!("Rejected unsafe SVG payload");
+        }
     }
     let re_event = RE_EVENT_HANDLER
         .get_or_init(|| regex::Regex::new(r"(?i)\b(?:on[a-z]+|src)\s*=").unwrap());
@@ -198,6 +231,12 @@ mod tests {
             r#"<svg onmouseover = "alert(1)"><rect width="10" height="10"/></svg>"#,
             r#"<svg><a href = "https://evil.example">x</a></svg>"#,
             r#"<svg><feImage result="data:image/png;base64,AAAA"/></svg>"#,
+            r#"<svg><style>@import url(https://evil.example/x.css);</style></svg>"#,
+            r#"<svg><rect fill="url(https://evil.example/grad.svg#g)"/></svg>"#,
+            r#"<svg><rect fill="url(javascript:alert(1))"/></svg>"#,
+            r#"<svg><rect fill="url(#broken"/></svg>"#,
+            r#"<svg><style>.a{width:expression(alert(1))}</style></svg>"#,
+            r#"<svg><script>alert(1)</script></svg>"#,
         ] {
             assert!(
                 validate_logo_payload(bad.as_bytes(), true).is_err(),
@@ -208,6 +247,10 @@ mod tests {
                 "expected SVG to be rejected via content sniffing (hint=false): {bad}"
             );
         }
+
+        let figma_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>.cls-1{fill:#fff;}</style><defs><linearGradient id="paint0_linear"><stop offset="0" stop-color="#000"/></linearGradient><clipPath id="clip0"><rect width="24" height="24"/></clipPath></defs><g clip-path="url(#clip0)"><path class="cls-1" fill="url(#paint0_linear)" d="M0 0h24v24H0z"/></g></svg>"##;
+        assert!(validate_logo_payload(figma_svg, true).is_ok());
+        assert!(validate_logo_payload(figma_svg, false).is_ok());
     }
 
     #[tokio::test]

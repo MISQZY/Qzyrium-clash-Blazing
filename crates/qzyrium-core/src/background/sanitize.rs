@@ -144,7 +144,7 @@ pub fn sanitize_background_image_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub(super) fn read_local_background_bytes(source: &Path) -> Result<Vec<u8>> {
-    let meta = std::fs::metadata(source).context("Background image file not accessible")?;
+    let meta = std::fs::symlink_metadata(source).context("Background image file not accessible")?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         bail!("Selected background path is not a regular file");
     }

@@ -51,7 +51,7 @@ pub fn render_custom_pac_script(template: &str, host: &str, port: u16) -> Result
     {
         bail!("PAC host contains invalid characters");
     }
-    let formatted_host = if trimmed_host.contains(':') && !trimmed_host.starts_with('[') {
+    let formatted_host = if trimmed_host.contains(':') {
         format!("[{trimmed_host}]")
     } else {
         trimmed_host.to_string()
@@ -62,8 +62,10 @@ pub fn render_custom_pac_script(template: &str, host: &str, port: u16) -> Result
         .replace("{{port}}", &port_str)
         .replace("%mixed-port%", &port_str);
     let re = RE_FIND_PROXY.get_or_init(|| {
-        regex::Regex::new(r"(?m)^\s*function\s+FindProxyForURL\s*\(")
-            .expect("valid FindProxyForURL regex")
+        regex::Regex::new(
+            r"(?m)(?:^|[\s;{}])(?:function\s+FindProxyForURL\s*\(|(?:(?:var|let|const)\s+)?FindProxyForURL\s*=\s*function\s*\()",
+        )
+        .expect("valid FindProxyForURL regex")
     });
     if !re.is_match(&rendered) {
         bail!("Custom PAC script must define FindProxyForURL(url, host)");
@@ -92,5 +94,17 @@ mod tests {
         .unwrap()
         .contains("127.0.0.1:7895"));
         assert!(render_custom_pac_script("function nope() {}", "127.0.0.1", 7895).is_err());
+        assert!(render_custom_pac_script(
+            r#"var p="PROXY {{host}}:{{port}}"; function FindProxyForURL(url,host){return p;}"#,
+            "127.0.0.1",
+            7895
+        )
+        .is_ok());
+        assert!(render_custom_pac_script(
+            r#"var FindProxyForURL = function(url, host) { return "PROXY {{host}}:{{port}}"; };"#,
+            "127.0.0.1",
+            7895
+        )
+        .is_ok());
     }
 }

@@ -443,7 +443,11 @@ pub(super) fn match_error_kind(trimmed: &str) -> Option<MatchKind<'_>> {
         "User cancelled UAC or failed to launch qzyrium-service installer" => {
             Some("errUacCancelled")
         }
-        "delayTestUrl must start with http:// or https://" => Some("errDelayUrlScheme"),
+        "delayTestUrl must start with http:// or https://"
+        | "delayTestUrl must be a valid URL"
+        | "delayTestUrl must be a valid http:// or https:// URL without credentials" => {
+            Some("errDelayUrlScheme")
+        }
         "controllerSecret must be between 1 and 256 characters" => Some("errControllerSecretLen"),
         "controllerSecret contains invalid control characters" => Some("errControllerSecretChars"),
         "sysProxy.host contains invalid characters" => Some("errSysProxyHostInvalid"),

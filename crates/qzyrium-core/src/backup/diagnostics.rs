@@ -99,6 +99,44 @@ pub fn redact_diagnostic_text(input: &str) -> String {
     out
 }
 
+fn write_redacted_log_entry_with_limit<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
+    filename: &str,
+    options: SimpleFileOptions,
+    logs: &[LogMessage],
+    max_bytes: usize,
+) -> Result<()> {
+    // Walk backwards first to find the starting index that fits within `max_bytes`,
+    // then format & redact forward per entry to avoid triple buffering and keep multi-line order intact.
+    let mut total_bytes: usize = 0;
+    let mut start_idx = logs.len();
+    for (idx, l) in logs.iter().enumerate().rev() {
+        let entry_len = 1usize
+            .saturating_add(l.time.len())
+            .saturating_add(3)
+            .saturating_add(l.log_type.len())
+            .saturating_add(2)
+            .saturating_add(l.payload.len())
+            .saturating_add(1);
+        if total_bytes.saturating_add(entry_len) > max_bytes {
+            break;
+        }
+        total_bytes += entry_len;
+        start_idx = idx;
+    }
+
+    zip.start_file(filename, options)?;
+    let mut line = String::new();
+    for l in &logs[start_idx..] {
+        use std::fmt::Write as _;
+        line.clear();
+        let _ = writeln!(line, "[{}] [{}] {}", l.time, l.log_type.to_uppercase(), l.payload);
+        let redacted = redact_diagnostic_text(&line);
+        zip.write_all(redacted.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn write_redacted_log_entry<W: Write + std::io::Seek>(
     zip: &mut ZipWriter<W>,
     filename: &str,
@@ -106,18 +144,7 @@ fn write_redacted_log_entry<W: Write + std::io::Seek>(
     logs: &[LogMessage],
 ) -> Result<()> {
     const MAX_EXPORT_LOG_BYTES: usize = 16 * 1024 * 1024;
-    let mut txt = String::new();
-    for l in logs.iter().rev() {
-        let line = format!("[{}] [{}] {}\n", l.time, l.log_type.to_uppercase(), l.payload);
-        if txt.len().saturating_add(line.len()) > MAX_EXPORT_LOG_BYTES {
-            break;
-        }
-        txt.push_str(&line);
-    }
-    let ordered: String = txt.lines().rev().collect::<Vec<_>>().join("\n");
-    zip.start_file(filename, options)?;
-    zip.write_all(redact_diagnostic_text(&ordered).as_bytes())?;
-    Ok(())
+    write_redacted_log_entry_with_limit(zip, filename, options, logs, MAX_EXPORT_LOG_BYTES)
 }
 
 fn redact_dns_value(val: &Value) -> Value {
@@ -471,5 +498,47 @@ mod tests {
         }
         assert!(out.contains("[12:00:00]"), "timestamp should be preserved: {out}");
         assert!(out.contains("::1"), "loopback ::1 should be preserved: {out}");
+    }
+
+    #[test]
+    fn write_redacted_log_entry_preserves_multiline_order_and_truncates_oldest() {
+        let logs = vec![
+            LogMessage {
+                log_type: "info".into(),
+                payload: "oldest entry dropped".into(),
+                time: "10:00:00".into(),
+                timestamp_ms: 0,
+                source: crate::models::LogSource::App,
+            },
+            LogMessage {
+                log_type: "error".into(),
+                payload: "line1\nline2\nline3".into(),
+                time: "10:00:01".into(),
+                timestamp_ms: 1,
+                source: crate::models::LogSource::App,
+            },
+        ];
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            write_redacted_log_entry_with_limit(
+                &mut zip,
+                "app.log",
+                SimpleFileOptions::default(),
+                &logs,
+                40,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(cursor.into_inner())).unwrap();
+        let mut content = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("app.log").unwrap(), &mut content)
+            .unwrap();
+        assert!(!content.contains("oldest entry dropped"));
+        assert!(
+            content.contains("[10:00:01] [ERROR] line1\nline2\nline3"),
+            "multi-line payload order was corrupted: {content:?}"
+        );
     }
 }

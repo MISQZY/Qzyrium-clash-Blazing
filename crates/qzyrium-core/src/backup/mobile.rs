@@ -43,9 +43,9 @@ fn is_valid_profile_logo_url(raw: &str) -> bool {
     true
 }
 
-fn sanitize_backup_text(raw: &str) -> String {
+fn sanitize_backup_single_line(raw: &str) -> String {
     raw.chars()
-        .filter(|c| !c.is_control() || *c == '\n')
+        .filter(|c| !c.is_control())
         .collect::<String>()
         .trim()
         .to_string()
@@ -345,7 +345,7 @@ fn parse_desktop_settings(
         .unwrap_or(true);
     let user_agent = general
         .and_then(|g| obj_str(g, "userAgent"))
-        .map(sanitize_backup_text)
+        .map(sanitize_backup_single_line)
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .unwrap_or_else(|| DEFAULT_SUBSCRIPTION_USER_AGENT.to_string());
     let delay_test_url = general

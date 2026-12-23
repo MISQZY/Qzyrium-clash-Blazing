@@ -141,6 +141,7 @@ async fn check_app_update_with_client(
     target: AppReleaseTarget,
     current: &str,
     preferred_abis: &[&str],
+    proxy_url: Option<&str>,
 ) -> Result<AppUpdateStatus> {
     let selected = match fetch_releases_via_api(client, repo, target).await {
         Ok(matching) => select_latest_release_for_target(&matching, target)
@@ -202,7 +203,6 @@ async fn check_app_update_with_client(
                 }
             });
             if let Some(sum_url) = sum_asset.and_then(|a| a["browser_download_url"].as_str()) {
-                let _ = client;
                 if let Ok(parsed_sum_url) = reqwest::Url::parse(sum_url) {
                     if validate_app_installer_url(&parsed_sum_url).is_ok() {
                         if let Ok(resp) = fetch_external_safe(
@@ -211,7 +211,7 @@ async fn check_app_update_with_client(
                                 allow_http: false,
                                 max_redirects: 5,
                                 timeout: Duration::from_secs(10),
-                                proxy_url: None,
+                                proxy_url,
                                 user_agent: Some(APP_USER_AGENT),
                             },
                             validate_app_installer_url,
@@ -271,7 +271,15 @@ async fn check_app_update_inner(
                     ..Default::default()
                 })?
             };
-            check_app_update_with_client(&client, repo, target, &current, &abis).await
+            check_app_update_with_client(
+                &client,
+                repo,
+                target,
+                &current,
+                &abis,
+                proxy.as_deref(),
+            )
+            .await
         }
     })
     .await

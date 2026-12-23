@@ -281,6 +281,17 @@ mod tests {
             "Подписка заблокирована политикой безопасности: Хост заблокирован политикой безопасности: 127.0.0.1"
         );
         assert_eq!(localize_core_error("HTTP 503", "ru"), "Ошибка HTTP 503");
+        assert_eq!(
+            localize_core_error("delayTestUrl must be a valid URL", "ru"),
+            "URL проверки задержки должен начинаться с http:// или https://."
+        );
+        assert_eq!(
+            localize_core_error(
+                "delayTestUrl must be a valid http:// or https:// URL without credentials",
+                "ru"
+            ),
+            "URL проверки задержки должен начинаться с http:// или https://."
+        );
     }
 
     #[test]

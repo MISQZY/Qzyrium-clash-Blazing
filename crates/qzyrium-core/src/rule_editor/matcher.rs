@@ -466,18 +466,47 @@ fn eval_logical_not(
 }
 
 /// Glob matching supporting `*` (0+ characters, crossing dots per Mihomo `DOMAIN-WILDCARD`)
-/// and `?` (any single character).
+/// and `?` (any single Unicode scalar value).
 fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let p = pattern.as_bytes();
-    let t = text.as_bytes();
+    if pattern.is_ascii() && text.is_ascii() {
+        let p = pattern.as_bytes();
+        let t = text.as_bytes();
+        let (mut pi, mut ti) = (0usize, 0usize);
+        let (mut star_pi, mut star_ti) = (None, 0usize);
+
+        while ti < t.len() {
+            if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+                pi += 1;
+                ti += 1;
+            } else if pi < p.len() && p[pi] == b'*' {
+                star_pi = Some(pi);
+                star_ti = ti;
+                pi += 1;
+            } else if let Some(sp) = star_pi {
+                pi = sp + 1;
+                star_ti += 1;
+                ti = star_ti;
+            } else {
+                return false;
+            }
+        }
+
+        while pi < p.len() && p[pi] == b'*' {
+            pi += 1;
+        }
+        return pi == p.len();
+    }
+
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_pi, mut star_ti) = (None, 0usize);
 
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
             pi += 1;
             ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
+        } else if pi < p.len() && p[pi] == '*' {
             star_pi = Some(pi);
             star_ti = ti;
             pi += 1;
@@ -490,7 +519,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
         }
     }
 
-    while pi < p.len() && p[pi] == b'*' {
+    while pi < p.len() && p[pi] == '*' {
         pi += 1;
     }
     pi == p.len()
@@ -1066,5 +1095,12 @@ mod tests {
         let rules = vec![rule("DOMAIN-REGEX", "a{1000}{1000}", "BAD"), rule("MATCH", "", "OK")];
         let res = match_rules(&rules, &parse_match_target("aaaa.example")).expect("fallback");
         assert_eq!(res.proxy, "OK");
+    }
+
+    #[test]
+    fn wildcard_match_handles_unicode_question_mark() {
+        assert!(wildcard_match("при?ер.рф", "пример.рф"));
+        assert!(!wildcard_match("при??ер.рф", "пример.рф"));
+        assert!(wildcard_match("*.рф", "пример.рф"));
     }
 }
