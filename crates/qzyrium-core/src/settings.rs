@@ -504,7 +504,7 @@ fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
     }
 }
 
-fn is_valid_settings_bytes(bytes: &[u8]) -> bool {
+pub(crate) fn is_valid_settings_bytes(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes)
         .ok()
         .map(|s| s.strip_prefix('\u{feff}').unwrap_or(s))

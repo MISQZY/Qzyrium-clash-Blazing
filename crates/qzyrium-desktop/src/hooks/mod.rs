@@ -444,12 +444,15 @@ impl DesktopHooks for DesktopBridgeHooks {
 
 #[cfg(windows)]
 fn windows_explorer_exe() -> PathBuf {
-    let root = std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("WINDIR"))
+    // Resolve Windows directory from `GetSystemDirectoryW` (via `system32_binary`), never
+    // trusting user-modifiable `SystemRoot` / `WINDIR` env vars while elevated.
+    let sys32_probe = qzyrium_core::process::system32_binary("cmd.exe");
+    let win_dir = sys32_probe
+        .parent()
+        .and_then(|sys32| sys32.parent())
         .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let candidate = root.join("explorer.exe");
+    let candidate = win_dir.join("explorer.exe");
     if candidate.is_file() {
         candidate
     } else {

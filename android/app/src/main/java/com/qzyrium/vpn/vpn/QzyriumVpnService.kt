@@ -563,10 +563,10 @@ class QzyriumVpnService : VpnService() {
                         crashRetryCount = 0
                         val curState = _snapshot.value.state
                         if (curState.isActive) {
-                            stopTunnelLocked(stopSelfService = false, expectedGen = myGen, stopStartId = startId)
-                            if (transitionGen.get() == myGen) {
-                                startTunnelLocked(expectedGen = myGen)
-                            }
+                            // Keep tun0 active during reload to eliminate the cleartext traffic
+                            // leak window while Mihomo restarts; establishTunInterfaceLocked
+                            // atomically swaps tun0 if TUN parameters changed.
+                            startTunnelLocked(expectedGen = myGen, preserveTunForReload = true)
                         } else if (transitionGen.get() == myGen) {
                             val hasLiveMedia = processManager.isRunning() ||
                                 synchronized(tunLock) { vpnInterface != null || HevTunBridge.isRunning }
@@ -741,25 +741,52 @@ class QzyriumVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private suspend fun startTunnelLocked(expectedGen: Long) {
+    private suspend fun startTunnelLocked(
+        expectedGen: Long,
+        preserveTunForReload: Boolean = false,
+    ) {
         try {
-            startTunnelBodyLocked(expectedGen)
+            startTunnelBodyLocked(expectedGen, preserveTunForReload = preserveTunForReload)
         } catch (e: CancellationException) {
             teardownMediaLocked()
             throw e
         }
     }
 
-    private suspend fun startTunnelBodyLocked(expectedGen: Long) {
+    private suspend fun startTunnelBodyLocked(
+        expectedGen: Long,
+        preserveTunForReload: Boolean = false,
+    ) {
         if (isDestroyed.get() || transitionGen.get() != expectedGen) {
             teardownMediaLocked()
             return
         }
-        // Ensure any previous TUN/HevTunBridge/trafficSocket is torn down cleanly on repeated ACTION_START
-        if (vpnInterface != null || processManager.isRunning() || networkMonitor.isRegistered) {
+        val settings = repository.loadSettings()
+        if (preserveTunForReload) {
+            // Stop previous core and traffic stream while preserving tun0 if TUN stays enabled,
+            // preventing a cleartext leak window while Mihomo reloads.
+            trafficMonitor.close("Reloading VPN")
+            publishTraffic(VpnTrafficSnapshot())
+            notificationHelper.resetCache()
+            processManager.stop()
+            if (!settings.enableTun) {
+                networkMonitor.unregister()
+                synchronized(tunLock) {
+                    HevTunBridge.stop()
+                    runCatching { vpnInterface?.close() }
+                    vpnInterface = null
+                    activeTunIpv6 = false
+                    activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+                    activeTunSplitTunnelPackages = emptySet()
+                    activeTunExcludeSelf = true
+                }
+                stopProtectServerLocked()
+                activeTunEngineName = ""
+            }
+        } else if (vpnInterface != null || processManager.isRunning() || networkMonitor.isRegistered) {
+            // Ensure any previous TUN/HevTunBridge/trafficSocket is torn down cleanly on repeated ACTION_START
             teardownMediaLocked()
         }
-        val settings = repository.loadSettings()
         notificationHelper.setLanguage(settings.language)
         notificationHelper.createChannel()
         val activePair = repository.getActiveProfileWithYaml()
@@ -1604,18 +1631,33 @@ class QzyriumVpnService : VpnService() {
                 excludeSelf = excludeSelf,
                 configureIntent = notificationHelper.openAppPendingIntent,
             )
-            // Always stop HevTunBridge before closing an existing TUN FD to avoid native use-after-close.
+            // Always stop HevTunBridge before replacing an existing TUN FD to avoid native use-after-close.
             HevTunBridge.stop()
-            runCatching { vpnInterface?.close() }
-            vpnInterface = null
-            if (isDestroyed.get() || isStopping.get()) return null
-            val established = builder.establish() ?: return null
+            val previousInterface = vpnInterface
+            if (isDestroyed.get() || isStopping.get()) {
+                runCatching { previousInterface?.close() }
+                vpnInterface = null
+                return null
+            }
+            // Establish the replacement TUN interface BEFORE closing the previous one so Android
+            // atomically swaps tun0 with zero unencrypted leak gap.
+            val established = builder.establish()
+            if (established == null) {
+                runCatching { previousInterface?.close() }
+                vpnInterface = null
+                return null
+            }
             if (isDestroyed.get() || isStopping.get()) {
                 runCatching { established.close() }
+                runCatching { previousInterface?.close() }
+                vpnInterface = null
                 return null
             }
             vpnInterface = established
             activeTunExcludeSelf = excludeSelf
+            if (previousInterface != null && previousInterface !== established) {
+                runCatching { previousInterface.close() }
+            }
             established
         }.onFailure {
             Log.e(TAG, "TUN establish failed", it)
@@ -1627,9 +1669,14 @@ class QzyriumVpnService : VpnService() {
         trafficMonitor.close("Stopping VPN")
         publishTraffic(VpnTrafficSnapshot())
         notificationHelper.resetCache()
-        stopProtectServerLocked()
+        // Stop HevTunBridge and Mihomo BEFORE closing vpnInterface and protectServer so
+        // libmihomo.so releases its inherited TUN FD and completes any in-flight protect.sock
+        // calls cleanly without noisy shutdown errors.
         synchronized(tunLock) {
             HevTunBridge.stop()
+        }
+        processManager.stop()
+        synchronized(tunLock) {
             runCatching { vpnInterface?.close() }
             vpnInterface = null
             activeTunIpv6 = false
@@ -1637,8 +1684,8 @@ class QzyriumVpnService : VpnService() {
             activeTunSplitTunnelPackages = emptySet()
             activeTunExcludeSelf = true
         }
+        stopProtectServerLocked()
         activeTunEngineName = ""
-        processManager.stop()
     }
 
     private fun stopTunnelLocked(stopSelfService: Boolean, expectedGen: Long, stopStartId: Int) {

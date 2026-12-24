@@ -233,6 +233,7 @@ impl AppState {
             return;
         };
         if self.profile_background_paths.contains_key(&hdr_url)
+            || self.background_cache_inflight.contains(&hdr_url)
             || validate_background_url(&hdr_url).is_err()
         {
             self.ensure_background_blur_ready(0, cx);
@@ -246,6 +247,7 @@ impl AppState {
             return;
         }
         self.ensure_background_blur_ready(0, cx);
+        self.background_cache_inflight.insert(hdr_url.clone());
 
         let fallback_proxy = self.local_proxy_url();
         let url_dl = hdr_url.clone();
@@ -257,6 +259,7 @@ impl AppState {
                     .ok()
             },
             move |res, s, cx| {
+                s.background_cache_inflight.remove(&hdr_url);
                 if let Some(path) = res {
                     s.insert_profile_background_path(hdr_url, path);
                     s.ensure_background_blur_ready(0, cx);

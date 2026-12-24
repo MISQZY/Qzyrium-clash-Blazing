@@ -8,7 +8,7 @@ pub use remote::{
 #[cfg(test)]
 mod tests;
 
-use crate::atomic::{ensure_safe_identifier, read_checked, write_atomic, write_atomic_checked, WriteBatch};
+use crate::atomic::{ensure_safe_identifier, read_checked, write_atomic_checked, WriteBatch};
 use crate::converter::{
     convert_subscription, extract_yaml_comment_title, parse_clash_deep_link, SubscriptionMetadata,
 };
@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 use tracing::info;
 
 pub(crate) use remote::{
-    read_profile_in, read_profile_raw_in, stage_profiles_in, validate_profile_ids, validate_yaml,
+    read_profile_in, stage_profiles_in, validate_profile_ids, validate_yaml,
 };
 use remote::{
     apply_remote_title_if_not_manual, load_or_create_device_seed, scopeguard, selected_profile,
@@ -118,9 +118,11 @@ impl ProfileManager {
         }
         let path = self.profile_yaml_path(id);
         let bytes = content.as_bytes().to_vec();
-        tokio::task::spawn_blocking(move || write_atomic(&path, &bytes, true))
-            .await
-            .context("Profile content save task panicked")?
+        tokio::task::spawn_blocking(move || {
+            write_atomic_checked(&path, &bytes, true, remote::is_valid_profile_yaml_bytes)
+        })
+        .await
+        .context("Profile content save task panicked")?
     }
 
     pub async fn get_active_profile_id(&self) -> Option<String> {

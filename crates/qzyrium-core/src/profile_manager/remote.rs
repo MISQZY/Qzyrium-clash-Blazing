@@ -154,18 +154,6 @@ pub async fn fetch_remote_subscription_with_salt_and_convert_options(
     Ok((converted, metadata))
 }
 
-pub(crate) fn read_profile_raw_in(data_dir: &Path, id: &str) -> Result<String> {
-    ensure_safe_identifier(id)?;
-    let path = data_dir.join("profiles").join(format!("{}.yaml", id));
-    read_checked(&path, |text| {
-        if text.trim().is_empty() {
-            return None;
-        }
-        Some(text.to_string())
-    })
-    .with_context(|| format!("Failed to read profile YAML at {}", path.display()))
-}
-
 pub(crate) fn read_profile_in(data_dir: &Path, id: &str) -> Result<String> {
     ensure_safe_identifier(id)?;
     let path = data_dir.join("profiles").join(format!("{}.yaml", id));
@@ -178,6 +166,21 @@ pub(crate) fn read_profile_in(data_dir: &Path, id: &str) -> Result<String> {
         Some(text.to_string())
     })
     .with_context(|| format!("Failed to read valid profile YAML at {}", path.display()))
+}
+
+pub(crate) fn is_valid_profile_yaml_bytes(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .map(|s| s.strip_prefix('\u{feff}').unwrap_or(s))
+        .is_some_and(|s| !s.trim().is_empty() && validate_yaml(s).is_ok())
+}
+
+pub(crate) fn is_valid_profiles_json_bytes(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .map(|s| s.strip_prefix('\u{feff}').unwrap_or(s))
+        .and_then(|s| serde_json::from_str::<Vec<ProfileItem>>(s).ok())
+        .is_some_and(|list| validate_profile_ids(&list).is_ok())
 }
 
 pub(crate) fn stage_profiles_in(
@@ -195,9 +198,14 @@ pub(crate) fn stage_profiles_in(
         let yaml = contents.get(&item.id).context("Missing profile content")?;
         validate_yaml(yaml)?;
         let path = data_dir.join("profiles").join(format!("{}.yaml", item.id));
-        batch.add(&path, yaml.as_bytes(), true)?;
+        batch.add_checked(&path, yaml.as_bytes(), true, is_valid_profile_yaml_bytes)?;
     }
-    batch.add(profiles_file, &serde_json::to_vec_pretty(list)?, true)
+    batch.add_checked(
+        profiles_file,
+        &serde_json::to_vec_pretty(list)?,
+        true,
+        is_valid_profiles_json_bytes,
+    )
 }
 
 pub(super) fn sanitize_url_for_log(url: &Url) -> String {

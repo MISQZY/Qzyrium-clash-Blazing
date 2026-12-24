@@ -19,11 +19,12 @@ pub(super) struct ParsedUpdateCliArgs {
     pub parent_pid: u32,
     pub portable_exe: Option<PathBuf>,
     pub relaunch_silent: bool,
-    pub expected_sha256: Option<String>,
+    pub expected_sha256: String,
 }
 
-/// Parse `<flag> <target_path> <parent_pid>` anywhere in `args`, optionally capturing
-/// `--portable-exe <src>`, `--expected-sha256 <hex>`, and `--silent` / `-s`. Rejects `parent_pid == 0`.
+/// Parse `<flag> <target_path> <parent_pid> --expected-sha256 <hex>` anywhere in `args`,
+/// optionally capturing `--portable-exe <src>` and `--silent` / `-s`.
+/// Fails closed if `parent_pid == 0` or `--expected-sha256` is missing/malformed.
 pub(super) fn parse_update_cli_args<I>(
     args: I,
     flag: &str,
@@ -37,6 +38,7 @@ where
     let mut parent_pid: Option<u32> = None;
     let mut portable_exe: Option<PathBuf> = None;
     let mut expected_sha256: Option<String> = None;
+    let mut invalid_sha256 = false;
     let mut relaunch_silent = false;
 
     let mut i = 0;
@@ -60,14 +62,21 @@ where
                 let s = sha.to_string_lossy().trim().to_string();
                 if qzyrium_core::atomic::is_valid_sha256_hex(&s) {
                     expected_sha256 = Some(s);
+                } else {
+                    invalid_sha256 = true;
                 }
                 i += 2;
                 continue;
             }
+            invalid_sha256 = true;
         } else if matches!(arg.as_ref(), "--silent" | "-s") {
             relaunch_silent = true;
         }
         i += 1;
+    }
+
+    if invalid_sha256 {
+        return None;
     }
 
     Some(ParsedUpdateCliArgs {
@@ -75,7 +84,7 @@ where
         parent_pid: parent_pid?,
         portable_exe,
         relaunch_silent,
-        expected_sha256,
+        expected_sha256: expected_sha256?,
     })
 }
 
@@ -95,8 +104,11 @@ fn remove_file_with_retry(path: &Path) {
 #[cfg(any(windows, target_os = "linux"))]
 fn open_verified_update_source(
     source_bin: &Path,
-    expected_sha256: Option<&str>,
+    expected_sha256: &str,
 ) -> Result<std::fs::File> {
+    if !qzyrium_core::atomic::is_valid_sha256_hex(expected_sha256) {
+        bail!("Invalid or missing expected SHA-256 digest for update source");
+    }
     let link_meta = std::fs::symlink_metadata(source_bin)
         .with_context(|| format!("Failed to stat update source {}", source_bin.display()))?;
     if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
@@ -107,13 +119,11 @@ fn open_verified_update_source(
     }
     let mut file = std::fs::File::open(source_bin)
         .with_context(|| format!("Failed to open update source {}", source_bin.display()))?;
-    if let Some(expected) = expected_sha256 {
-        use std::io::Seek;
-        let actual = sha256_file_handle(&mut file)?;
-        file.rewind()?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            bail!("Update source SHA-256 mismatch (expected {expected}, got {actual})");
-        }
+    use std::io::Seek;
+    let actual = sha256_file_handle(&mut file)?;
+    file.rewind()?;
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        bail!("Update source SHA-256 mismatch (expected {expected_sha256}, got {actual})");
     }
     Ok(file)
 }
@@ -151,7 +161,7 @@ fn replace_binary_from_handle_atomically(
     target_bin: &Path,
     required_ext: &str,
 ) -> Result<()> {
-    use std::io::Seek;
+    use std::io::{Read, Seek};
     let src_name = source_bin
         .file_name()
         .and_then(|n| n.to_str())
@@ -207,6 +217,7 @@ fn replace_binary_from_handle_atomically(
 
     let bak_path = parent.join(format!(".{file_name}.update.old"));
 
+    const MAX_UPDATE_BYTES: u64 = 250 * 1024 * 1024;
     let mut tmp = tempfile::NamedTempFile::new_in(parent).with_context(|| {
         format!(
             "Failed to create secure staging file in {}",
@@ -214,12 +225,16 @@ fn replace_binary_from_handle_atomically(
         )
     })?;
     src_file.rewind()?;
-    std::io::copy(src_file, tmp.as_file_mut()).with_context(|| {
-        format!(
-            "Failed to write updated executable into staging file in {}",
-            parent.display()
-        )
-    })?;
+    let written = std::io::copy(&mut src_file.take(MAX_UPDATE_BYTES + 1), tmp.as_file_mut())
+        .with_context(|| {
+            format!(
+                "Failed to write updated executable into staging file in {}",
+                parent.display()
+            )
+        })?;
+    if written > MAX_UPDATE_BYTES {
+        bail!("Update executable exceeds maximum allowed size (250 MiB)");
+    }
     tmp.as_file().sync_all().with_context(|| {
         format!(
             "Failed to flush staged executable to disk in {}",

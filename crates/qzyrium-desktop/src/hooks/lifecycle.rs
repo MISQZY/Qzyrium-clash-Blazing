@@ -345,6 +345,10 @@ impl DesktopBridgeHooks {
                     .parent()
                     .ok_or_else(|| anyhow::anyhow!("Invalid target core path"))?;
                 std::fs::create_dir_all(parent)?;
+                // Restrict directory and capability-bearing binary to owner-only (`0o700`) so
+                // other local users on multi-user Linux systems cannot invoke `mihomo` with
+                // `CAP_NET_ADMIN` / `CAP_NET_BIND_SERVICE` and an attacker-controlled `-f`.
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
                 let (file, staged_path) = tempfile::Builder::new()
                     .prefix(".mihomo-tun-")
                     .tempfile_in(parent)?
@@ -355,7 +359,7 @@ impl DesktopBridgeHooks {
                     std::fs::copy(&src, &staged_path)?;
                     std::fs::set_permissions(
                         &staged_path,
-                        std::fs::Permissions::from_mode(0o755),
+                        std::fs::Permissions::from_mode(0o700),
                     )?;
                     qzyrium_desktop::elevation::grant_linux_tun_caps(&staged_path)?;
                     qzyrium_core::atomic::rename_with_retry(&staged_path, &dst)?;
@@ -375,6 +379,11 @@ impl DesktopBridgeHooks {
 
         let bin_for_cap = current_bin.clone();
         tokio::task::spawn_blocking(move || {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(parent) = bin_for_cap.parent() {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+            let _ = std::fs::set_permissions(&bin_for_cap, std::fs::Permissions::from_mode(0o700));
             qzyrium_desktop::elevation::grant_linux_tun_caps(&bin_for_cap)
         })
         .await

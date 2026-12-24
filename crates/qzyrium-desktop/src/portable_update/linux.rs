@@ -16,7 +16,7 @@ pub struct AppImageUpdateArgs {
     pub target_appimage: PathBuf,
     pub parent_pid: u32,
     pub relaunch_silent: bool,
-    pub expected_sha256: Option<String>,
+    pub expected_sha256: String,
 }
 
 /// Parse `--apply-appimage-update <target_appimage> <parent_pid>` anywhere in the command line.
@@ -140,7 +140,7 @@ pub fn run_appimage_update(args: AppImageUpdateArgs, data_dir: &Path) -> Result<
 
     // Open and verify the source handle BEFORE waiting for parent_pid to avoid the 30s TOCTOU window.
     let mut source_handle =
-        open_verified_update_source(&source_appimage, args.expected_sha256.as_deref())?;
+        open_verified_update_source(&source_appimage, &args.expected_sha256)?;
 
     wait_for_pid_exit_unix(args.parent_pid, Duration::from_secs(30));
     std::thread::sleep(Duration::from_millis(200));
@@ -195,6 +195,8 @@ mod tests {
                 "--apply-appimage-update",
                 "/home/u/Applications/Qzyrium.AppImage",
                 "9123",
+                "--expected-sha256",
+                &"b".repeat(64),
                 "--silent",
             ]
             .into_iter()
@@ -206,13 +208,28 @@ mod tests {
             PathBuf::from("/home/u/Applications/Qzyrium.AppImage")
         );
         assert_eq!(parsed.parent_pid, 9123);
+        assert_eq!(parsed.expected_sha256, "b".repeat(64));
         assert!(parsed.relaunch_silent);
+        // Missing --expected-sha256 must fail closed.
         assert!(parse_apply_appimage_update_args(
             [
                 "qzyrium-vpn",
                 "--apply-appimage-update",
                 "/tmp/a.AppImage",
-                "0"
+                "9123"
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .is_none());
+        assert!(parse_apply_appimage_update_args(
+            [
+                "qzyrium-vpn",
+                "--apply-appimage-update",
+                "/tmp/a.AppImage",
+                "0",
+                "--expected-sha256",
+                &"b".repeat(64),
             ]
             .into_iter()
             .map(OsString::from),

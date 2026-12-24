@@ -269,8 +269,12 @@ impl AppState {
     }
 
     pub fn check_clipboard(&mut self, cx: &mut Context<Self>) {
+        const MAX_CLIPBOARD_SCAN_BYTES: usize = 4096;
         if let Some(item) = cx.read_from_clipboard() {
             if let Some(text) = item.text() {
+                if text.len() > MAX_CLIPBOARD_SCAN_BYTES {
+                    return;
+                }
                 let trimmed = text.trim();
                 if !is_probable_subscription_url(trimmed) {
                     return;

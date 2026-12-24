@@ -381,10 +381,22 @@ pub(crate) struct WriteBatch(Vec<Replacement>);
 
 impl WriteBatch {
     pub fn add(&mut self, path: &Path, content: &[u8], backup: bool) -> Result<()> {
+        self.add_checked(path, content, backup, |_| true)
+    }
+
+    /// Stage a replacement for `path`, only updating `path.bak` when `backup == true` AND
+    /// `is_valid_existing(&existing_bytes)` confirms the current on-disk file is not corrupt.
+    pub fn add_checked(
+        &mut self,
+        path: &Path,
+        content: &[u8],
+        backup: bool,
+        is_valid_existing: impl Fn(&[u8]) -> bool,
+    ) -> Result<()> {
         let new = stage(path, content)?;
         let old = if path.try_exists()? {
             let bytes = fs::read(path)?;
-            if backup {
+            if backup && is_valid_existing(&bytes) {
                 self.add(&backup_path(path), &bytes, false)?;
             }
             Some(stage(path, &bytes)?)

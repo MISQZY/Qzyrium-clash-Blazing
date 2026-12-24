@@ -19,7 +19,7 @@ pub struct PortableUpdateArgs {
     pub parent_pid: u32,
     pub portable_exe: Option<PathBuf>,
     pub relaunch_silent: bool,
-    pub expected_sha256: Option<String>,
+    pub expected_sha256: String,
 }
 
 /// Parse `--apply-portable-update <target_exe> <parent_pid>` anywhere in the command line
@@ -86,7 +86,7 @@ pub fn run_portable_update(args: PortableUpdateArgs, data_dir: &Path) -> Result<
 
     // Open and verify the source handle BEFORE waiting for parent_pid to avoid the 30s TOCTOU window.
     let mut source_handle =
-        open_verified_update_source(&source_exe, args.expected_sha256.as_deref())?;
+        open_verified_update_source(&source_exe, &args.expected_sha256)?;
 
     wait_for_pid_exit(args.parent_pid, 30_000);
     // Allow any outer NSIS portable wrapper to finish cleaning up its temp directory and release locks.
@@ -154,6 +154,7 @@ mod tests {
 
     #[test]
     fn parses_apply_portable_update_args_from_nsis_wrapper_and_direct_cli() {
+        let sha = "a".repeat(64);
         let wrapped = [
             "Qzyrium.exe",
             "--portable",
@@ -162,6 +163,8 @@ mod tests {
             "--apply-portable-update",
             r"D:\Apps\Qzyrium.exe",
             "4242",
+            "--expected-sha256",
+            &sha,
             "--silent",
         ]
         .into_iter()
@@ -175,7 +178,34 @@ mod tests {
                 r"C:\Users\u\AppData\Roaming\Qzyrium\updates\new.exe"
             ))
         );
+        assert_eq!(parsed.expected_sha256, sha);
         assert!(parsed.relaunch_silent);
+
+        // Missing or malformed --expected-sha256 must fail closed.
+        assert!(parse_apply_portable_update_args(
+            [
+                "Qzyrium.exe",
+                "--apply-portable-update",
+                r"D:\Apps\Qzyrium.exe",
+                "4242"
+            ]
+            .into_iter()
+            .map(OsString::from)
+        )
+        .is_none());
+        assert!(parse_apply_portable_update_args(
+            [
+                "Qzyrium.exe",
+                "--apply-portable-update",
+                r"D:\Apps\Qzyrium.exe",
+                "4242",
+                "--expected-sha256",
+                "not-a-sha"
+            ]
+            .into_iter()
+            .map(OsString::from)
+        )
+        .is_none());
 
         // Zero PID must be rejected so callers cannot bypass parent-exit synchronization.
         assert!(parse_apply_portable_update_args(
@@ -183,7 +213,9 @@ mod tests {
                 "Qzyrium.exe",
                 "--apply-portable-update",
                 r"D:\Apps\Qzyrium.exe",
-                "0"
+                "0",
+                "--expected-sha256",
+                &sha,
             ]
             .into_iter()
             .map(OsString::from)

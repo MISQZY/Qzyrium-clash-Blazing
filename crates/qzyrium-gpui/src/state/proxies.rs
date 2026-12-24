@@ -383,7 +383,7 @@ impl AppState {
         .detach();
     }
 
-    pub(super) fn refresh_service_check_targets(&mut self) {
+    pub(crate) fn refresh_service_check_targets(&mut self) {
         self.cached_service_check_targets =
             serde_json::from_value(self.settings["general"]["serviceCheckTargets"].clone())
                 .ok()
@@ -464,9 +464,23 @@ impl AppState {
                 if s.session_gen != session_gen || s.proxies_request != request {
                     return;
                 }
-                if let Ok((groups, nodes)) = res {
+                if let Ok((mut groups, nodes)) = res {
                     if s.core_status != CoreState::Running {
                         return;
+                    }
+                    // Preserve optimistic `now` for proxy groups whose switch request is still in flight.
+                    if !s.proxy_select_inflight.is_empty() {
+                        if let Some(sel_map) = s.settings["selectedGroupProxies"].as_object() {
+                            for g in &mut groups {
+                                if s.proxy_select_inflight.contains_key(&g.name) {
+                                    if let Some(opt_now) =
+                                        sel_map.get(&g.name).and_then(|v| v.as_str())
+                                    {
+                                        g.now = opt_now.to_string();
+                                    }
+                                }
+                            }
+                        }
                     }
                     for node in &nodes {
                         if let Some(d) = node.delay {

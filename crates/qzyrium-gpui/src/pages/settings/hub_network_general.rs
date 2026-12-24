@@ -283,7 +283,6 @@ impl SettingsPageView {
             cx.t("networksettings", "serviceChecksGroup"),
             cx,
             |this, cx| {
-                let targets_clone = svc_targets.clone();
                 let st_reset = this.state.clone();
                 let mono = crate::theme::mono_font(cx);
                 div()
@@ -291,8 +290,7 @@ impl SettingsPageView {
                     .flex_col()
                     .gap(px(8.0))
                     .children(svc_targets.iter().enumerate().map(|(idx, t)| {
-                        let mut next_list = targets_clone.clone();
-                        next_list.remove(idx);
+                        let target_id = t.id.clone();
                         let st_rm = this.state.clone();
                         let rm_hover = p.destructive.opacity(0.14);
                         div()
@@ -361,8 +359,29 @@ impl SettingsPageView {
                                             .cursor_pointer()
                                             .hover(move |st| st.bg(rm_hover))
                                             .on_click(move |_, _, cx| {
+                                                let remove_id = target_id.clone();
                                                 st_rm.update(cx, |s, cx| {
-                                                    s.save_settings_patch(json!({ "general": { "serviceCheckTargets": next_list } }), cx);
+                                                    let prev_list = s.cached_service_check_targets.clone();
+                                                    let next_list: Vec<ServiceCheckTarget> = prev_list
+                                                        .iter()
+                                                        .filter(|item| item.id != remove_id)
+                                                        .cloned()
+                                                        .collect();
+                                                    if next_list.len() == prev_list.len() {
+                                                        return;
+                                                    }
+                                                    s.cached_service_check_targets = next_list.clone();
+                                                    cx.notify();
+                                                    s.save_settings_patch_then(
+                                                        json!({ "general": { "serviceCheckTargets": next_list } }),
+                                                        cx,
+                                                        move |saved, s, cx| {
+                                                            if !saved {
+                                                                s.refresh_service_check_targets();
+                                                                cx.notify();
+                                                            }
+                                                        },
+                                                    );
                                                 });
                                             })
                                             .child(lucide_icon("trash", px(13.0), p.destructive)),
@@ -384,28 +403,35 @@ impl SettingsPageView {
                                     let name = this.svc_name_input.read(cx).value().trim().to_string();
                                     let url = this.svc_url_input.read(cx).value().trim().to_string();
                                     let expected = this.svc_codes_input.read(cx).value().trim().to_string();
-                                    let id = generate_service_target_id(&name, &targets_clone);
-                                    let mut list = targets_clone.clone();
-                                    list.push(ServiceCheckTarget {
-                                        id,
-                                        name,
-                                        url,
-                                        expected: if expected.is_empty() { "200-399".into() } else { expected },
-                                        kind: Some("http".into()),
-                                        preset: None,
-                                        content: None,
-                                    });
-                                    if let Err(e) = validate_service_check_targets(&list) {
-                                        this.state.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
-                                        return;
-                                    }
                                     let win_handle = window.window_handle();
                                     let page_weak = cx.weak_entity();
                                     this.state.update(cx, |s, cx| {
+                                        let mut list = s.cached_service_check_targets.clone();
+                                        let id = generate_service_target_id(&name, &list);
+                                        list.push(ServiceCheckTarget {
+                                            id,
+                                            name,
+                                            url,
+                                            expected: if expected.is_empty() { "200-399".into() } else { expected },
+                                            kind: Some("http".into()),
+                                            preset: None,
+                                            content: None,
+                                        });
+                                        if let Err(e) = validate_service_check_targets(&list) {
+                                            s.push_toast(e.to_string(), ToastKind::Error, cx);
+                                            return;
+                                        }
+                                        s.cached_service_check_targets = list.clone();
+                                        cx.notify();
                                         s.save_settings_patch_then(
                                             json!({ "general": { "serviceCheckTargets": list } }),
                                             cx,
                                             move |saved, s, cx| {
+                                                if !saved {
+                                                    s.refresh_service_check_targets();
+                                                    cx.notify();
+                                                    return;
+                                                }
                                                 if saved {
                                                     s.push_toast(
                                                         cx.t("networksettings", "serviceTargetAdded"),

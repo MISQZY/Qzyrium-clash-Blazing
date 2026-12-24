@@ -31,7 +31,9 @@ pub fn resolve_resource_file(subpath: &str) -> Option<PathBuf> {
             }
         }
     }
-    // Never fall back to current working directory when running with elevated privileges
+    // Only allow current working directory fallback in dev/test builds (never in release builds
+    // or when elevated) so an untrusted CWD cannot supply bundled binaries.
+    #[cfg(debug_assertions)]
     if !crate::elevation::is_elevated() {
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(cwd.join("resources").join(subpath));

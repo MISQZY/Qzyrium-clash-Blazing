@@ -276,7 +276,7 @@ pub async fn export_backup_json(
             let mut profile_contents = HashMap::with_capacity(profiles.len());
             for p in &profiles {
                 let content =
-                    crate::profile_manager::read_profile_raw_in(&profile_data_dir, &p.id)?;
+                    crate::profile_manager::read_profile_in(&profile_data_dir, &p.id)?;
                 profile_contents.insert(p.id.clone(), content);
             }
             let themes = ThemeStore::new(&theme_data_dir).load_all();
@@ -413,7 +413,12 @@ async fn import_parsed_backup(
                     batch.add(&path, &serde_json::to_vec_pretty(pack)?, false)?;
                 }
             }
-            batch.add(&config_path, &normalized_bytes, true)?;
+            batch.add_checked(
+                &config_path,
+                &normalized_bytes,
+                true,
+                crate::settings::is_valid_settings_bytes,
+            )?;
             batch.commit()?;
 
             let mut cleanup_warnings = Vec::new();

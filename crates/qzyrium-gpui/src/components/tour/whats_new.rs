@@ -172,10 +172,12 @@ pub fn render_smart_clipboard_banner(
     let st_dismiss = state_entity.clone();
 
     let url_key = url.clone();
-    let short = if url.chars().count() > 48 {
-        format!("{}...", url.chars().take(45).collect::<String>())
+    // Mask credentials, query tokens, and long path tokens when displaying clipboard URLs.
+    let masked = mask_subscription_url_for_banner(&url);
+    let short = if masked.chars().count() > 48 {
+        format!("{}...", masked.chars().take(45).collect::<String>())
     } else {
-        url
+        masked
     };
     let title_lbl = cx.t("profiles", "subscriptionDetected");
     let import_lbl = cx.t("profiles", "importSubscription");
@@ -268,5 +270,55 @@ pub fn render_smart_clipboard_banner(
                 |el, t| el.bottom(px(20.0 - 8.0 * (1.0 - t))),
             )
             .into_any_element()
+    }
+}
+
+/// Mask userinfo, query parameters, fragments, and long path tokens in clipboard URLs
+/// before rendering them in the floating SmartClipboardBanner.
+fn mask_subscription_url_for_banner(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return trimmed.to_string();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_only = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let tail = &rest[authority_end..];
+    if tail.is_empty() || tail == "/" {
+        format!("{scheme}://{host_only}")
+    } else {
+        let path_part = tail.split(['?', '#']).next().unwrap_or("");
+        let has_query_or_frag = tail.contains('?') || tail.contains('#');
+        let masked_path = if path_part.len() > 12 {
+            let prefix: String = path_part.chars().take(8).collect();
+            format!("{prefix}***")
+        } else {
+            path_part.to_string()
+        };
+        if has_query_or_frag {
+            format!("{scheme}://{host_only}{masked_path}?***")
+        } else {
+            format!("{scheme}://{host_only}{masked_path}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask_subscription_url_for_banner;
+
+    #[test]
+    fn masks_subscription_tokens_userinfo_and_query_params() {
+        let out = mask_subscription_url_for_banner(
+            "https://user:pass@sub.example.com/sub/secret-token-123456789?token=xyz#frag",
+        );
+        assert!(out.starts_with("https://sub.example.com/"));
+        assert!(!out.contains("user:pass"));
+        assert!(!out.contains("123456789"));
+        assert!(!out.contains("xyz"));
+        assert!(!out.contains("frag"));
     }
 }
