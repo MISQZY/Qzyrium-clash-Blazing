@@ -3,27 +3,27 @@
   "core": {
     "repo": "MetaCubeX/mihomo",
     "asset_prefix": "mihomo",
-    "tag": "latest",
-    "commit": "",
+    "tag": "v1.19.36",
+    "commit": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
     "presets": {
       "mihomo": {
         "repo": "MetaCubeX/mihomo",
         "asset_prefix": "mihomo",
-        "tag": "latest",
-        "commit": ""
+        "tag": "v1.19.36",
+        "commit": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0"
       },
       "prizrak": {
         "repo": "legiz-ru/Prizrak-Core",
         "asset_prefix": "prizrak-core",
-        "tag": "latest",
-        "commit": ""
+        "tag": "v1.19.35-r1",
+        "commit": "41aae66ab300671046b184becbf4d5e8dbee319a"
       }
     }
   },
   "hev_socks5_tunnel": {
     "repo": "heiher/hev-socks5-tunnel",
-    "tag": "latest",
-    "sha256": ""
+    "tag": "2.21.0",
+    "sha256": "1bbdf035cf1185bcff63a3c8396b4949cff8cf385023d3f4d16dff786902ad34"
   },
   "geodata": {
     "commit": "7a54c461fff10e272c404c49a1d6dc3b9cc9a9f0",

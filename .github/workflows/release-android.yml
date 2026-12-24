@@ -61,6 +61,7 @@ jobs:
     name: Build Android & Android TV Release APK
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
+    environment: release-android
     timeout-minutes: 45
     env:
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
@@ -172,6 +173,7 @@ jobs:
     name: Publish Android GitHub Release
     needs: [checks, package]
     runs-on: ubuntu-24.04
+    environment: release-android
     timeout-minutes: 15
     permissions:
       contents: write

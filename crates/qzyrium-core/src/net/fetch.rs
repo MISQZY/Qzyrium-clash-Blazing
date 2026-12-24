@@ -124,6 +124,15 @@ where
     for hop in 0..=opts.max_redirects {
         // Always enforce scheme/host/IP-literal SSRF rules even when forwarding through a proxy.
         validate_external_url(&current_url, opts.allow_http)?;
+        // Never forward plaintext HTTP through a local proxy: proxy-side DNS skips
+        // `SsrfSafeResolver`, and without HTTPS TLS certificate verification a DNS-rebinding
+        // host could reach local loopback/metadata/LAN HTTP services.
+        if proxied_client.is_some() && !current_url.scheme().eq_ignore_ascii_case("https") {
+            return Err(SecurityPolicyError::new(
+                "Plaintext HTTP requests are blocked when routing through a proxy (HTTPS required)",
+            )
+            .into());
+        }
         let client = if let Some(ref c) = proxied_client {
             c
         } else {

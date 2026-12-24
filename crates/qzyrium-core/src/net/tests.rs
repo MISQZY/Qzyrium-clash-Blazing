@@ -77,6 +77,27 @@ async fn with_proxy_fallback_retries_on_ordinary_network_error() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test]
+async fn fetch_external_safe_blocks_plaintext_http_via_proxy() {
+    let url = Url::parse("http://example.com/sub").unwrap();
+    let err = fetch_external_safe(
+        &url,
+        SafeFetchOpts {
+            allow_http: true,
+            max_redirects: 4,
+            timeout: Duration::from_secs(5),
+            proxy_url: Some("http://127.0.0.1:7895"),
+            user_agent: None,
+        },
+        |u| validate_external_url(u, true),
+        |_| HeaderMap::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(is_security_policy_error(&err));
+    assert!(err.to_string().contains("HTTPS required"));
+}
+
 #[test]
 fn redirect_blocks_http_to_https_to_http_downgrade_with_security_policy_error() {
     let hop0 = Url::parse("http://example.com/start").unwrap();

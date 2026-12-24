@@ -473,7 +473,11 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
                 f"Expected libhev-socks5-tunnel.so for ABIs {', '.join(abis)}, missing: {', '.join(missing_abis)}"
             )
     except Exception as exc:
-        if strict:
+        msg = str(exc).lower()
+        is_security_error = any(
+            tok in msg for tok in ("sha-256", "sha256", "untrusted", "checksum", "refusing")
+        )
+        if strict or is_security_error:
             raise
         print(f"Warning: Could not fetch hev-socks5-tunnel automatically ({exc}); continuing without it.")
 

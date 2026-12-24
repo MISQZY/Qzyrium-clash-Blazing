@@ -230,6 +230,12 @@ pub(super) fn load_or_create_device_seed(data_dir: &Path) -> String {
 }
 
 pub(super) fn validate_subscription_url(url: &Url) -> Result<()> {
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(crate::net::SecurityPolicyError::new(
+            "Subscription URLs with embedded credentials are not allowed",
+        )
+        .into());
+    }
     validate_external_url(url, true)
 }
 
