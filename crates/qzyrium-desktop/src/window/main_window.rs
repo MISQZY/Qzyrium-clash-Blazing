@@ -47,7 +47,10 @@ fn build_root_view(
             #[cfg(windows)]
             let minimized = win_sys::is_window_minimized(window);
             #[cfg(not(windows))]
-            let minimized = false;
+            let minimized = {
+                let _ = window;
+                false
+            };
             this.state.update(cx, |s, cx| {
                 s.set_window_minimized(minimized, cx);
             });
