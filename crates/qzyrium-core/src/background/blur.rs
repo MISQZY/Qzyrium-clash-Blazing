@@ -13,6 +13,25 @@ use std::time::SystemTime;
 const BLUR_PREBAKE_MAX_SIDE: u32 = 960;
 pub const MAX_BACKGROUND_BLUR: u32 = 24;
 
+/// Reject UNC / SMB / network paths so background metadata/read calls can never initiate
+/// outbound SMB connections or leak NTLM credentials on Windows.
+fn is_unc_or_network_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            if matches!(prefix.kind(), Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Deterministic cache path for a pre-baked blurred background PNG:
 /// `<backgrounds_dir>/blur-<sha256_16>-r<blur>.png`.
 pub fn blurred_background_cache_path(
@@ -22,17 +41,21 @@ pub fn blurred_background_cache_path(
 ) -> PathBuf {
     let clamped = blur.min(MAX_BACKGROUND_BLUR);
     let fname = source.file_name().and_then(|n| n.to_str()).unwrap_or("bg");
-    let (len, mtime_nanos) = std::fs::metadata(source)
-        .map(|m| {
-            let nanos = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            (m.len(), nanos)
-        })
-        .unwrap_or((0, 0));
+    let (len, mtime_nanos) = if is_unc_or_network_path(source) {
+        (0, 0)
+    } else {
+        std::fs::metadata(source)
+            .map(|m| {
+                let nanos = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                (m.len(), nanos)
+            })
+            .unwrap_or((0, 0))
+    };
     let key = format!("{fname}:{clamped}:{len}:{mtime_nanos}");
     backgrounds_dir.join(format!(
         "blur-{}-r{clamped}.png",
@@ -192,6 +215,9 @@ fn load_or_get_cached_bg_source(
     source: &Path,
     keep_in_cache: bool,
 ) -> Result<(Arc<RgbaImage>, Arc<RgbaImage>, f64)> {
+    if is_unc_or_network_path(source) {
+        anyhow::bail!("Refusing UNC/network background image path");
+    }
     let meta = std::fs::metadata(source).context("Background image file not accessible")?;
     let modified = meta.modified().ok();
     let len = meta.len();

@@ -752,6 +752,7 @@ impl ProxiesPageView {
                 st_go_profiles.update(cx, |s, cx| {
                     s.set_tab(crate::state::NavTab::Profiles, cx);
                     if !has_any_profile {
+                        s.prepare_open_modal();
                         s.profiles_ui.add_dialog_open = true;
                     }
                     cx.notify();

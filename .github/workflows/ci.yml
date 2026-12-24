@@ -84,11 +84,11 @@ jobs:
       - name: Test qzyrium-core without default features
         if: runner.os == 'Windows'
         run: cargo test --locked --profile ci -p qzyrium-core --no-default-features
-      - name: Cache Mihomo and geodata resources
+      - name: Cache SHA-256 pinned geodata resources
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: resources
-          key: resources-${{ runner.os }}-${{ hashFiles('scripts/resources.lock.json') }}
+          path: resources/files
+          key: geodata-${{ runner.os }}-${{ hashFiles('scripts/resources.lock.json') }}
       - name: Prepare and verify Mihomo and geodata
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

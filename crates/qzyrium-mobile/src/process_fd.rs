@@ -65,21 +65,34 @@ fn spawn_err(msg: impl AsRef<str>) -> String {
 }
 
 #[cfg(unix)]
-pub fn bridge_spawn_process_with_inherited_fd(
+pub(crate) struct SpawnedInheritedFd {
+    pub pid: i32,
+    pub stdout_fd: std::os::unix::io::OwnedFd,
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_process_with_inherited_fd_owned(
     binary_path: &str,
     args_json: &str,
     env_json: &str,
     source_fd: i32,
     target_fd: i32,
-) -> String {
-    use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+) -> Result<SpawnedInheritedFd, String> {
+    use std::os::unix::io::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::Command;
 
-    let req = match parse_spawn_request(binary_path, args_json, env_json, source_fd, target_fd) {
-        Ok(r) => r,
-        Err(e) => return spawn_err(e),
-    };
+    let req = parse_spawn_request(binary_path, args_json, env_json, source_fd, target_fd)?;
+
+    // Validate source_fd is currently open before creating pipes so pipe2() cannot
+    // reuse a closed source_fd slot.
+    if unsafe { libc::fcntl(req.source_fd, libc::F_GETFD) } < 0 {
+        return Err(format!(
+            "source_fd {} is not an open file descriptor: {}",
+            req.source_fd,
+            std::io::Error::last_os_error()
+        ));
+    }
 
     let mut pipe_fds = [-1i32; 2];
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -87,7 +100,7 @@ pub fn bridge_spawn_process_with_inherited_fd(
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let pipe_rc = unsafe { libc::pipe(pipe_fds.as_mut_ptr()) };
     if pipe_rc != 0 {
-        return spawn_err(format!(
+        return Err(format!(
             "pipe() failed: {}",
             std::io::Error::last_os_error()
         ));
@@ -99,7 +112,7 @@ pub fn bridge_spawn_process_with_inherited_fd(
         if libc::fcntl(pipe_fds[0], libc::F_SETFD, libc::FD_CLOEXEC) < 0
             || libc::fcntl(pipe_fds[1], libc::F_SETFD, libc::FD_CLOEXEC) < 0
         {
-            return spawn_err(format!(
+            return Err(format!(
                 "fcntl(FD_CLOEXEC) failed: {}",
                 std::io::Error::last_os_error()
             ));
@@ -154,9 +167,13 @@ pub fn bridge_spawn_process_with_inherited_fd(
                 if libc::fcntl(dst, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-            } else if libc::dup2(src, dst) < 0 {
-                // POSIX dup2 clears FD_CLOEXEC on dst automatically.
-                return Err(std::io::Error::last_os_error());
+            } else {
+                if libc::dup2(src, dst) < 0 {
+                    // POSIX dup2 clears FD_CLOEXEC on dst automatically.
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Close the original FD in the child so only target_fd is inherited.
+                libc::close(src);
             }
 
             Ok(())
@@ -171,27 +188,54 @@ pub fn bridge_spawn_process_with_inherited_fd(
             let Ok(pid) = i32::try_from(child.id()) else {
                 let _ = child.kill();
                 let _ = child.wait();
-                return spawn_err("Spawned child PID exceeds i32 range");
+                return Err("Spawned child PID exceeds i32 range".to_string());
             };
-            // Serialize JSON before releasing ownership of `pipe_read` so serialization failure never leaks the FD.
-            let raw_fd = pipe_read.as_raw_fd();
+            Ok(SpawnedInheritedFd {
+                pid,
+                stdout_fd: pipe_read,
+            })
+        }
+        Err(e) => Err(format!("spawn failed: {e}")),
+    }
+}
+
+#[cfg(unix)]
+pub fn bridge_spawn_process_with_inherited_fd(
+    binary_path: &str,
+    args_json: &str,
+    env_json: &str,
+    source_fd: i32,
+    target_fd: i32,
+) -> String {
+    use std::os::unix::io::{AsRawFd, IntoRawFd};
+
+    match spawn_process_with_inherited_fd_owned(
+        binary_path,
+        args_json,
+        env_json,
+        source_fd,
+        target_fd,
+    ) {
+        Ok(spawned) => {
+            // Serialize JSON before releasing ownership of `stdout_fd` so serialization failure never leaks the FD.
+            let raw_fd = spawned.stdout_fd.as_raw_fd();
             match serde_json::to_string(&json!({
                 "ok": true,
-                "pid": pid,
+                "pid": spawned.pid,
                 "stdoutFd": raw_fd,
             })) {
                 Ok(json) => {
-                    let _ = pipe_read.into_raw_fd();
+                    let _ = spawned.stdout_fd.into_raw_fd();
                     json
                 }
                 Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _ = bridge_signal_process(spawned.pid, libc::SIGKILL);
+                    let _ = bridge_wait_process_exit(spawned.pid);
                     spawn_err("Serialization failed")
                 }
             }
         }
-        Err(e) => spawn_err(format!("spawn failed: {e}")),
+        Err(e) => spawn_err(e),
     }
 }
 

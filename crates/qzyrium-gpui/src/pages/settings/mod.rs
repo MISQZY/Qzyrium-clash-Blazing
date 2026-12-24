@@ -258,6 +258,16 @@ pub(super) fn format_core_channel_label(channel: &str, cx: &App) -> String {
     }
 }
 
+/// Keys whose JSON objects are replaced wholesale by settings forms (so removed keys must be
+/// captured and restored as an opaque object snapshot rather than recursing only into keys
+/// still present in `patch`).
+fn is_opaque_object_patch_key(key: &str) -> bool {
+    matches!(
+        key,
+        "options" | "dns" | "sniffer" | "resources" | "shortcuts" | "selectedGroupProxies"
+    )
+}
+
 /// Recursively snapshot the existing value (or `None`) at every leaf path present in `patch`.
 fn snapshot_patch_leaves(
     settings: &Value,
@@ -270,7 +280,7 @@ fn snapshot_patch_leaves(
     };
     for (k, v) in patch_obj {
         prefix.push(k.clone());
-        if v.is_object() {
+        if v.is_object() && !is_opaque_object_patch_key(k) {
             let cur = settings.get(k).unwrap_or(&Value::Null);
             snapshot_patch_leaves(cur, v, prefix, out);
         } else {
@@ -390,5 +400,35 @@ mod tests {
         assert_eq!(settings["kernel"]["mode"], "global");
         assert_eq!(settings["kernel"]["tun"]["enable"], true);
         assert_eq!(settings["sysProxy"]["mode"], "global");
+    }
+
+    #[test]
+    fn optimistic_rollback_restores_deleted_keys_in_opaque_options_objects() {
+        let mut settings = json!({
+            "kernel": {
+                "options": { "port": 7890, "socks-port": 7891 },
+                "tun": { "options": { "device": "Qzyrium", "udp-timeout": 60 } }
+            }
+        });
+        // Clearing `socks-port` and all keys in `tun.options`
+        let patch = json!({
+            "kernel": {
+                "options": { "port": 7890 },
+                "tun": { "options": {} }
+            }
+        });
+        let mut leaves = Vec::new();
+        let mut prefix = Vec::new();
+        snapshot_patch_leaves(&settings, &patch, &mut prefix, &mut leaves);
+
+        settings["kernel"]["options"] = json!({ "port": 7890 });
+        settings["kernel"]["tun"]["options"] = json!({});
+
+        restore_patch_leaves(&mut settings, leaves);
+        assert_eq!(settings["kernel"]["options"], json!({ "port": 7890, "socks-port": 7891 }));
+        assert_eq!(
+            settings["kernel"]["tun"]["options"],
+            json!({ "device": "Qzyrium", "udp-timeout": 60 })
+        );
     }
 }

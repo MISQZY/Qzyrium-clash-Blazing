@@ -31,10 +31,15 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(super) type SettingsWriteTx = tokio::sync::mpsc::UnboundedSender<(
-    Value,
-    tokio::sync::oneshot::Sender<anyhow::Result<(u64, Value)>>,
-)>;
+pub(super) enum SettingsWriteCmd {
+    Patch {
+        patch: Value,
+        reply: tokio::sync::oneshot::Sender<anyhow::Result<(u64, Value)>>,
+    },
+    Exclusive(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>),
+}
+
+pub(super) type SettingsWriteTx = tokio::sync::mpsc::UnboundedSender<SettingsWriteCmd>;
 
 pub const TRAFFIC_HISTORY_CAPACITY: usize = 60;
 
@@ -232,19 +237,25 @@ impl AppState {
         let is_elevated = services.hooks.is_elevated();
         let can_use_tun = services.hooks.can_use_tun();
         let settings_write_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let (settings_write_tx, mut settings_write_rx) = tokio::sync::mpsc::unbounded_channel::<(
-            Value,
-            tokio::sync::oneshot::Sender<anyhow::Result<(u64, Value)>>,
-        )>();
+        let (settings_write_tx, mut settings_write_rx) =
+            tokio::sync::mpsc::unbounded_channel::<SettingsWriteCmd>();
         let settings_svc = services.settings.clone();
         let writer_seq = settings_write_seq.clone();
         services.tokio.spawn(async move {
-            while let Some((patch, reply)) = settings_write_rx.recv().await {
-                let res = settings_svc.update_value(patch).await.map(|val| {
-                    let seq = writer_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    (seq, val)
-                });
-                let _ = reply.send(res);
+            while let Some(cmd) = settings_write_rx.recv().await {
+                match cmd {
+                    SettingsWriteCmd::Patch { patch, reply } => {
+                        let res = settings_svc.update_value(patch).await.map(|val| {
+                            let seq =
+                                writer_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            (seq, val)
+                        });
+                        let _ = reply.send(res);
+                    }
+                    SettingsWriteCmd::Exclusive(fut) => {
+                        fut.await;
+                    }
+                }
             }
         });
         let custom_themes: Vec<CustomThemePack> = ThemeStore::new(&services.data_dir)

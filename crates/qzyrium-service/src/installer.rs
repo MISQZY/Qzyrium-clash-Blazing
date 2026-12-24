@@ -479,8 +479,18 @@ mod imp {
         }
         cleanup_legacy_elevation_tasks();
 
-        // Give SCM a moment to release the service executable handle before removing directory
+        // Give SCM a moment to release the service executable handle before removing directory.
+        // Reject NTFS junctions/symlinks on both parent (`C:\ProgramData\Qzyrium`) and target
+        // so elevated uninstall cannot be redirected to delete arbitrary directories.
         let root = service_root_dir();
+        if let Some(parent) = root.parent() {
+            if parent.exists() {
+                crate::security::reject_reparse_point(parent)?;
+            }
+        }
+        if root.exists() {
+            crate::security::reject_reparse_point(&root)?;
+        }
         for attempt in 0..10 {
             if !root.exists() {
                 break;

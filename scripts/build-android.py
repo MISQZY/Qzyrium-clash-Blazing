@@ -296,6 +296,25 @@ def _resolve_mihomo_tag(repo: str, wanted_tag: str) -> str:
     return wanted_tag
 
 
+_BUILD_SECRET_ENV_KEYS = (
+    "ANDROID_KEYSTORE_BASE64",
+    "ANDROID_KEYSTORE_PATH",
+    "ANDROID_KEYSTORE_PASSWORD",
+    "ANDROID_KEY_ALIAS",
+    "ANDROID_KEY_PASSWORD",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+)
+
+
+def _sanitized_build_env() -> dict[str, str]:
+    """Return a copy of os.environ without release signing or GitHub token secrets."""
+    env = os.environ.copy()
+    for key in _BUILD_SECRET_ENV_KEYS:
+        env.pop(key, None)
+    return env
+
+
 def build_mihomo_cmfa(
     abis: list[str],
     core_spec: tuple[str, str, str] | None = None,
@@ -331,10 +350,15 @@ def build_mihomo_cmfa(
     clone_url = f"https://github.com/{repo}.git"
     with tempfile.TemporaryDirectory(prefix="qzyrium-mihomo-src-") as tmp_dir:
         src_dir = Path(tmp_dir) / "mihomo"
-        run(["git", "clone", "--depth", "1", "--branch", resolved_tag, clone_url, str(src_dir)])
+        clean_env = _sanitized_build_env()
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "--branch", resolved_tag, clone_url, str(src_dir)],
+            env=clean_env,
+            check=True,
+        )
         if commit_pin:
             head_sha = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=str(src_dir), text=True
+                ["git", "rev-parse", "HEAD"], cwd=str(src_dir), env=clean_env, text=True
             ).strip().lower()
             if head_sha != commit_pin:
                 raise RuntimeError(
@@ -351,8 +375,9 @@ def build_mihomo_cmfa(
             dest_dir = JNI_LIBS / abi
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest_file = dest_dir / "libmihomo.so"
+            tmp_out = dest_dir / ".libmihomo.so.tmp"
 
-            env = os.environ.copy()
+            env = _sanitized_build_env()
             env["PATH"] = f"{go_path.parent}{os.pathsep}{env.get('PATH', '')}"
             env["GOOS"] = "android"
             env["CGO_ENABLED"] = "1"
@@ -381,18 +406,23 @@ def build_mihomo_cmfa(
                 "-ldflags",
                 ldflags,
                 "-o",
-                str(dest_file),
+                str(tmp_out),
                 ".",
             ]
             print(f">>> [abi={abi}, GOARCH={arch_env['GOARCH']}] {' '.join(cmd)}")
-            subprocess.run(cmd, cwd=str(src_dir), env=env, check=True)
-            dest_file.chmod(0o755)
-            if is_64bit:
-                _check_elf64_16k_alignment(dest_file)
-            if not _file_contains_marker(dest_file, b"QZYRIUM_PROTECT_SOCK"):
-                raise RuntimeError(
-                    f"{dest_file.relative_to(ROOT)} is missing QZYRIUM_PROTECT_SOCK protect hook marker"
-                )
+            try:
+                subprocess.run(cmd, cwd=str(src_dir), env=env, check=True)
+                tmp_out.chmod(0o755)
+                if is_64bit:
+                    _check_elf64_16k_alignment(tmp_out)
+                if not _file_contains_marker(tmp_out, b"QZYRIUM_PROTECT_SOCK"):
+                    raise RuntimeError(
+                        f"{dest_file.relative_to(ROOT)} is missing QZYRIUM_PROTECT_SOCK protect hook marker"
+                    )
+                os.replace(tmp_out, dest_file)
+            except Exception:
+                tmp_out.unlink(missing_ok=True)
+                raise
             print(f"Built {dest_file.relative_to(ROOT)} ({dest_file.stat().st_size} bytes)")
 
 
@@ -476,7 +506,8 @@ def build_rust_jni(abis: list[str], release: bool, profile: str | None = None) -
         cmd.extend(["--profile", "mobile-release"])
     elif profile:
         cmd.extend(["--profile", profile])
-    run(cmd, cwd=ROOT)
+    print(f">>> {' '.join(cmd)}")
+    subprocess.run(cmd, cwd=str(ROOT), env=_sanitized_build_env(), check=True)
 
 
 def _check_elf64_16k_alignment(so_path: Path) -> None:

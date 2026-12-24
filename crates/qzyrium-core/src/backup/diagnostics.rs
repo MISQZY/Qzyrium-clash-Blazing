@@ -6,6 +6,35 @@ use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
+/// Redacts sensitive credential values (`secret`, `password`, `uuid`, `private-key`, `psk`,
+/// `auth-str`, `token`, `obfs-password`, etc.) in YAML config text while preserving valid YAML
+/// structure, indentation, and diff readability for UI preview/diff dialogs.
+pub fn redact_yaml_secrets(input: &str) -> String {
+    static RE_YAML_SECRET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE_YAML_SECRET.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)(^|[\s{,\-])(secret|password|obfs-password|uuid|private-key|private_key|auth-str|auth_str|psk|token)(\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,\}\]\r\n#]+)"#,
+        )
+        .unwrap()
+    });
+    let mut out = String::with_capacity(input.len());
+    for (idx, line) in input.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let replaced = re.replace_all(line, |caps: &regex::Captures| {
+            let val = caps[4].trim();
+            if val.is_empty() || val == "null" || val == "~" || val == "\"\"" || val == "''" {
+                caps[0].to_string()
+            } else {
+                format!("{}{}{}\"[REDACTED]\"", &caps[1], &caps[2], &caps[3])
+            }
+        });
+        out.push_str(&replaced);
+    }
+    out
+}
+
 /// Redact secrets, tokens, passwords, IPs, UUIDs, user home paths, and subscription URLs
 /// before exporting diagnostics.
 pub fn redact_diagnostic_text(input: &str) -> String {
@@ -540,5 +569,34 @@ mod tests {
             content.contains("[10:00:01] [ERROR] line1\nline2\nline3"),
             "multi-line payload order was corrupted: {content:?}"
         );
+    }
+
+    #[test]
+    fn redact_yaml_secrets_masks_controller_secret_and_proxy_credentials() {
+        let yaml = "\
+mixed-port: 7895
+external-controller: 127.0.0.1:9095
+secret: live-controller-secret-123
+proxies:
+  - name: US-VLESS
+    type: vless
+    uuid: 11111111-2222-3333-4444-555555555555
+    private-key: wg-priv-key-abc
+  - { name: Trojan, type: trojan, password: \"my-secret-pw\", obfs-password: 'obfs123' }
+";
+        let redacted = redact_yaml_secrets(yaml);
+        for leaked in [
+            "live-controller-secret-123",
+            "11111111-2222-3333-4444-555555555555",
+            "wg-priv-key-abc",
+            "my-secret-pw",
+            "obfs123",
+        ] {
+            assert!(!redacted.contains(leaked), "YAML preview leaked {leaked}: {redacted}");
+        }
+        assert!(redacted.contains("mixed-port: 7895"));
+        assert!(redacted.contains("secret: \"[REDACTED]\""));
+        assert!(redacted.contains("name: US-VLESS"));
+        assert!(redacted.contains("password: \"[REDACTED]\""));
     }
 }

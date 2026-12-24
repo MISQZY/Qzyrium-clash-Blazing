@@ -7,7 +7,7 @@ use gpui::{BorrowAppContext, Context, Window};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
 use qzyrium_core::backup::{
     export_backup_json_with_password, export_diagnostics_zip,
-    import_backup_json_with_password_owned,
+    import_backup_json_with_password_owned, redact_yaml_secrets,
 };
 use qzyrium_core::{
     ActiveConfigBuilder, CustomLocalizationPack, CustomLocalizationStore, LogMessage, LogSource,
@@ -21,7 +21,13 @@ pub(super) async fn write_settings_via_queue(
     patch: Value,
 ) -> anyhow::Result<(u64, Value)> {
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    if tx.send((patch, reply_tx)).is_err() {
+    if tx
+        .send(super::SettingsWriteCmd::Patch {
+            patch,
+            reply: reply_tx,
+        })
+        .is_err()
+    {
         anyhow::bail!("Settings writer channel closed");
     }
     reply_rx
@@ -290,7 +296,13 @@ impl AppState {
         self.settings_mutation_gen = self.settings_mutation_gen.wrapping_add(1);
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         // Enqueue synchronously on the UI thread so disk writes strictly preserve call order (FIFO).
-        let enqueued = self.settings_write_tx.send((patch, reply_tx)).is_ok();
+        let enqueued = self
+            .settings_write_tx
+            .send(super::SettingsWriteCmd::Patch {
+                patch,
+                reply: reply_tx,
+            })
+            .is_ok();
         self.spawn_tokio_ok(
             cx,
             move |_| async move {
@@ -323,8 +335,9 @@ impl AppState {
                 let (profile, raw) = services.profiles.get_active_profile_with_content().await?;
                 let rendered = ActiveConfigBuilder::from_settings(s)
                     .render_with_rules(&raw, &profile.custom_rules)
+                    .map(|yaml| redact_yaml_secrets(&yaml))
                     .unwrap_or_else(|e| synthesis_err_tpl.replace("{error}", &e.to_string()));
-                Ok((raw, rendered))
+                Ok((redact_yaml_secrets(&raw), rendered))
             },
             move |res, s, cx| {
                 if s.modal_open_gen != gen || !s.active_tab.is_settings_family() {
@@ -427,6 +440,7 @@ impl AppState {
     ) {
         let pw_opt = password.filter(|p| !p.is_empty());
         let filter_backup = cx.t("networksettings", "fileFilterBackup");
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_dialog_task(
             cx,
             move |services| async move {
@@ -451,22 +465,48 @@ impl AppState {
                         })
                         .await
                         .map_err(|e| anyhow::anyhow!(e))??;
-                        let archive = import_backup_json_with_password_owned(
-                            raw,
-                            pw_opt.as_deref(),
-                            &services.settings,
-                            &services.profiles,
-                            &services.data_dir,
-                        )
-                        .await?;
-                        let active = services.profiles.get_active_profile_id().await;
-                        let active_yaml = services
-                            .profiles
-                            .get_active_profile_content()
+                        // Serialize backup import through `settings_write_tx` so earlier queued
+                        // settings patches finish before import and cannot overwrite imported data.
+                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                        let queued = write_tx.send(super::SettingsWriteCmd::Exclusive(Box::pin(
+                            async move {
+                                let res = async {
+                                    let archive = import_backup_json_with_password_owned(
+                                        raw,
+                                        pw_opt.as_deref(),
+                                        &services.settings,
+                                        &services.profiles,
+                                        &services.data_dir,
+                                    )
+                                    .await?;
+                                    let active = services.profiles.get_active_profile_id().await;
+                                    let active_yaml = services
+                                        .profiles
+                                        .get_active_profile_content()
+                                        .await
+                                        .unwrap_or_default();
+                                    Ok::<
+                                        (Value, Vec<ProfileItem>, Option<String>, String),
+                                        anyhow::Error,
+                                    >((
+                                        archive.settings,
+                                        archive.profiles,
+                                        active,
+                                        active_yaml,
+                                    ))
+                                }
+                                .await;
+                                let _ = done_tx.send(res);
+                            },
+                        )));
+                        if queued.is_err() {
+                            anyhow::bail!("Settings writer channel closed");
+                        }
+                        let imported = done_rx
                             .await
-                            .unwrap_or_default();
+                            .map_err(|_| anyhow::anyhow!("Settings writer task cancelled"))??;
                         Ok::<Option<(Value, Vec<ProfileItem>, Option<String>, String)>, anyhow::Error>(
-                            Some((archive.settings, archive.profiles, active, active_yaml)),
+                            Some(imported),
                         )
                     })
                     .await

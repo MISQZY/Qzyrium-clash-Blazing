@@ -313,6 +313,7 @@ impl AppState {
         if let Some(u) = url {
             self.insert_clipboard_dismissed(u.clone());
             self.set_tab(NavTab::Profiles, cx);
+            self.prepare_open_modal();
             self.profiles_ui.add_prefill_url = Some(u);
             self.profiles_ui.add_prefill_name = name;
             self.profiles_ui.add_dialog_open = true;
@@ -1011,8 +1012,9 @@ impl AppState {
                 let builder = ActiveConfigBuilder::from_settings(settings);
                 let rendered = builder
                     .render_with_rules(&raw, &custom_rules)
+                    .map(|yaml| qzyrium_core::backup::redact_yaml_secrets(&yaml))
                     .unwrap_or_else(|e| render_err_tpl.replace("{error}", &e.to_string()));
-                Ok((raw, rendered))
+                Ok((qzyrium_core::backup::redact_yaml_secrets(&raw), rendered))
             },
             move |res, s, cx| {
                 if s.modal_open_gen != gen

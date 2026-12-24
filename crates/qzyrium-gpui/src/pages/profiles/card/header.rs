@@ -252,6 +252,7 @@ impl ProfilesPageView {
                 cx.listener(move |this, _, _, cx| {
                     this.open_menu_id = None;
                     st_info.update(cx, |s, cx| {
+                        s.prepare_open_modal();
                         s.profiles_ui.info_dialog_id = Some(id_info.clone());
                         cx.notify();
                     });
@@ -287,7 +288,7 @@ impl ProfilesPageView {
                         this.open_menu_id = None;
                         this.qr_as_deeplink = false;
                         this.state.update(cx, |s, cx| {
-                            s.closing_dialog = None;
+                            s.prepare_open_modal();
                             s.profiles_ui.qr_dialog_id = Some(qr_pid.clone());
                             cx.notify();
                         });
@@ -347,6 +348,7 @@ impl ProfilesPageView {
                 cx.listener(move |this, _, _, cx| {
                     this.open_menu_id = None;
                     st_del.update(cx, |s, cx| {
+                        s.prepare_open_modal();
                         s.profiles_ui.delete_confirm_id = Some(id_del.clone());
                         cx.notify();
                     });

@@ -994,6 +994,7 @@ impl AppState {
     }
 
     pub fn open_providers_dialog(&mut self, is_proxy: bool, cx: &mut Context<Self>) {
+        self.prepare_open_modal();
         self.proxies_ui.providers_open = true;
         self.proxies_ui.providers_is_proxy = is_proxy;
         self.proxies_ui.providers_list.clear();
@@ -1142,6 +1143,7 @@ impl AppState {
             self.proxies_ui.service_check_custom_cache = None;
             self.proxies_ui.service_check_ip_info = None;
         }
+        self.prepare_open_modal();
         self.proxies_ui.service_check_node = Some(node.clone());
         self.proxies_ui.service_check_tab = tab;
 

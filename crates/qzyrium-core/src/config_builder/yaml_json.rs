@@ -420,6 +420,7 @@ impl<'de> DeserializeSeed<'de> for RootKeySeed<'_> {
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Option<String>, A::Error> {
                 self.0.enter()?;
                 while seq.next_element_seed(BoundedIgnoredSeed(self.0))?.is_some() {}
+                self.0.exit();
                 Ok(None)
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Option<String>, A::Error> {
@@ -427,6 +428,7 @@ impl<'de> DeserializeSeed<'de> for RootKeySeed<'_> {
                 while map.next_key_seed(BoundedIgnoredSeed(self.0))?.is_some() {
                     map.next_value_seed(BoundedIgnoredSeed(self.0))?;
                 }
+                self.0.exit();
                 Ok(None)
             }
         }
@@ -596,5 +598,16 @@ proxies: []
             yaml.push_str(&format!("? *e\n: {i}\n"));
         }
         assert!(parse_yaml_top_keys_to_json(&yaml, &["proxies"]).is_err());
+    }
+
+    #[test]
+    fn parse_yaml_top_keys_handles_more_than_max_depth_complex_root_keys() {
+        let mut yaml = String::new();
+        for i in 0..(MAX_YAML_DEPTH + 16) {
+            yaml.push_str(&format!("? [k{i}]\n: {i}\n"));
+        }
+        yaml.push_str("proxies:\n  - name: ok\n");
+        let val = parse_yaml_top_keys_to_json(&yaml, &["proxies"]).expect("valid complex keys");
+        assert_eq!(val["proxies"][0]["name"], "ok");
     }
 }

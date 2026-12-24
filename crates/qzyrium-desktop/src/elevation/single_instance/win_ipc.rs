@@ -8,7 +8,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE,
-    FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+    FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, SECURITY_ANONYMOUS,
+    SECURITY_SQOS_PRESENT,
 };
 
 struct ServerControl {
@@ -243,7 +244,7 @@ pub fn notify(deep_link: Option<&str>) -> bool {
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
+                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_ANONYMOUS.0),
                 None,
             ) {
                 let mut written = 0u32;
@@ -284,7 +285,7 @@ pub fn stop_server() {
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
+                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_ANONYMOUS.0),
                 None,
             ) {
                 let _ = CloseHandle(h);

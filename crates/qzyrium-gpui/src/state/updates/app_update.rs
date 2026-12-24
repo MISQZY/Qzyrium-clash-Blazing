@@ -617,6 +617,7 @@ impl AppState {
     }
 
     pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.prepare_open_modal();
         self.whats_new_open = true;
         if self.whats_new_loading || !self.whats_new_releases.is_empty() {
             cx.notify();

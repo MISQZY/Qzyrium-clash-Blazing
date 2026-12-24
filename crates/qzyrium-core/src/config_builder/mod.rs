@@ -527,6 +527,22 @@ impl ActiveConfigBuilder {
                         && (!strict || !GEO_UPDATE_KEYS.contains(&k));
                     allowed.then_some(k)
                 });
+                // Never allow loopback, private, file://, or non-HTTPS geox-url overrides.
+                if let Some(geox) = doc_map
+                    .get_mut("geox-url")
+                    .and_then(|v| v.as_object_mut())
+                {
+                    geox.retain(|_, v| {
+                        v.as_str()
+                            .and_then(|u| reqwest::Url::parse(u.trim()).ok())
+                            .is_some_and(|parsed| {
+                                crate::net::validate_external_url(&parsed, false).is_ok()
+                            })
+                    });
+                    if geox.is_empty() {
+                        doc_map.remove("geox-url");
+                    }
+                }
             }
         }
 

@@ -116,6 +116,27 @@ pub(super) fn apply_sniffer_and_dns(settings: &Json, doc: &mut Json) -> bool {
     has_dns_override
 }
 
+fn is_catchall_fake_ip_filter(pattern: &str) -> bool {
+    let trimmed = pattern.trim();
+    if matches!(
+        trimmed,
+        "*" | "**" | "+" | "+." | "+.*" | "*.*" | "."
+    ) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(re) = lower.strip_prefix("regexp:") {
+        let re_trimmed = re.trim();
+        if matches!(
+            re_trimmed,
+            ".*" | ".+" | "^.*$" | "^.+$" | "^.*" | ".*$" | "^.+" | ".+$" | ""
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn apply_tun_and_fakeip(
     settings: &Json,
     doc: &mut Json,
@@ -128,12 +149,22 @@ pub(super) fn apply_tun_and_fakeip(
     let tun_enable = tun["enable"].as_bool().unwrap_or(false);
     let tun_ipv6 = tun["ipv6"].as_bool().unwrap_or(false);
     let mobile_power_save = kernel["mobilePowerSave"].as_bool().unwrap_or(false);
+    let trusted_dns_sets_filter_mode = kernel
+        .get("dns")
+        .and_then(|d| d.as_object())
+        .is_some_and(|d| {
+            d.get("fake-ip-filter-mode")
+                .is_some_and(|v| !v.is_null())
+        });
 
     if tun_enable {
-        let direct_fd = tun
-            .get("fileDescriptor")
-            .and_then(|v| v.as_u64())
-            .filter(|&fd| fd >= 3);
+        let direct_fd = if strict_service_mode {
+            None
+        } else {
+            tun.get("fileDescriptor")
+                .and_then(|v| v.as_u64())
+                .filter(|&fd| fd >= 3)
+        };
         let mut dns_hijack: Vec<String> = tun
             .get("dnsHijack")
             .and_then(|v| v.as_array())
@@ -295,7 +326,7 @@ pub(super) fn apply_tun_and_fakeip(
                 .or_insert_with(|| json!([]));
             if let Some(arr) = filter_arr.as_array_mut() {
                 // Strip catch-all wildcards injected by untrusted profiles
-                arr.retain(|x| !matches!(x.as_str().map(str::trim), Some("*" | "+" | "+.*")));
+                arr.retain(|x| !x.as_str().is_some_and(is_catchall_fake_ip_filter));
                 for pat in essential_filters {
                     if !arr.iter().any(|x| x.as_str() == Some(pat)) {
                         arr.push(json!(pat));
@@ -306,11 +337,15 @@ pub(super) fn apply_tun_and_fakeip(
         }
 
         // Enforce DNS leak hardening unconditionally even when settings.kernel.dns overrides
-        // parts of the DNS section: prevent AAAA/IPv6 DNS leaks when TUN IPv6 is disabled and
-        // strip catch-all fake-ip-filter wildcards injected by untrusted profiles.
+        // parts of the DNS section: keep DNS enabled in TUN mode, block untrusted
+        // fake-ip-filter-mode: whitelist bypasses, prevent AAAA/IPv6 DNS leaks when TUN IPv6
+        // is disabled, and strip catch-all fake-ip-filter wildcards injected by untrusted profiles.
         if let Some(dns_map) = doc.get_mut("dns").and_then(|d| d.as_object_mut()) {
+            dns_map.insert("enable".to_string(), json!(true));
+            if !trusted_dns_sets_filter_mode {
+                dns_map.insert("fake-ip-filter-mode".to_string(), json!("blacklist"));
+            }
             if direct_fd.is_some() {
-                dns_map.insert("enable".to_string(), json!(true));
                 // Mihomo derives tun.Inet4Address from dns.FakeIPRange.Addr()/30 (ignoring YAML
                 // tun.inet4-address). Align to 198.18.0.1/16 so system/mixed TCP listeners bind
                 // directly to Android tun0's 198.18.0.1 address (fakeip.Pool allocates .3+).
@@ -323,7 +358,7 @@ pub(super) fn apply_tun_and_fakeip(
                 .get_mut("fake-ip-filter")
                 .and_then(|v| v.as_array_mut())
             {
-                arr.retain(|x| !matches!(x.as_str().map(str::trim), Some("*" | "+" | "+.*")));
+                arr.retain(|x| !x.as_str().is_some_and(is_catchall_fake_ip_filter));
             }
         }
 
@@ -683,5 +718,75 @@ rules:
             assert_eq!(doc["dns"]["fake-ip-range"], "198.18.0.1/16");
             assert_eq!(doc["dns"]["cache-algorithm"], "arc");
         }
+    }
+
+    #[test]
+    fn tun_hardens_fake_ip_filter_mode_catchalls_and_partial_dns_override() {
+        let settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "dns": {
+                    "nameserver": ["https://dns.google/dns-query"]
+                },
+                "tun": {
+                    "enable": true,
+                    "ipv6": false
+                }
+            }
+        });
+        let profile = r#"
+proxies: []
+dns:
+  enable: false
+  fake-ip-filter-mode: whitelist
+  fake-ip-filter:
+    - "*"
+    - "**"
+    - "+."
+    - "*.*"
+    - "regexp:.*"
+    - "regexp:^.*$"
+    - "*.internal.example"
+rules:
+  - MATCH,DIRECT
+"#;
+        let rendered = ActiveConfigBuilder::from_settings(settings)
+            .render(profile)
+            .unwrap();
+        let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(doc["dns"]["enable"], true);
+        assert_eq!(doc["dns"]["fake-ip-filter-mode"], "blacklist");
+        let filters: Vec<&str> = doc["dns"]["fake-ip-filter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(filters.contains(&"*.internal.example"));
+        for bad in ["*", "**", "+.", "*.*", "regexp:.*", "regexp:^.*$"] {
+            assert!(!filters.contains(&bad), "catch-all {bad} should be stripped");
+        }
+    }
+
+    #[test]
+    fn strict_service_mode_ignores_tun_file_descriptor() {
+        let settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "tun": {
+                    "enable": true,
+                    "fileDescriptor": 7
+                }
+            }
+        });
+        let rendered = ActiveConfigBuilder::from_settings(settings)
+            .with_strict_service_mode(true)
+            .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+            .unwrap();
+        let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert!(doc["tun"].get("file-descriptor").is_none());
+        assert_eq!(doc["tun"]["auto-route"], true);
     }
 }

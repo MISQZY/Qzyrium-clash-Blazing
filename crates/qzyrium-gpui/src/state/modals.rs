@@ -420,6 +420,13 @@ impl AppState {
         }
     }
 
+    /// Cancels any in-flight modal close animation so reopening a modal within
+    /// `DIALOG_DURATION` is never immediately dismissed by the stale timer.
+    pub fn prepare_open_modal(&mut self) {
+        self.closing_dialog = None;
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+    }
+
     pub(super) fn finish_close(&mut self, id: &str) {
         match id {
             "whats-new-backdrop" => self.whats_new_open = false,

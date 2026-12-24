@@ -5,7 +5,7 @@ mod mobile;
 
 pub use crypto::{decrypt_backup_json, encrypt_backup_json, is_encrypted_backup_json};
 #[cfg(feature = "backup-zip")]
-pub use diagnostics::{export_diagnostics_zip, redact_diagnostic_text};
+pub use diagnostics::{export_diagnostics_zip, redact_diagnostic_text, redact_yaml_secrets};
 pub use mobile::normalize_mobile_backup_json;
 
 use crate::atomic::WriteBatch;
@@ -341,6 +341,7 @@ async fn import_parsed_backup(
 
     // Validate settings, URLs, profile IDs, profile YAMLs, and themes BEFORE acquiring locks.
     let mut normalized = SettingService::normalize(&archive.settings)?;
+    sanitize_imported_backup_settings(&mut normalized);
     for profile in &mut archive.profiles {
         if let Some(raw_url) = profile.support_url.as_deref() {
             profile.support_url = crate::net::validate_external_open_url(raw_url).ok();
@@ -480,6 +481,48 @@ async fn import_parsed_backup(
     Ok(archive)
 }
 
+/// Strips machine-local paths and high-risk supply-chain overrides from untrusted backup JSON
+/// so importing a backup cannot trigger UNC/SMB leaks, hijack future core updates, or inject
+/// loopback/SSRF URLs into `geox-url`.
+fn sanitize_imported_backup_settings(normalized: &mut Value) {
+    if let Some(general) = normalized
+        .get_mut("general")
+        .and_then(|v| v.as_object_mut())
+    {
+        general.insert("customBackgroundPath".to_string(), Value::String(String::new()));
+    }
+    if let Some(kernel) = normalized
+        .get_mut("kernel")
+        .and_then(|v| v.as_object_mut())
+    {
+        if kernel
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .is_some_and(|ch| ch.eq_ignore_ascii_case("custom") || ch.eq_ignore_ascii_case("local"))
+        {
+            kernel.insert("channel".to_string(), Value::String("stable".to_string()));
+        }
+        kernel.insert("coreCustomRepo".to_string(), Value::String(String::new()));
+        kernel.insert(
+            "coreCustomAssetPrefix".to_string(),
+            Value::String(String::new()),
+        );
+        kernel.insert("coreCustomTag".to_string(), Value::String(String::new()));
+        if let Some(geox) = kernel
+            .get_mut("resources")
+            .and_then(|r| r.as_object_mut())
+            .and_then(|r| r.get_mut("geox-url"))
+            .and_then(|g| g.as_object_mut())
+        {
+            geox.retain(|_, v| {
+                v.as_str()
+                    .and_then(|u| reqwest::Url::parse(u.trim()).ok())
+                    .is_some_and(|parsed| crate::net::validate_external_url(&parsed, false).is_ok())
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +537,34 @@ mod tests {
         let multibyte = "Привет \"мир\"\n";
         assert!(ensure_backup_size_within(multibyte.len(), multibyte.len()).is_ok());
         assert!(ensure_backup_size_within(multibyte.len(), multibyte.len() - 1).is_err());
+    }
+
+    #[test]
+    fn sanitize_imported_backup_settings_strips_supply_chain_unc_and_ssrf_geox() {
+        let mut settings = crate::settings::default_app_config_json();
+        settings["general"]["customBackgroundPath"] = json!(r"\\attacker\share\bg.png");
+        settings["kernel"]["channel"] = json!("custom");
+        settings["kernel"]["coreCustomRepo"] = json!("evil/core");
+        settings["kernel"]["coreCustomAssetPrefix"] = json!("evil");
+        settings["kernel"]["coreCustomTag"] = json!("v1.0.0");
+        settings["kernel"]["resources"] = json!({
+            "geox-url": {
+                "geoip": "http://127.0.0.1:8080/geoip.dat",
+                "geosite": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+            }
+        });
+
+        sanitize_imported_backup_settings(&mut settings);
+
+        assert_eq!(settings["general"]["customBackgroundPath"], "");
+        assert_eq!(settings["kernel"]["channel"], "stable");
+        assert_eq!(settings["kernel"]["coreCustomRepo"], "");
+        assert_eq!(settings["kernel"]["coreCustomAssetPrefix"], "");
+        assert_eq!(settings["kernel"]["coreCustomTag"], "");
+        let geox = settings["kernel"]["resources"]["geox-url"]
+            .as_object()
+            .unwrap();
+        assert!(!geox.contains_key("geoip"));
+        assert!(geox.contains_key("geosite"));
     }
 }

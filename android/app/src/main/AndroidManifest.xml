@@ -215,6 +215,9 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn_tunnel" />
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="true" />
         </service>
 
         <service
@@ -262,7 +265,7 @@
 
         <receiver
             android:name=".vpn.BootReceiver"
-            android:exported="false"
+            android:exported="true"
             android:process=":vpn">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

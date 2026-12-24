@@ -451,14 +451,54 @@ mod jni_exports {
         source_fd: jint,
         target_fd: jint,
     ) -> jstring {
-        jni_catch_string!(env, {
-            let bin = jni_req_str!(env, binary_path);
-            let args = jni_str_arg!(env, args_json, "[]");
-            let envs = jni_str_arg!(env, env_json, "{}");
-            Some(crate::process_fd::bridge_spawn_process_with_inherited_fd(
+        use std::os::unix::io::{AsRawFd, IntoRawFd};
+
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Ok(Some(bin)) = jstr_checked(&mut env, &binary_path) else {
+                return std::ptr::null_mut();
+            };
+            let args = match jstr_checked(&mut env, &args_json) {
+                Ok(Some(s)) => s,
+                Ok(None) => "[]".to_string(),
+                Err(()) => return std::ptr::null_mut(),
+            };
+            let envs = match jstr_checked(&mut env, &env_json) {
+                Ok(Some(s)) => s,
+                Ok(None) => "{}".to_string(),
+                Err(()) => return std::ptr::null_mut(),
+            };
+
+            match crate::process_fd::spawn_process_with_inherited_fd_owned(
                 &bin, &args, &envs, source_fd, target_fd,
-            ))
-        })
+            ) {
+                Ok(spawned) => {
+                    let payload = serde_json::json!({
+                        "ok": true,
+                        "pid": spawned.pid,
+                        "stdoutFd": spawned.stdout_fd.as_raw_fd(),
+                    })
+                    .to_string();
+                    let jstr = to_jstring(&mut env, &payload);
+                    if jstr.is_null() {
+                        // JVM failed to allocate the return string: kill + reap child and let
+                        // `spawned.stdout_fd` drop/close cleanly so nothing leaks.
+                        let _ = crate::process_fd::bridge_signal_process(
+                            spawned.pid,
+                            libc::SIGKILL,
+                        );
+                        let _ = crate::process_fd::bridge_wait_process_exit(spawned.pid);
+                        return std::ptr::null_mut();
+                    }
+                    let _ = spawned.stdout_fd.into_raw_fd();
+                    jstr
+                }
+                Err(err) => {
+                    let payload = serde_json::json!({ "ok": false, "error": err }).to_string();
+                    to_jstring(&mut env, &payload)
+                }
+            }
+        }))
+        .unwrap_or(std::ptr::null_mut())
     }
 
     /// # Safety

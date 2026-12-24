@@ -537,21 +537,27 @@ impl SettingService {
                 app_config_json
             };
 
-        let mut rotated_legacy_secret = false;
-        let mut initial_value = read_checked(&config_path, |data| {
-            let loaded = serde_json::from_str::<Value>(data).ok()?;
-            Self::normalize(&loaded).ok()
+        let (initial_value, rotated_legacy_secret) = read_checked(&config_path, |data| {
+            let mut loaded = serde_json::from_str::<Value>(data).ok()?;
+            let mut rotated = false;
+            if let Some(kernel) = loaded.get_mut("kernel").and_then(|v| v.as_object_mut()) {
+                if kernel
+                    .get("controllerSecret")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s == LEGACY_STATIC_CONTROLLER_SECRET || s.trim().is_empty())
+                {
+                    kernel.insert(
+                        "controllerSecret".to_string(),
+                        Value::String(generate_controller_secret()),
+                    );
+                    rotated = true;
+                }
+            }
+            let normalized = Self::normalize(&loaded).ok()?;
+            Some((normalized, rotated))
         })
-        .unwrap_or_else(default_app_config_json);
+        .unwrap_or_else(|| (default_app_config_json(), false));
 
-        if initial_value["kernel"]["controllerSecret"]
-            .as_str()
-            .is_some_and(|s| s == LEGACY_STATIC_CONTROLLER_SECRET || s.trim().is_empty())
-        {
-            initial_value["kernel"]["controllerSecret"] =
-                Value::String(generate_controller_secret());
-            rotated_legacy_secret = true;
-        }
         if rotated_legacy_secret && config_path.exists() {
             if let Ok(serialized) = serde_json::to_string_pretty(&initial_value) {
                 let _ = write_atomic_checked(
@@ -694,5 +700,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), valid_bak);
+    }
+
+    #[tokio::test]
+    async fn load_rotates_empty_and_legacy_controller_secret_without_wiping_settings() {
+        for bad_secret in ["", "   ", LEGACY_STATIC_CONTROLLER_SECRET] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = default_app_config_json();
+            cfg["general"]["language"] = json!("en");
+            cfg["kernel"]["mixedPort"] = json!(17895);
+            cfg["kernel"]["controllerSecret"] = json!(bad_secret);
+            let path = dir.path().join("settings.json");
+            std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+
+            let svc = SettingService::new(dir.path());
+            let loaded = svc.get_value().await;
+            assert_eq!(loaded["general"]["language"], "en");
+            assert_eq!(loaded["kernel"]["mixedPort"], 17895);
+            let rotated = loaded["kernel"]["controllerSecret"].as_str().unwrap();
+            assert!(!rotated.trim().is_empty());
+            assert_ne!(rotated, LEGACY_STATIC_CONTROLLER_SECRET);
+
+            let persisted: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(persisted["kernel"]["controllerSecret"], rotated);
+            assert_eq!(persisted["general"]["language"], "en");
+        }
     }
 }

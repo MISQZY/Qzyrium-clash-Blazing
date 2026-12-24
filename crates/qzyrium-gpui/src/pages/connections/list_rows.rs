@@ -244,6 +244,7 @@ pub(super) fn render_process_group_row(
         cx.t("connections", "closeProcessConnections"),
         move |cx| {
             st_qr.update(cx, |s, cx| {
+                s.prepare_open_modal();
                 s.connections_ui.quick_rule_target = Some(QuickRuleTarget {
                     host: String::new(),
                     process: p_qr.clone(),
@@ -429,6 +430,7 @@ pub(super) fn render_flat_connection_row(
         cx.t("connections", "closeConnection"),
         move |cx| {
             st_qr.update(cx, |s, cx| {
+                s.prepare_open_modal();
                 s.connections_ui.quick_rule_target = Some(qt.clone());
                 cx.notify();
             });
@@ -473,6 +475,7 @@ pub(super) fn render_flat_connection_row(
                     let conn_snap = conn.clone();
                     move |_, _, cx| {
                         st_det.update(cx, |s, cx| {
+                            s.prepare_open_modal();
                             s.connections_ui.selected_id = Some(cid_det.clone());
                             s.connections_ui.selected_snapshot = Some(conn_snap.clone());
                             cx.notify();

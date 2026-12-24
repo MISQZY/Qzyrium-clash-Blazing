@@ -21,18 +21,37 @@ class BootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
+            var shouldFallbackNotify = false
+            var fallbackLang = "ru"
             try {
                 val repo = AppRepository(appContext)
                 val settings = repo.loadSettings()
+                fallbackLang = settings.language
                 if (!settings.autoConnectOnBoot) return@launch
                 if (repo.getActiveProfileWithYaml() == null) return@launch
                 if (!settings.enableTun || VpnService.prepare(appContext) == null) {
-                    QzyriumVpnService.startVpn(appContext)
+                    val started = QzyriumVpnService.startVpn(appContext)
+                    if (!started) {
+                        shouldFallbackNotify = true
+                    }
+                } else {
+                    shouldFallbackNotify = true
                 }
             } catch (e: Exception) {
-                // Swallow background FGS restrictions on Android 12–15 so boot never crashes.
+                // Swallow background FGS restrictions on Android 12–15 so boot never crashes,
+                // and surface a tap-to-connect notification instead of failing silently.
+                shouldFallbackNotify = true
                 android.util.Log.w("QzyriumBootReceiver", "Auto-connect on boot failed: ${e.message}")
             } finally {
+                if (shouldFallbackNotify) {
+                    runCatching {
+                        QzyriumAppWidgetProvider.showConnectFallbackNotification(
+                            appContext,
+                            hasProfile = true,
+                            language = fallbackLang,
+                        )
+                    }
+                }
                 runCatching { QzyriumTileService.requestTileSync(appContext) }
                 pendingResult.finish()
             }

@@ -234,13 +234,20 @@ async fn send_request_on_pipe_inner(
 
     const ERROR_FILE_NOT_FOUND: i32 = 2;
     const ERROR_PIPE_BUSY: i32 = 231;
+    // Prevent a rogue local pipe server from impersonating an elevated client before we verify
+    // the server's security descriptor/PID.
+    const PIPE_CLIENT_SQOS: u32 = windows::Win32::Storage::FileSystem::SECURITY_SQOS_PRESENT.0
+        | windows::Win32::Storage::FileSystem::SECURITY_ANONYMOUS.0;
 
     tokio::time::timeout(timeout, async {
         let mut client = {
             let mut busy_attempts = 0u32;
             let mut not_found_attempts = 0u32;
             loop {
-                match ClientOptions::new().open(pipe_name) {
+                match ClientOptions::new()
+                    .security_qos_flags(PIPE_CLIENT_SQOS)
+                    .open(pipe_name)
+                {
                     Ok(c) => break c,
                     Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && busy_attempts < 40 => {
                         busy_attempts += 1;

@@ -19,6 +19,181 @@ use tracing::{error, info, warn};
 const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(3);
 const IPC_MUTATION_WAIT_TIMEOUT: Duration = Duration::from_secs(38);
+const MAX_SYNC_GEO_FILE_BYTES: u64 = 80 * 1024 * 1024;
+
+/// Opens a geo database source file without following leaf reparse points or allowing pipe
+/// impersonation, then validates the ALREADY-OPEN handle (`FILE_TYPE_DISK`, non-reparse,
+/// non-directory, fixed local volume path via `GetFinalPathNameByHandleW`, and size cap).
+fn open_verified_local_geo_file(
+    path: &std::path::Path,
+) -> Result<Option<(std::fs::File, Option<std::time::SystemTime>)>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_TYPE_DISK, SECURITY_ANONYMOUS,
+        SECURITY_SQOS_PRESENT,
+    };
+
+    let open_res = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            FILE_FLAG_OPEN_REPARSE_POINT.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_ANONYMOUS.0,
+        )
+        .open(path);
+    let file = match open_res {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(e).with_context(|| format!("Failed to open geo file {}", path.display()));
+        }
+    };
+
+    let handle = HANDLE(file.as_raw_handle());
+    let file_type = unsafe { GetFileType(handle) };
+    if file_type != FILE_TYPE_DISK {
+        anyhow::bail!(
+            "Refusing non-disk geo source object: {}",
+            path.display()
+        );
+    }
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(handle, &mut info) }
+        .with_context(|| format!("GetFileInformationByHandle failed for {}", path.display()))?;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+        anyhow::bail!(
+            "Refusing symlink/reparse point geo source: {}",
+            path.display()
+        );
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
+        return Ok(None);
+    }
+
+    // Verify the resolved final path on the open handle sits on a fixed local drive (never UNC/pipe).
+    let mut wide_buf = vec![0u16; 1024];
+    let final_len = unsafe { GetFinalPathNameByHandleW(handle, &mut wide_buf, FILE_NAME_NORMALIZED) };
+    if final_len == 0 || final_len as usize >= wide_buf.len() {
+        anyhow::bail!(
+            "Failed to resolve final path for geo source: {}",
+            path.display()
+        );
+    }
+    let final_path = String::from_utf16_lossy(&wide_buf[..final_len as usize]);
+    let rest = final_path
+        .strip_prefix(r"\\?\")
+        .ok_or_else(|| anyhow::anyhow!("Geo source final path is not a local volume path"))?;
+    let bytes = rest.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        anyhow::bail!("Geo source resolved to non-local drive path");
+    }
+    let drive_root: Vec<u16> = format!("{}:\\\0", bytes[0] as char).encode_utf16().collect();
+    const DRIVE_FIXED: u32 = 3;
+    if unsafe { GetDriveTypeW(windows::core::PCWSTR(drive_root.as_ptr())) } != DRIVE_FIXED {
+        anyhow::bail!("Geo source resolved to non-fixed drive");
+    }
+
+    let meta = file.metadata()?;
+    if meta.len() > MAX_SYNC_GEO_FILE_BYTES {
+        anyhow::bail!(
+            "Geo source exceeds maximum size limit ({} bytes): {}",
+            MAX_SYNC_GEO_FILE_BYTES,
+            path.display()
+        );
+    }
+    Ok(Some((file, meta.modified().ok())))
+}
+
+/// Copies an already-opened verified geo source handle into `dst` atomically without reopening `src`.
+fn sync_verified_geo_handle(
+    src_file: &mut std::fs::File,
+    src_mtime: Option<std::time::SystemTime>,
+    dst: &std::path::Path,
+) -> Result<bool> {
+    use std::io::{Read, Write};
+
+    let needs_copy = match std::fs::symlink_metadata(dst) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => return Err(e.into()),
+        Ok(dst_meta) => {
+            crate::security::reject_reparse_point(dst)?;
+            dst_meta.len() == 0
+                || matches!((src_mtime, dst_meta.modified().ok()), (Some(s), Some(d)) if s > d)
+        }
+    };
+    if !needs_copy {
+        return Ok(false);
+    }
+
+    let parent = dst
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Geo destination has no parent directory"))?;
+    std::fs::create_dir_all(parent)?;
+    let tmp_name = format!(
+        ".{}.sync.{}.tmp",
+        dst.file_name().and_then(|n| n.to_str()).unwrap_or("geo"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let copy_res = (|| -> Result<()> {
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        let mut limited = src_file.take(MAX_SYNC_GEO_FILE_BYTES + 1);
+        let written = std::io::copy(&mut limited, &mut tmp_file)?;
+        if written > MAX_SYNC_GEO_FILE_BYTES {
+            anyhow::bail!("Geo source exceeded size limit during copy");
+        }
+        tmp_file.flush()?;
+        let _ = tmp_file.sync_all();
+        drop(tmp_file);
+        if let Some(mtime) = src_mtime {
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&tmp_path) {
+                let _ = f.set_modified(mtime);
+            }
+        }
+        // Replace target atomically on Windows via MoveFileExW(MOVEFILE_REPLACE_EXISTING).
+        let src_w: Vec<u16> = tmp_path
+            .as_os_str()
+            .encode_wide_nul();
+        let dst_w: Vec<u16> = dst
+            .as_os_str()
+            .encode_wide_nul();
+        unsafe {
+            windows::Win32::Storage::FileSystem::MoveFileExW(
+                windows::core::PCWSTR(src_w.as_ptr()),
+                windows::core::PCWSTR(dst_w.as_ptr()),
+                windows::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
+                    | windows::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .with_context(|| format!("Failed to replace geo file {}", dst.display()))?;
+        Ok(())
+    })();
+
+    if copy_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    copy_res?;
+    Ok(true)
+}
+
+trait OsStrWideExt {
+    fn encode_wide_nul(&self) -> Vec<u16>;
+}
+
+impl OsStrWideExt for std::ffi::OsStr {
+    fn encode_wide_nul(&self) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        self.encode_wide().chain(std::iter::once(0)).collect()
+    }
+}
 
 fn validate_local_sync_geo_source_dir(raw: &str) -> Result<PathBuf> {
     use std::path::{Component, Prefix};
@@ -122,6 +297,7 @@ const MUTATION_PENDING: u8 = 0;
 const MUTATION_COMPLETED: u8 = 1;
 const MUTATION_ABANDONED: u8 = 2;
 
+#[derive(Clone)]
 struct MutationCancel {
     abandoned: Arc<AtomicBool>,
     state: Arc<AtomicU8>,
@@ -386,15 +562,17 @@ async fn handle_pipe_client(
                     message: format!("{err}"),
                 },
                 Ok(src) => {
-                    let mgr = manager.clone();
                     let root_dir = root.clone();
+                    // Never hold `CoreManager`'s mutex while reading from a user-writable
+                    // directory: a stalled or raced I/O operation must never deadlock
+                    // StartCore/ReloadCore/StopCore or graceful service shutdown.
                     run_detached_mutation(Duration::from_secs(15), "sync_geo", move |cancel| async move {
-                        let _guard = mgr.lock().await;
                         if cancel.is_abandoned() {
                             return ServiceResponse::Error {
                                 message: "Geo sync cancelled after IPC timeout".to_string(),
                             };
                         }
+                        let cancel_bg = cancel.clone();
                         let res = tokio::task::spawn_blocking(move || -> Result<usize> {
                             reject_reparse_points_with_ancestors(&src)?;
                             let src_meta = std::fs::symlink_metadata(&src)
@@ -406,27 +584,27 @@ async fn handle_pipe_client(
                             crate::security::reject_reparse_point(&run_dir)?;
                             let mut copied = 0usize;
                             for name in qzyrium_core::geo::GEO_FILES {
-                                let (src_candidate, dst_name) = if name.eq_ignore_ascii_case("country.mmdb") {
-                                    let upper = src.join("Country.mmdb");
-                                    let lower = src.join("country.mmdb");
-                                    let picked = if std::fs::symlink_metadata(&upper)
-                                        .is_ok_and(|m| m.file_type().is_file())
-                                    {
-                                        upper
-                                    } else {
-                                        lower
-                                    };
-                                    (picked, "Country.mmdb")
-                                } else {
-                                    (src.join(name), *name)
-                                };
-                                if !std::fs::symlink_metadata(&src_candidate)
-                                    .is_ok_and(|m| m.file_type().is_file())
-                                {
-                                    continue;
+                                if cancel_bg.is_abandoned() {
+                                    anyhow::bail!("Geo sync cancelled after IPC timeout");
                                 }
+                                let (opened, dst_name) = if name.eq_ignore_ascii_case("country.mmdb") {
+                                    let upper = open_verified_local_geo_file(&src.join("Country.mmdb"))?;
+                                    if upper.is_some() {
+                                        (upper, "Country.mmdb")
+                                    } else {
+                                        (
+                                            open_verified_local_geo_file(&src.join("country.mmdb"))?,
+                                            "Country.mmdb",
+                                        )
+                                    }
+                                } else {
+                                    (open_verified_local_geo_file(&src.join(name))?, *name)
+                                };
+                                let Some((mut src_file, src_mtime)) = opened else {
+                                    continue;
+                                };
                                 let d = run_dir.join(dst_name);
-                                if qzyrium_core::geo::sync_geo_file(&src_candidate, &d)? {
+                                if sync_verified_geo_handle(&mut src_file, src_mtime, &d)? {
                                     copied += 1;
                                 }
                             }

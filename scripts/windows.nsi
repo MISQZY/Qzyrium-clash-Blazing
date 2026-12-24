@@ -40,6 +40,8 @@ Var RelaunchSilent
   !insertmacro MUI_LANGUAGE "Russian"
   LangString MSG_APP_RUNNING ${LANG_ENGLISH} "Qzyrium VPN is currently running. Please close it completely and retry installation."
   LangString MSG_APP_RUNNING ${LANG_RUSSIAN} "Qzyrium VPN сейчас запущен. Полностью закройте приложение и повторите установку."
+  LangString MSG_SERVICE_UNINSTALL_FAILED ${LANG_ENGLISH} "Administrator approval is required to remove QzyriumTunService. Uninstall was aborted so the system service is not left orphaned."
+  LangString MSG_SERVICE_UNINSTALL_FAILED ${LANG_RUSSIAN} "Для удаления службы QzyriumTunService требуются права администратора. Удаление прервано, чтобы служба не осталась в системе."
 
   !macro KillScopedMihomo
     Push $0
@@ -138,16 +140,20 @@ Section
     try_polite_close:
       IntCmp $R2 0 0 try_force_close try_force_close
       StrCpy $R2 1
-      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /IM "${APP_EXE}"'
-      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /IM "qzyrium-vpn.exe"'
+      nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "${APP_EXE}"'
+      Pop $0
+      nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "qzyrium-vpn.exe"'
+      Pop $0
       Sleep 1000
       Goto wait_unlock_loop
     try_force_close:
       IntCmp $R2 1 0 check_lock_timeout check_lock_timeout
       IntCmp $R1 8 0 wait_before_force 0
       StrCpy $R2 2
-      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
-      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
+      nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
+      Pop $0
+      nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
+      Pop $0
       !insertmacro KillScopedMihomo
       ClearErrors
       ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
@@ -249,24 +255,34 @@ FunctionEnd
 
 Section "Uninstall"
   ; Stop running application & core cleanly before removing files
-  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
-  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
+  Pop $0
   !insertmacro KillScopedMihomo
   Sleep 500
-  ; Remove TUN helper service and its data directory in a single elevated PowerShell invocation
-  ; (never execute user-writable $INSTDIR binaries elevated; avoids double UAC and stop/delete race).
+  ; Remove TUN helper service, elevated scheduled tasks, and service data directory in a single
+  ; elevated PowerShell invocation (never execute user-writable $INSTDIR binaries elevated).
   ClearErrors
   ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
   StrCmp $0 "" skip_uninstall_service
-    ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Stop-Service -Name QzyriumTunService -Force -ErrorAction SilentlyContinue; $$s=Get-Service -Name QzyriumTunService -ErrorAction SilentlyContinue; if($$s){try{$$s.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))}catch{}}; & (Join-Path $$env:SystemRoot 'System32\sc.exe') delete QzyriumTunService | Out-Null; $$d=Join-Path $$env:ProgramData 'Qzyrium\service'; if((Test-Path -LiteralPath $$d) -and -not ((Get-Item -LiteralPath $$d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $$d -Recurse -Force -ErrorAction SilentlyContinue}"`
+    ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Stop-Service -Name QzyriumTunService -Force -ErrorAction SilentlyContinue; $$s=Get-Service -Name QzyriumTunService -ErrorAction SilentlyContinue; if($$s){try{$$s.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(10))}catch{}}; & (Join-Path $$env:SystemRoot 'System32\sc.exe') delete QzyriumTunService | Out-Null; $$sch=Join-Path $$env:SystemRoot 'System32\schtasks.exe'; foreach($$tn in @('${PRODUCT}','${PRODUCT} Elevate','Qzyrium-clash-blazing-elevate')){& $$sch /Delete /TN $$tn /F 2>$$null | Out-Null}; $$parent=Join-Path $$env:ProgramData 'Qzyrium'; $$d=Join-Path $$parent 'service'; if((Test-Path -LiteralPath $$parent) -and -not ((Get-Item -LiteralPath $$parent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path -LiteralPath $$d) -and -not ((Get-Item -LiteralPath $$d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){function Remove-SafeTree($$p){Get-ChildItem -LiteralPath $$p -Force -ErrorAction SilentlyContinue | ForEach-Object { if($$_.Attributes -band [IO.FileAttributes]::ReparsePoint){ try{ if($$_.PSIsContainer){ [IO.Directory]::Delete($$_.FullName) } else { [IO.File]::Delete($$_.FullName) } }catch{} } elseif($$_.PSIsContainer){ Remove-SafeTree $$_.FullName; Remove-Item -LiteralPath $$_.FullName -Force -ErrorAction SilentlyContinue } else { Remove-Item -LiteralPath $$_.FullName -Force -ErrorAction SilentlyContinue } }}; Remove-SafeTree $$d; Remove-Item -LiteralPath $$d -Force -ErrorAction SilentlyContinue}"`
     Sleep 500
+    ClearErrors
+    ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\QzyriumTunService" "ImagePath"
+    StrCmp $0 "" skip_uninstall_service
+      MessageBox MB_OK|MB_ICONSTOP "$(MSG_SERVICE_UNINSTALL_FAILED)" /SD IDOK
+      Abort
   skip_uninstall_service:
   ClearErrors
-  ; Remove autostart Run entry, legacy scheduled tasks, and registered URI schemes
+  ; Remove autostart Run entry, user-level scheduled tasks, and registered URI schemes
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCT}"
-  nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT}" /F'
-  nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT} Elevate" /F'
-  nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "Qzyrium-clash-blazing-elevate" /F'
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT}" /F'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT} Elevate" /F'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN "Qzyrium-clash-blazing-elevate" /F'
+  Pop $0
   Push "clash"
   Call un.DeleteUriSchemeIfOwned
   Push "clash-meta"

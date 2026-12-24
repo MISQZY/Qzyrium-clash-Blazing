@@ -30,6 +30,22 @@ internal class VpnProtectServer(
         private const val STATUS_OK = 0
         private const val STATUS_ERR = 1
         private const val CLIENT_SO_TIMEOUT_MS = 2_000
+        private const val WORKER_POOL_SIZE = 4
+        private const val WORKER_QUEUE_CAPACITY = 256
+        private const val WORKER_KEEP_ALIVE_SEC = 30L
+
+        internal fun createWorkerPool(): java.util.concurrent.ThreadPoolExecutor =
+            java.util.concurrent.ThreadPoolExecutor(
+                WORKER_POOL_SIZE,
+                WORKER_POOL_SIZE,
+                WORKER_KEEP_ALIVE_SEC,
+                java.util.concurrent.TimeUnit.SECONDS,
+                java.util.concurrent.LinkedBlockingQueue(WORKER_QUEUE_CAPACITY),
+            ) { runnable ->
+                Thread(runnable, "vpn-protect-worker").apply { isDaemon = true }
+            }.apply {
+                allowCoreThreadTimeOut(true)
+            }
     }
 
     val socketPath: String get() = socketFile.absolutePath
@@ -66,15 +82,7 @@ internal class VpnProtectServer(
             try {
                 bound.bind(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
                 val srv = LocalServerSocket(bound.fileDescriptor)
-                val pool = java.util.concurrent.ThreadPoolExecutor(
-                    0,
-                    4,
-                    30L,
-                    java.util.concurrent.TimeUnit.SECONDS,
-                    java.util.concurrent.LinkedBlockingQueue(),
-                ) { runnable ->
-                    Thread(runnable, "vpn-protect-worker").apply { isDaemon = true }
-                }
+                val pool = createWorkerPool()
                 boundSocket = bound
                 serverSocket = srv
                 workerPool = pool

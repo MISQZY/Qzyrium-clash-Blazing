@@ -497,9 +497,13 @@ class MihomoProcessManager(private val context: Context) {
                 }
                 is ManagedProcess.NativeFdProcess -> {
                     runCatching {
-                        signalPid(current.pid, 15) // SIGTERM
+                        if (!current.exited.get()) {
+                            signalPid(current.pid, 15) // SIGTERM
+                        }
                         if (gracefulTimeoutMs <= 0L) {
-                            signalPid(current.pid, 9) // SIGKILL
+                            if (!current.exited.get()) {
+                                signalPid(current.pid, 9) // SIGKILL
+                            }
                         } else {
                             val deadline = System.currentTimeMillis() + gracefulTimeoutMs
                             while (!current.exited.get() && isManagedAlive(current) && System.currentTimeMillis() < deadline) {

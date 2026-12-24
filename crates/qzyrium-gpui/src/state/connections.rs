@@ -100,7 +100,10 @@ impl AppState {
                     Err(err) => {
                         s.connections_consecutive_errors =
                             s.connections_consecutive_errors.saturating_add(1);
-                        if s.connections_consecutive_errors == 5 && !s.busy {
+                        if s.connections_consecutive_errors >= 5
+                            && s.connections_consecutive_errors % 5 == 0
+                            && !s.busy
+                        {
                             tracing::warn!(
                                 "Mihomo connections endpoint failed {} consecutive times: {}",
                                 s.connections_consecutive_errors,
