@@ -179,7 +179,7 @@ impl FileLogger {
     pub fn new(data_dir: &Path) -> Self {
         let app_dir = data_dir.join("logs").join("app");
         let conn_dir = data_dir.join("logs").join("connections");
-        let (tx, rx) = mpsc::sync_channel::<LoggerCmd>(4096);
+        let (tx, rx) = mpsc::sync_channel::<LoggerCmd>(1024);
         let worker = std::thread::Builder::new()
             .name("qzyrium-file-logger".to_string())
             .spawn(move || {
@@ -271,7 +271,7 @@ impl FileLogger {
 impl Drop for FileLogger {
     fn drop(&mut self) {
         // Drop the sender before joining so the worker always exits via `Err(Disconnected)`
-        // even if the 4096-item channel was full when `try_send(Shutdown)` failed.
+        // even if the 1024-item channel was full when `try_send(Shutdown)` failed.
         if let Some(tx) = self.tx.take() {
             let _ = tx.try_send(LoggerCmd::Shutdown);
             drop(tx);

@@ -121,14 +121,20 @@ pub fn notify(deep_link: Option<&str>) -> bool {
     let Some(path) = sock_path() else {
         return false;
     };
-    let Ok(mut stream) = UnixStream::connect(path) else {
-        return false;
-    };
     let payload = match deep_link {
         Some(url) => format!("URL:{}\n", url),
         None => "ACTIVATE\n".to_string(),
     };
-    stream.write_all(payload.as_bytes()).is_ok()
+    let bytes = payload.as_bytes();
+    for attempt in 0..5 {
+        if let Ok(mut stream) = UnixStream::connect(&path) {
+            return stream.write_all(bytes).is_ok();
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+    false
 }
 
 pub fn stop_server() {

@@ -239,11 +239,19 @@ impl DesktopHooks for DesktopBridgeHooks {
         self.active_binary_path
             .read()
             .map(|p| p.clone())
-            .unwrap_or_else(|_| locate_sidecar_for_channel(&self.data_dir, "release"))
+            .unwrap_or_else(|_| {
+                locate_sidecar_for_channel(
+                    &self.data_dir,
+                    qzyrium_core::updater::CoreChannel::Stable.as_str(),
+                )
+            })
     }
 
     fn install_core_binary(&self, download_url: String) -> BoxFuture<Result<String>> {
-        self.install_core_binary_for_channel(download_url, "release".to_string())
+        self.install_core_binary_for_channel(
+            download_url,
+            qzyrium_core::updater::CoreChannel::Stable.as_str().to_string(),
+        )
     }
 
     fn install_core_binary_for_channel(
@@ -408,6 +416,29 @@ impl DesktopHooks for DesktopBridgeHooks {
         }
         spawn_platform_open(target);
         Ok(())
+    }
+
+    fn sync_geodata_to_service(&self) -> BoxFuture<Result<()>> {
+        #[cfg(windows)]
+        {
+            let run_dir = self.run_dir.clone();
+            Box::pin(async move {
+                let installed =
+                    tokio::task::spawn_blocking(qzyrium_service::installer::is_service_installed)
+                        .await
+                        .unwrap_or(false);
+                if installed {
+                    if let Err(e) = qzyrium_service::client::sync_geo(&run_dir).await {
+                        warn!("Failed to sync geodata to Qzyrium TUN Service: {e}");
+                    }
+                }
+                Ok(())
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Box::pin(async { Ok(()) })
+        }
     }
 }
 

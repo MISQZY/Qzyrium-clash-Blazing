@@ -3,6 +3,7 @@ use super::DesktopBridgeHooks;
 use crate::paths::{channel_dir, core_binary_name, locate_sidecar_for_channel};
 use anyhow::Result;
 use qzyrium_core::atomic::rename_with_retry;
+use qzyrium_core::ActiveConfigBuilder;
 use qzyrium_core::updater::{
     download_and_install_core_for_source_with_proxy, resolve_core_source_from_settings,
 };
@@ -148,7 +149,21 @@ impl DesktopBridgeHooks {
             is_recognized_core_version(&version),
             "Invalid Mihomo-compatible core binary (failed `-v` check)"
         );
-        if self.config_path.exists() {
+        // Render the active profile + current settings when available so Windows Service mode
+        // does not validate against a stale or missing local `config.yaml`.
+        let rendered_opt = match (
+            self.profiles.get_active_profile_with_content().await,
+            self.settings.get_value().await,
+        ) {
+            (Ok((profile, yaml)), s) => ActiveConfigBuilder::from_settings(s)
+                .render_with_rules(&yaml, &profile.custom_rules)
+                .ok(),
+            _ => None,
+        };
+        if let Some(rendered) = rendered_opt {
+            self.validate_rendered_temp_with(candidate, ".validate-bin-", rendered)
+                .await?;
+        } else if self.config_path.exists() {
             candidate
                 .validate_config(&self.run_dir, &self.config_path)
                 .await?;
@@ -279,14 +294,22 @@ impl DesktopBridgeHooks {
         let settings = self.settings.get_value().await;
         let source = resolve_core_source_from_settings(&settings, Some(&channel))?;
         let fallback_proxy = if self.is_any_core_running_with_clear(false, None).await {
-            let mp = settings["kernel"]["mixedPort"]
-                .as_u64()
-                .unwrap_or(u64::from(qzyrium_core::settings::DEFAULT_MIXED_PORT));
-            if mp > 0 && mp <= 65535 {
-                Some(format!("http://127.0.0.1:{mp}"))
-            } else {
-                None
-            }
+            let effective_mp = self
+                .profiles
+                .get_active_profile_with_content()
+                .await
+                .map(|(_, yaml)| {
+                    ActiveConfigBuilder::from_settings(settings.clone())
+                        .resolve_effective_core(&yaml)
+                        .mixed_port
+                })
+                .unwrap_or_else(|_| {
+                    settings["kernel"]["mixedPort"]
+                        .as_u64()
+                        .and_then(|p| u16::try_from(p).ok())
+                        .unwrap_or(qzyrium_core::settings::DEFAULT_MIXED_PORT)
+                });
+            (effective_mp > 0).then(|| format!("http://127.0.0.1:{effective_mp}"))
         } else {
             None
         };

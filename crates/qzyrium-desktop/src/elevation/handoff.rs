@@ -69,7 +69,7 @@ mod imp {
         qzyrium_service::installer::cleanup_legacy_elevation_tasks();
     }
 
-    pub fn launch() -> Result<()> {
+    pub fn launch(silent: bool) -> Result<()> {
         let exe = std::env::current_exe()?;
         let pid = std::process::id();
         let token = generate_ready_token();
@@ -90,7 +90,7 @@ mod imp {
                 }
             }
         }
-        if raw_args.iter().any(|a| a == "--silent" || a == "-s") {
+        if silent {
             param_parts.push("--silent".to_string());
         }
         let args = param_parts.join(" ");
@@ -185,7 +185,11 @@ mod imp {
 #[cfg(windows)]
 pub(super) use imp::signal;
 #[cfg(windows)]
-pub use imp::{ensure_elevation_task, launch as restart_as_admin, wait_for_portable_child};
+pub use imp::{ensure_elevation_task, wait_for_portable_child};
+#[cfg(windows)]
+pub fn restart_as_admin() -> anyhow::Result<()> {
+    imp::launch(false)
+}
 
 #[cfg(not(windows))]
 pub fn ensure_elevation_task() {}

@@ -116,6 +116,8 @@ fn spawn_event_dispatcher(
                                     if let Some(old) = applied.clone() {
                                         if old != value {
                                             pending_rollback = Some(old.clone());
+                                            s.settings_snapshot_gen =
+                                                s.settings_snapshot_gen.wrapping_add(1);
                                             s.save_settings_patch(
                                                 json!({"general":{"shortcuts":old}}),
                                                 cx,

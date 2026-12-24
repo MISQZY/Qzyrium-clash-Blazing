@@ -44,9 +44,25 @@ fn build_root_view(
 ) -> gpui::Entity<QzyriumRootView> {
     cx.new(|cx| {
         cx.observe_window_activation(window, |this: &mut QzyriumRootView, window, cx| {
-            if window.is_window_active() {
-                this.state.update(cx, |s, cx| s.check_clipboard(cx));
-            }
+            #[cfg(windows)]
+            let minimized = win_sys::is_window_minimized(window);
+            #[cfg(not(windows))]
+            let minimized = false;
+            this.state.update(cx, |s, cx| {
+                s.set_window_minimized(minimized, cx);
+            });
+        })
+        .detach();
+        cx.observe_window_bounds(window, |this: &mut QzyriumRootView, window, cx| {
+            #[cfg(windows)]
+            let minimized = win_sys::is_window_minimized(window);
+            #[cfg(not(windows))]
+            let minimized = {
+                let _ = window;
+                false
+            };
+            this.state
+                .update(cx, |s, cx| s.set_window_minimized(minimized, cx));
         })
         .detach();
         QzyriumRootView::from_state(state, window, cx)
@@ -59,7 +75,7 @@ pub(crate) fn open_main_window(
     shutting_down: &Arc<std::sync::atomic::AtomicBool>,
     ui_cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     cx: &mut gpui::App,
-) -> Option<gpui::WindowHandle<Root>> {
+) -> Option<gpui::AnyWindowHandle> {
     ensure_fonts_registered(cx);
     state.update(cx, |s, cx| s.set_view_suspended(false, cx));
 
@@ -136,7 +152,8 @@ pub(crate) fn open_main_window(
 
             cx.new(|cx| Root::new(root_view, window, cx))
         })
-        .ok();
+        .ok()
+        .map(Into::into);
     if handle.is_some() {
         cx.activate(true);
     }
@@ -148,7 +165,10 @@ pub(super) fn restore_window(
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
-    state.update(cx, |s, cx| s.set_view_suspended(false, cx));
+    state.update(cx, |s, cx| {
+        s.set_view_suspended(false, cx);
+        s.set_window_minimized(false, cx);
+    });
     if window.root::<gpui::EmptyView>().flatten().is_some() {
         window.replace_root(cx, |window, cx| {
             let root = build_root_view(state.clone(), window, cx);

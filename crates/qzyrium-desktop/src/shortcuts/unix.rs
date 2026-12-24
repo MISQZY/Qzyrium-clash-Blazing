@@ -199,8 +199,15 @@ pub(super) fn install(
 
         let events_obs = events.clone();
         let map_obs = id_map.clone();
+        let mut last_settings_ver = state.read(cx).settings_version();
         cx.observe(&state, move |entity, cx| {
-            let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
+            let s = entity.read(cx);
+            let cur_ver = s.settings_version();
+            if cur_ver == last_settings_ver {
+                return;
+            }
+            last_settings_ver = cur_ver;
+            let shortcuts = &s.settings["general"]["shortcuts"];
             if shortcuts.is_object() && shortcuts != &last {
                 last = shortcuts.clone();
                 let res = apply_bindings(&manager, &mut current, &map_obs, &last);
@@ -243,8 +250,15 @@ pub(super) fn install(
         } else {
             Value::Null
         };
+        let mut last_settings_ver = state.read(cx).settings_version();
         cx.observe(&state, move |entity, cx| {
-            let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
+            let s = entity.read(cx);
+            let cur_ver = s.settings_version();
+            if cur_ver == last_settings_ver {
+                return;
+            }
+            last_settings_ver = cur_ver;
+            let shortcuts = &s.settings["general"]["shortcuts"];
             if shortcuts.is_object() && shortcuts != &last {
                 last = shortcuts.clone();
                 let _ = cmd_tx.send(last.clone());

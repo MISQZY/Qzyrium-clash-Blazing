@@ -139,7 +139,12 @@ unsafe fn connect_pipe_overlapped(
 
 /// Perform an overlapped read with a bounded timeout so a silent local client
 /// holding the pipe handle open cannot permanently wedge the single-instance thread.
-unsafe fn read_pipe_with_timeout(h: HANDLE, buf: &mut [u8], timeout_ms: u32) -> Option<usize> {
+unsafe fn read_pipe_with_timeout(
+    h: HANDLE,
+    buf: &mut [u8],
+    timeout_ms: u32,
+    stop_flag: &AtomicBool,
+) -> Option<usize> {
     let ev = CreateEventW(core::ptr::null(), 1, 0, core::ptr::null());
     if ev.is_invalid() {
         return None;
@@ -162,18 +167,32 @@ unsafe fn read_pipe_with_timeout(h: HANDLE, buf: &mut [u8], timeout_ms: u32) -> 
     let result = if ok != 0 {
         Some(read as usize)
     } else if GetLastError().0 == ERROR_IO_PENDING_RAW {
-        if WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0_RAW {
-            let mut transferred = 0u32;
-            if GetOverlappedResult(h, &mut ov, &mut transferred, 0) != 0 {
-                Some(transferred as usize)
-            } else {
-                None
+        let mut waited = 0u32;
+        loop {
+            if stop_flag.load(Ordering::SeqCst) || waited >= timeout_ms {
+                CancelIoEx(h, &mut ov);
+                let mut transferred = 0u32;
+                let _ = GetOverlappedResult(h, &mut ov, &mut transferred, 1);
+                break None;
             }
-        } else {
-            CancelIoEx(h, &mut ov);
-            let mut transferred = 0u32;
-            let _ = GetOverlappedResult(h, &mut ov, &mut transferred, 1);
-            None
+            let slice = (timeout_ms - waited).min(100);
+            match WaitForSingleObject(ev, slice) {
+                WAIT_OBJECT_0_RAW => {
+                    let mut transferred = 0u32;
+                    if GetOverlappedResult(h, &mut ov, &mut transferred, 0) != 0 {
+                        break Some(transferred as usize);
+                    } else {
+                        break None;
+                    }
+                }
+                WAIT_TIMEOUT_RAW => waited = waited.saturating_add(slice),
+                _ => {
+                    CancelIoEx(h, &mut ov);
+                    let mut transferred = 0u32;
+                    let _ = GetOverlappedResult(h, &mut ov, &mut transferred, 1);
+                    break None;
+                }
+            }
         }
     } else {
         None
@@ -216,23 +235,28 @@ pub fn notify(deep_link: Option<&str>) -> bool {
         None => "ACTIVATE\n".to_string(),
     };
     let bytes = payload.as_bytes();
-    unsafe {
-        let Ok(h) = CreateFileW(
-            &name,
-            GENERIC_WRITE.0,
-            FILE_SHARE_NONE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        ) else {
-            return false;
-        };
-        let mut written = 0u32;
-        let ok = WriteFile(h, Some(bytes), Some(&mut written), None).is_ok();
-        let _ = CloseHandle(h);
-        ok
+    for attempt in 0..5 {
+        unsafe {
+            if let Ok(h) = CreateFileW(
+                &name,
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            ) {
+                let mut written = 0u32;
+                let ok = WriteFile(h, Some(bytes), Some(&mut written), None).is_ok();
+                let _ = CloseHandle(h);
+                return ok;
+            }
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
     }
+    false
 }
 
 pub fn stop_server() {
@@ -301,52 +325,66 @@ pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
             return;
         };
         let sa = sd_owned.security_attributes();
-        let mut first = true;
+        let sa_ptr = &sa as *const SECURITY_ATTRIBUTES;
+        let h = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                (PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE).0 | FILE_FLAG_OVERLAPPED_RAW,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                0,
+                16384,
+                2000,
+                sa_ptr,
+            )
+        };
+        let mut single_handle = (!h.is_invalid()).then_some(h);
+        let mut first = single_handle.is_none();
         loop {
             if tx.is_closed() || stop_t.load(Ordering::SeqCst) {
                 break;
             }
-            let sa_ptr = &sa as *const SECURITY_ATTRIBUTES;
-            let open_mode = if first {
-                (PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE).0
-                    | FILE_FLAG_OVERLAPPED_RAW
+            let h = if let Some(existing) = single_handle {
+                existing
             } else {
-                PIPE_ACCESS_INBOUND.0 | FILE_FLAG_OVERLAPPED_RAW
-            };
-            let h = unsafe {
-                CreateNamedPipeW(
-                    name.as_ptr(),
-                    open_mode,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    1,
-                    0,
-                    16384,
-                    2000,
-                    sa_ptr,
-                )
-            };
-            if h.is_invalid() {
-                first = false;
-                for _ in 0..10 {
-                    if tx.is_closed() || stop_t.load(Ordering::SeqCst) {
-                        return;
+                let open_mode = if first {
+                    (PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE).0
+                        | FILE_FLAG_OVERLAPPED_RAW
+                } else {
+                    PIPE_ACCESS_INBOUND.0 | FILE_FLAG_OVERLAPPED_RAW
+                };
+                let created = unsafe {
+                    CreateNamedPipeW(
+                        name.as_ptr(),
+                        open_mode,
+                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                        1,
+                        0,
+                        16384,
+                        2000,
+                        sa_ptr,
+                    )
+                };
+                if created.is_invalid() {
+                    for _ in 0..10 {
+                        if tx.is_closed() || stop_t.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(25));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    continue;
                 }
-                continue;
-            }
-            first = false;
+                first = false;
+                single_handle = Some(created);
+                created
+            };
             let connected = unsafe { connect_pipe_overlapped(h, &stop_t, &tx) };
             if tx.is_closed() || stop_t.load(Ordering::SeqCst) {
-                unsafe {
-                    DisconnectNamedPipe(h);
-                    let _ = CloseHandle(h);
-                }
                 break;
             }
             if connected {
                 let mut buf = [0u8; 16384];
-                if let Some(read) = unsafe { read_pipe_with_timeout(h, &mut buf, 2000) } {
+                if let Some(read) = unsafe { read_pipe_with_timeout(h, &mut buf, 2000, &stop_t) } {
                     if read > 0 {
                         let msg = String::from_utf8_lossy(&buf[..read])
                             .trim()
@@ -356,17 +394,18 @@ pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty());
                         if tx.send(event).is_err() {
-                            unsafe {
-                                DisconnectNamedPipe(h);
-                                let _ = CloseHandle(h);
-                            }
                             break;
                         }
                     }
                 }
             }
             unsafe {
-                DisconnectNamedPipe(h);
+                let _ = DisconnectNamedPipe(h);
+            }
+        }
+        if let Some(h) = single_handle {
+            unsafe {
+                let _ = DisconnectNamedPipe(h);
                 let _ = CloseHandle(h);
             }
         }

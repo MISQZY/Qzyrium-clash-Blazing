@@ -48,15 +48,26 @@ pub(super) fn spawn_profile_auto_updater(
     // Waits until initial profiles are loaded before checking startup staleness, parks with 0 wakeups
     // when `autoUpdateProfiles` is disabled or no eligible remote profiles exist, and wakes at the
     // soonest profile's effective due time (respecting a 60s retry gap on failures).
-    let initial_key = compute_profile_schedule_key(state_entity.read(cx));
+    let (initial_key, mut last_sched_ver) = {
+        let s = state_entity.read(cx);
+        (
+            compute_profile_schedule_key(s),
+            (s.settings_version(), s.profiles_version, s.initial_profiles_loaded),
+        )
+    };
     let (sched_tx, mut sched_rx) = tokio::sync::watch::channel(initial_key);
     let (due_tx, mut due_rx) = tokio::sync::mpsc::channel::<()>(1);
     let (startup_done_tx, startup_done_rx) = tokio::sync::oneshot::channel::<Instant>();
-    let (loaded_tx, mut loaded_rx) = tokio::sync::watch::channel(state_entity.read(cx).initial_profiles_loaded);
+    let (loaded_tx, mut loaded_rx) = tokio::sync::watch::channel(last_sched_ver.2);
     let state_for_poll = state_entity.clone();
 
     cx.observe(&state_entity, move |entity, cx| {
         let s = entity.read(cx);
+        let ver = (s.settings_version(), s.profiles_version, s.initial_profiles_loaded);
+        if ver == last_sched_ver {
+            return;
+        }
+        last_sched_ver = ver;
         let next = compute_profile_schedule_key(s);
         let loaded = s.initial_profiles_loaded;
         sched_tx.send_if_modified(|cur| {
@@ -178,7 +189,7 @@ pub(super) fn spawn_profile_auto_updater(
 }
 
 fn compute_connections_poll_ms(s: &qzyrium_gpui::AppState) -> Option<u64> {
-    if s.core_status != qzyrium_gpui::CoreState::Running || s.view_suspended {
+    if s.core_status != qzyrium_gpui::CoreState::Running || s.is_view_inactive() {
         return None;
     }
     let base_ms = s.settings["general"]["connectionInterval"]
@@ -201,12 +212,38 @@ pub(super) fn spawn_connections_poller(
 ) {
     // Adaptive connections polling: parks with 0 wakeups when stopped, hidden, paused, or
     // on non-polling tabs, and wakes the UI thread only once per tick when active.
-    let initial_ms = compute_connections_poll_ms(state_entity.read(cx));
+    let (initial_ms, mut last_poll_key) = {
+        let s = state_entity.read(cx);
+        (
+            compute_connections_poll_ms(s),
+            (
+                s.core_status,
+                s.is_view_inactive(),
+                s.active_tab,
+                s.connections_ui.paused,
+                s.split_tunnel_open,
+                s.settings_version(),
+            ),
+        )
+    };
     let (interval_tx, mut interval_rx) = tokio::sync::watch::channel(initial_ms);
     let (poll_tx, mut poll_rx) = tokio::sync::mpsc::channel::<()>(1);
 
     cx.observe(&state_entity, move |entity, cx| {
-        let next = compute_connections_poll_ms(entity.read(cx));
+        let s = entity.read(cx);
+        let key = (
+            s.core_status,
+            s.is_view_inactive(),
+            s.active_tab,
+            s.connections_ui.paused,
+            s.split_tunnel_open,
+            s.settings_version(),
+        );
+        if key == last_poll_key {
+            return;
+        }
+        last_poll_key = key;
+        let next = compute_connections_poll_ms(s);
         interval_tx.send_if_modified(|cur| {
             if *cur != next {
                 *cur = next;

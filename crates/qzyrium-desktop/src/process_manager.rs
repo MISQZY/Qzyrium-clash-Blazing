@@ -161,8 +161,15 @@ impl MihomoSupervisor {
         let _ = crate::process_job::protect_core(&child);
         match tokio::time::timeout(Duration::from_secs(8), child.wait_with_output()).await {
             Ok(Ok(out)) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                text.lines().next().unwrap_or("unknown").trim().to_string()
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("unknown")
+                    .to_string()
             }
             _ => "unknown".to_string(),
         }

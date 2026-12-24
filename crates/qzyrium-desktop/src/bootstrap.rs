@@ -87,6 +87,10 @@ pub(crate) fn handle_early_cli_modes() -> bool {
     false
 }
 
+pub(crate) fn is_interactive_relaunch(mut args: impl Iterator<Item = String>) -> bool {
+    args.any(|arg| matches!(arg.as_str(), "--elevated-restart" | "--update-relaunch"))
+}
+
 pub(crate) fn start_hidden(
     has_tray: bool,
     deep_link: bool,

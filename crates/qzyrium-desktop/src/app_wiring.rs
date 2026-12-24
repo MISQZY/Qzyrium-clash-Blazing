@@ -44,7 +44,8 @@ fn install_app_quit_cleanup(
     // Run bounded synchronous proxy/core cleanup + log flush inside `on_app_quit` (guarded
     // by `cleanup_done` so Windows/Linux post-`app.run()` cleanup never runs twice).
     cx.on_app_quit(move |_cx| {
-        if !cleanup_done.load(std::sync::atomic::Ordering::SeqCst) {
+        if !cleanup_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            stop_single_instance_ipc_server();
             let res = tokio_handle.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
@@ -53,9 +54,7 @@ fn install_app_quit_cleanup(
                 .await
             });
             match res {
-                Ok(Ok(())) => {
-                    cleanup_done.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
+                Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!("Cleanup on app quit reported error: {e}"),
                 Err(_) => warn!("Cleanup on app quit timed out after 5s"),
             }
@@ -116,7 +115,7 @@ fn observe_state_for_runtime_gates(
                 false
             }
         });
-        let svc_logs_needed = !s.view_suspended || last_log_cfg.conn_enabled;
+        let svc_logs_needed = !s.is_view_inactive() || last_log_cfg.conn_enabled;
         service_logs_active_tx.send_if_modified(|cur| {
             if *cur != svc_logs_needed {
                 *cur = svc_logs_needed;
@@ -140,6 +139,13 @@ pub(crate) fn run_app() -> Result<()> {
     let _single_instance = match acquire_startup_lock() {
         Some(guard) => guard,
         None => {
+            let silent_launch = std::env::args()
+                .skip(1)
+                .any(|a| a == "--silent" || a == "-s");
+            if silent_launch && startup_deep_link.is_none() {
+                info!("Another instance is already running; skipping wake because --silent was passed.");
+                return Ok(());
+            }
             warn!(
                 "Another instance of Qzyrium VPN is already running; forwarding focus/deep-link."
             );
@@ -298,11 +304,15 @@ pub(crate) fn run_app() -> Result<()> {
     let has_tray_pre = pre_run_tray.is_some();
     let tray_expected = has_tray_pre || cfg!(target_os = "macos");
     let monitor = hooks.clone();
+    let interactive_relaunch = bootstrap::is_interactive_relaunch(std::env::args().skip(1));
     let hidden = bootstrap::start_hidden(
         tray_expected,
         startup_deep_link.is_some(),
         std::env::args().skip(1),
-    ) || (tray_expected && startup_deep_link.is_none() && silent_setting);
+    ) || (tray_expected
+        && startup_deep_link.is_none()
+        && !interactive_relaunch
+        && silent_setting);
 
     let popup_visible = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let initial_traffic_active = !hidden || (!tray_hover_window_init && tray_expected);

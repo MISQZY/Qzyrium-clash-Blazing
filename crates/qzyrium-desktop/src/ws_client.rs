@@ -163,13 +163,14 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                                 Err(_) => {
                                     // Quiet streams (e.g. /logs with low log level) may emit no frames for 45s.
                                     // Send a Ping keepalive before reconnecting so idle connections don't churn.
-                                    if tokio::time::timeout(
-                                        Duration::from_secs(2),
-                                        ws.send(Message::Ping(Default::default())),
-                                    )
-                                    .await
-                                    .is_err()
-                                    {
+                                    if !matches!(
+                                        tokio::time::timeout(
+                                            Duration::from_secs(2),
+                                            ws.send(Message::Ping(Default::default())),
+                                        )
+                                        .await,
+                                        Ok(Ok(()))
+                                    ) {
                                         tracing::debug!(
                                             "WS keepalive ping failed for {}; reconnecting",
                                             redact_ws_url(&url)
@@ -179,9 +180,38 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                                     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
                                     let mut alive = false;
                                     let mut stop = false;
-                                    if let Ok(frame) =
-                                        tokio::time::timeout_at(deadline, ws.next()).await
-                                    {
+                                    let pong_res = tokio::select! {
+                                        biased;
+                                        changed = epoch_rx.changed() => {
+                                            if changed.is_err() {
+                                                return;
+                                            }
+                                            let _ = tokio::time::timeout(
+                                                Duration::from_secs(1),
+                                                ws.close(None),
+                                            )
+                                            .await;
+                                            state_changed = true;
+                                            break;
+                                        }
+                                        changed = active_rx.changed() => {
+                                            if changed.is_err() {
+                                                return;
+                                            }
+                                            if !*active_rx.borrow_and_update() {
+                                                let _ = tokio::time::timeout(
+                                                    Duration::from_secs(1),
+                                                    ws.close(None),
+                                                )
+                                                .await;
+                                                state_changed = true;
+                                                break;
+                                            }
+                                            continue;
+                                        }
+                                        res = tokio::time::timeout_at(deadline, ws.next()) => res,
+                                    };
+                                    if let Ok(frame) = pong_res {
                                         match frame {
                                             Some(Ok(Message::Text(text))) => {
                                                 alive = true;

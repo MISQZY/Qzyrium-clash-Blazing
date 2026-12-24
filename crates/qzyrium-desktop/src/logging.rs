@@ -349,7 +349,7 @@ pub(crate) fn spawn_log_pipelines(
     log_cfg: &Arc<RwLock<LogRuntimeConfig>>,
     log_tx: &tokio::sync::mpsc::Sender<LogMessage>,
 ) {
-    let (trace_tx, trace_rx) = tokio::sync::mpsc::channel::<LogMessage>(2048);
+    let (trace_tx, trace_rx) = tokio::sync::mpsc::channel::<LogMessage>(512);
     let _ = APP_TRACE_TX.set(trace_tx);
 
     spawn_app_trace_forwarder(

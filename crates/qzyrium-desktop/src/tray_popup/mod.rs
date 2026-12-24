@@ -253,7 +253,7 @@ impl Render for TrayPopupView {
 
         let animate = !reduced_motion() && !low_memory;
         let stopping = busy && !matches!(status, VpnStatusKind::Starting);
-        let animate_ripple = animate && (has_halo || busy);
+        let animate_ripple = animate && busy && window.is_window_active();
         let status_dot_el = render_vpn_status_dot(
             dot_color,
             has_halo,

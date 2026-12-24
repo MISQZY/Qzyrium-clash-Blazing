@@ -105,6 +105,14 @@ pub(crate) fn trim_working_set() {
 }
 
 static CLEANUP_DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static POWER_WAKE_TX: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn subscribe_power_wake() -> tokio::sync::watch::Receiver<u64> {
+    POWER_WAKE_TX
+        .get_or_init(|| tokio::sync::watch::channel(0u64).0)
+        .subscribe()
+}
 
 fn perform_emergency_proxy_cleanup() {
     if let Some(dir) = CLEANUP_DATA_DIR.get() {
@@ -128,6 +136,9 @@ unsafe extern "system" fn session_end_wndproc(
     use windows::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION,
     };
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const PBT_APMRESUMESUSPEND: usize = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
     match msg {
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
@@ -135,6 +146,14 @@ unsafe extern "system" fn session_end_wndproc(
                 perform_emergency_proxy_cleanup();
             }
             LRESULT(0)
+        }
+        WM_POWERBROADCAST
+            if matches!(wparam.0, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) =>
+        {
+            if let Some(tx) = POWER_WAKE_TX.get() {
+                tx.send_modify(|n| *n = n.wrapping_add(1));
+            }
+            LRESULT(1)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
@@ -196,16 +215,29 @@ pub(crate) fn set_app_user_model_id() {
     }
 }
 
+pub(crate) fn is_window_minimized(window: &gpui::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    if let Ok(handle) = HasWindowHandle::window_handle(window) {
+        if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+            let hwnd = HWND(raw.hwnd.get() as *mut _);
+            return unsafe { IsIconic(hwnd).as_bool() };
+        }
+    }
+    false
+}
+
 pub(crate) fn show_window(window: &gpui::Window, visible: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
+        IsIconic, ShowWindowAsync, SW_HIDE, SW_RESTORE, SW_SHOW,
     };
     if let Ok(handle) = HasWindowHandle::window_handle(window) {
         if let RawWindowHandle::Win32(raw) = handle.as_raw() {
             let hwnd = HWND(raw.hwnd.get() as *mut _);
-            // GPUI owns the handle and runs this callback on its window thread.
+            // Use ShowWindowAsync so Win32 never re-enters WndProc synchronously while GPUI holds AppCell.
             unsafe {
                 let cmd = if !visible {
                     SW_HIDE
@@ -214,7 +246,7 @@ pub(crate) fn show_window(window: &gpui::Window, visible: bool) {
                 } else {
                     SW_SHOW
                 };
-                let _ = ShowWindow(hwnd, cmd);
+                let _ = ShowWindowAsync(hwnd, cmd);
             }
         }
     }

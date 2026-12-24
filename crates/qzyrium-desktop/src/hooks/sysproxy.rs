@@ -75,15 +75,17 @@ impl DesktopBridgeHooks {
     ) -> Result<()> {
         if !enable {
             let dir = self.data_dir.clone();
-            tokio::task::spawn_blocking(move || {
+            let apply_res = tokio::task::spawn_blocking(move || {
                 DesktopSysProxy::apply_manual(false, "127.0.0.1", 0, &[], Some(&dir))
             })
-            .await??;
+            .await;
+            // Always tear down the local PAC server and proxy watchdog even if clearing the OS proxy failed.
             #[cfg(windows)]
             {
                 let _ = tokio::task::spawn_blocking(win_sys::stop_proxy_watchdog).await;
             }
             *self.pac_server.lock().await = None;
+            apply_res??;
             return Ok(());
         }
         let mode = s["sysProxy"]["mode"].as_str().unwrap_or("manual");

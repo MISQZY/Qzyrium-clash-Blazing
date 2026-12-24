@@ -47,6 +47,7 @@ impl DesktopBridgeHooks {
                     .filter(|(group, target)| {
                         groups.iter().any(|g| {
                             g.name == *group
+                                && g.group_type.eq_ignore_ascii_case("selector")
                                 && g.now != *target
                                 && g.all.iter().any(|cand| cand == target)
                         })
@@ -251,13 +252,24 @@ impl DesktopBridgeHooks {
         let was_using_service = self.using_service.load(std::sync::atomic::Ordering::SeqCst);
         if is_reload && !was_using_service && self.supervisor.is_running().await {
             let pre_rendered = ActiveConfigBuilder::from_settings(s.clone())
+                .with_strict_service_mode(true)
                 .render_with_rules(&profile_yaml, &custom_rules)?;
             self.validate_rendered_temp(".validate-svc-", pre_rendered)
                 .await?;
         }
-        let mihomo_exe = self.supervisor.binary_path().await;
+        let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
+        let expected_bin = locate_sidecar_for_channel(&self.data_dir, selected_channel);
+        let mihomo_exe = if expected_bin.is_file() {
+            expected_bin
+        } else {
+            self.supervisor.binary_path().await
+        };
         self.ensure_or_sync_tun_service(&mihomo_exe, ServiceSyncMode::EnsureInstalled, None)
             .await?;
+        // Keep service-owned GeoDB fresh when SERVICE_REVISION is unchanged (no-op if mtime/size match).
+        if let Err(e) = qzyrium_service::client::sync_geo(&self.run_dir).await {
+            warn!("Failed to sync geodata to Qzyrium TUN Service during activation: {e}");
+        }
         if !is_reload || !was_using_service {
             let _ = self.clear_proxy().await;
             let _ = tokio::task::spawn_blocking(win_sys::stop_proxy_watchdog).await;
@@ -497,8 +509,13 @@ impl DesktopBridgeHooks {
         }
         #[cfg(target_os = "linux")]
         if tun_enable && !is_elevated() {
-            let cur_bin = self.supervisor.binary_path().await;
             let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
+            let expected_bin = locate_sidecar_for_channel(&self.data_dir, selected_channel);
+            let cur_bin = if expected_bin.is_file() {
+                expected_bin
+            } else {
+                self.supervisor.binary_path().await
+            };
             let (ready_bin, needs_restart) = self
                 .ensure_linux_tun_binary_ready(cur_bin, selected_channel)
                 .await?;
@@ -524,15 +541,23 @@ impl DesktopBridgeHooks {
 
         // Check whether a full process restart is required BEFORE staging/validating with `mihomo -t`
         // so we never render and validate twice on binary/endpoint/low-mem/stopped restarts.
+        // Only treat the binary as changed when the selected channel's binary actually exists on disk,
+        // so selecting an uninstalled channel while running never kills the live core on reload.
         let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
         let expected_bin = locate_sidecar_for_channel(&self.data_dir, selected_channel);
-        let binary_changed = self.supervisor.binary_path().await != expected_bin;
+        let binary_changed = expected_bin.is_file() && self.supervisor.binary_path().await != expected_bin;
         let new_low_mem = s["general"]["lowMemoryMode"].as_bool().unwrap_or(false);
         let low_mem_changed = self.supervisor.low_memory_mode() != new_low_mem;
         let endpoint_changed = self.api_client.ws_url()
             != format!("ws://127.0.0.1:{controller_port}")
             || self.api_client.secret() != secret;
-        if binary_changed || endpoint_changed || low_mem_changed || !self.supervisor.is_running().await {
+        let is_running = self.supervisor.is_running().await;
+        if binary_changed || endpoint_changed || low_mem_changed || !is_running {
+            // When restarting for endpoint/low-mem changes while live, validate the candidate
+            // config BEFORE stopping the healthy running core.
+            if !binary_changed && is_running && (endpoint_changed || low_mem_changed) {
+                let _ = self.stage_and_validate_candidate(rendered.clone()).await?;
+            }
             self.stop_core_impl().await?;
             return self.start_core_impl().await;
         }
