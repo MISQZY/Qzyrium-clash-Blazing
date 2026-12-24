@@ -4,22 +4,26 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -39,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,11 +51,6 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -76,7 +74,6 @@ import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tonalThumbBg
 import com.qzyrium.vpn.ui.theme.tonalTrackBg
-import kotlinx.coroutines.launch
 import com.qzyrium.vpn.ui.theme.resStr
 
 /**
@@ -237,6 +234,7 @@ fun QzyriumModalDialog(
     onDismiss: () -> Unit,
     primaryActionLabel: String? = null,
     onPrimaryAction: (() -> Unit)? = null,
+    primaryActionColor: Color? = null,
     maxWidth: Dp = 460.dp,
     scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
@@ -255,8 +253,9 @@ fun QzyriumModalDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
-                .navigationBarsPadding(),
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -307,61 +306,13 @@ fun QzyriumModalDialog(
                 }
 
                 val scrollState = if (scrollable) rememberScrollState() else null
-                val coroutineScope = rememberCoroutineScope()
-                val scrollStepPx = with(LocalDensity.current) { 120.dp.toPx() }
-                var scrollBodyFocused by remember { mutableStateOf(false) }
 
                 val bodyMod = Modifier
                     .weight(1f, fill = false)
                     .fillMaxWidth()
                     .then(
                         if (scrollState != null) {
-                            Modifier
-                                .then(
-                                    if (isTv && scrollState.maxValue > 0) {
-                                        Modifier
-                                            .then(
-                                                if (scrollBodyFocused) {
-                                                    Modifier.border(
-                                                        1.5.dp,
-                                                        c.primary.copy(alpha = 0.65f),
-                                                        RoundedCornerShape(12.dp),
-                                                    )
-                                                } else {
-                                                    Modifier
-                                                },
-                                            )
-                                            .onFocusChanged { scrollBodyFocused = it.isFocused }
-                                            .onPreviewKeyEvent { event ->
-                                                if (!scrollBodyFocused || event.type != KeyEventType.KeyDown) {
-                                                    return@onPreviewKeyEvent false
-                                                }
-                                                when (event.key) {
-                                                    Key.DirectionDown -> if (scrollState.canScrollForward) {
-                                                        coroutineScope.launch {
-                                                            scrollState.animateScrollBy(scrollStepPx)
-                                                        }
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
-                                                    Key.DirectionUp -> if (scrollState.canScrollBackward) {
-                                                        coroutineScope.launch {
-                                                            scrollState.animateScrollBy(-scrollStepPx)
-                                                        }
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
-                                                    else -> false
-                                                }
-                                            }
-                                            .focusable()
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .verticalScroll(scrollState)
+                            Modifier.verticalScroll(scrollState)
                         } else {
                             Modifier
                         },
@@ -384,6 +335,7 @@ fun QzyriumModalDialog(
                         QzyriumFocusableChip(
                             label = primaryActionLabel,
                             active = true,
+                            accentColor = primaryActionColor,
                             onClick = onPrimaryAction,
                         )
                     }
@@ -402,6 +354,7 @@ fun DesktopRoutingToggle(
     selected: RoutingMode,
     onSelect: (RoutingMode) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val c = LocalQzyriumColors.current
     Row(
@@ -416,12 +369,14 @@ fun DesktopRoutingToggle(
             iconRes = R.drawable.ic_tabler_route,
             contentDescription = resStr(R.string.adaptive_rule),
             active = selected == RoutingMode.RULE,
+            enabled = enabled,
             onClick = { onSelect(RoutingMode.RULE) },
         )
         RoutingToggleIconButton(
             iconRes = R.drawable.ic_tabler_world,
             contentDescription = resStr(R.string.adaptive_global),
             active = selected == RoutingMode.GLOBAL,
+            enabled = enabled,
             onClick = { onSelect(RoutingMode.GLOBAL) },
         )
     }
@@ -432,6 +387,7 @@ private fun RoutingToggleIconButton(
     iconRes: Int,
     contentDescription: String,
     active: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
@@ -440,15 +396,16 @@ private fun RoutingToggleIconButton(
     Box(
         modifier = Modifier
             .size(width = 32.dp, height = 28.dp)
+            .focusProperties { canFocus = enabled }
             .dpadFocusableSurface(
-                focused = focused,
+                focused = focused && enabled,
                 shape = RoundedCornerShape(7.dp),
                 backgroundColor = if (active) thumbBg else Color.Transparent,
                 focusedBackgroundColor = if (active) thumbBg else Color.Transparent,
                 focusedBorderColor = c.primary,
                 focusedBorderWidth = 1.5.dp,
             )
-            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick),
+            .dpadClickable(enabled = enabled, onFocusChange = { focused = it }, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

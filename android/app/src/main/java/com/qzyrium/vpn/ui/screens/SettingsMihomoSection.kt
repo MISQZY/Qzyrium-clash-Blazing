@@ -42,7 +42,6 @@ import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumToggleRow
-import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.ui.theme.resStr
@@ -192,11 +191,12 @@ internal fun SettingsMihomoCoreCard(
 
         Spacer(Modifier.height(10.dp))
 
-        val isRuLocale = LocalIsRussian.current
-        val tunEngineOptions = remember(isRuLocale) {
+        val engHev = resStr(R.string.settings_mihomo_engine_hev)
+        val engDirect = resStr(R.string.settings_mihomo_engine_direct)
+        val tunEngineOptions = remember(engHev, engDirect) {
             listOf(
-                "hev" to if (isRuLocale) "HEV (Стабильный)" else "HEV (Stable)",
-                "direct" to if (isRuLocale) "Direct Mihomo TUN (Рекомендуемый)" else "Direct Mihomo TUN (Recommended)",
+                "hev" to engHev,
+                "direct" to engDirect,
             )
         }
         DesktopSelectSettingRow(
@@ -211,11 +211,14 @@ internal fun SettingsMihomoCoreCard(
 
         if (s.tunEngine == TunEngine.MIHOMO_DIRECT) {
             Spacer(Modifier.height(8.dp))
-            val tunStackOptions = remember(isRuLocale) {
+            val stackGvisor = resStr(R.string.settings_mihomo_stack_gvisor)
+            val stackMixed = resStr(R.string.settings_mihomo_stack_mixed)
+            val stackSystem = resStr(R.string.settings_mihomo_stack_system)
+            val tunStackOptions = remember(stackGvisor, stackMixed, stackSystem) {
                 listOf(
-                    TunStack.GVISOR.wireValue to if (isRuLocale) "gVisor (Рекомендуемый)" else "gVisor (Recommended)",
-                    TunStack.MIXED.wireValue to if (isRuLocale) "Mixed (TCP ядро + UDP gVisor)" else "Mixed (System TCP + gVisor UDP)",
-                    TunStack.SYSTEM.wireValue to if (isRuLocale) "System (Ядро ОС)" else "System (OS Kernel)",
+                    TunStack.GVISOR.wireValue to stackGvisor,
+                    TunStack.MIXED.wireValue to stackMixed,
+                    TunStack.SYSTEM.wireValue to stackSystem,
                 )
             }
             DesktopSelectSettingRow(
@@ -241,11 +244,14 @@ internal fun SettingsMihomoCoreCard(
 
         Spacer(Modifier.height(8.dp))
 
-        val intervalOptions = remember(isRuLocale) {
+        val int10 = resStr(R.string.settings_mihomo_interval_10m)
+        val int30 = resStr(R.string.settings_mihomo_interval_30m)
+        val int60 = resStr(R.string.settings_mihomo_interval_60m)
+        val intervalOptions = remember(int10, int30, int60) {
             listOf(
-                "600" to if (isRuLocale) "10 мин" else "10 min",
-                "1800" to if (isRuLocale) "30 мин" else "30 min",
-                "3600" to if (isRuLocale) "60 мин" else "60 min",
+                "600" to int10,
+                "1800" to int30,
+                "3600" to int60,
             )
         }
         val normalizedInterval = when {
@@ -263,9 +269,10 @@ internal fun SettingsMihomoCoreCard(
 
         Spacer(Modifier.height(8.dp))
 
-        val maxNodesOptions = remember(isRuLocale) {
+        val allNodesLabel = resStr(R.string.settings_mihomo_candidates_all)
+        val maxNodesOptions = remember(allNodesLabel) {
             listOf(
-                "0" to if (isRuLocale) "Все" else "All",
+                "0" to allNodesLabel,
                 "8" to "8",
                 "16" to "16",
                 "32" to "32",

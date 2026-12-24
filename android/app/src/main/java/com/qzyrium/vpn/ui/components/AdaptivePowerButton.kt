@@ -1,6 +1,5 @@
 package com.qzyrium.vpn.ui.components
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
@@ -162,19 +161,6 @@ internal fun stepPowerButtonMotion(
 }
 
 private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
-
-private fun powerAnimatorsEnabled(context: Context): Boolean =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        ValueAnimator.areAnimatorsEnabled()
-    } else {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) > 0f
-        }.getOrDefault(true)
-    }
 
 /**
  * Flat-integrated glowing 4-state Power Button ported 1-to-1 from Desktop
@@ -430,7 +416,7 @@ fun DesktopPowerButton(
     val motion = remember { PowerButtonMotionState() }
     val switchingRef = remember { BooleanArray(1) }
     val animatorsEnabledState = remember {
-        mutableStateOf(powerAnimatorsEnabled(context.applicationContext))
+        mutableStateOf(areSystemAnimatorsEnabled(context.applicationContext))
     }
     val tvOrbitActiveUntilMs = remember { mutableLongStateOf(0L) }
     val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
@@ -455,7 +441,7 @@ fun DesktopPowerButton(
         val appCtx = context.applicationContext
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                animatorsEnabledState.value = powerAnimatorsEnabled(appCtx)
+                animatorsEnabledState.value = areSystemAnimatorsEnabled(appCtx)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -815,7 +801,7 @@ fun DesktopPowerButton(
                         }
                     }
 
-                    if (focusedState.value && !isLargeButton) {
+                    if (focusedState.value && (!isLargeButton || switching)) {
                         drawCircle(
                             color = focusRingColor,
                             radius = focusRingRadius,

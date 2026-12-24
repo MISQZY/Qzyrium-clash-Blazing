@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -32,7 +33,10 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumToggleRow
+import com.qzyrium.vpn.ui.components.tvFocusableListRow
+import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.resStr
 
 @Composable
@@ -222,11 +226,35 @@ internal fun WhatsNewDialog(
         } else {
             resStr(R.string.settings_system_redesigned_qzyrium_clash_blaze_ui_for)
         }
-        Text(
-            text = notes,
-            fontSize = 15.sp,
-            color = c.foreground,
-            lineHeight = 22.sp,
-        )
+        val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+        if (isTv) {
+            val lines = remember(notes) {
+                notes.lines().filter { it.isNotBlank() }.ifEmpty { listOf(notes) }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        fontSize = 15.sp,
+                        color = c.foreground,
+                        lineHeight = 22.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusableListRow(
+                                surfaceColor = c.popover,
+                                focusableWhenReadOnly = true,
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = notes,
+                fontSize = 15.sp,
+                color = c.foreground,
+                lineHeight = 22.sp,
+            )
+        }
     }
 }

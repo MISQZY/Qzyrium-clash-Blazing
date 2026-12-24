@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.annotation.StringRes
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.RuleEntry
@@ -60,7 +61,6 @@ import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.QzyriumColors
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.ui.theme.resStr
 
@@ -192,10 +192,8 @@ internal fun SplitTunnelModeSelector(
 
 internal data class RoutingPresetSpec(
     val id: String,
-    val titleRu: String,
-    val titleEn: String,
-    val descRu: String,
-    val descEn: String,
+    @StringRes val titleRes: Int,
+    @StringRes val descRes: Int,
     val action: RuleActionChoice,
     val icon: ImageVector,
     val buildRules: (proxyTarget: String) -> List<Triple<String, String, String>>,
@@ -204,20 +202,16 @@ internal data class RoutingPresetSpec(
 internal val MOBILE_TV_PRESETS = listOf(
     RoutingPresetSpec(
         id = "lan_direct",
-        titleRu = "Локальная сеть (LAN)",
-        titleEn = "Local network (LAN)",
-        descRu = "Роутер, NAS и домашние устройства",
-        descEn = "Router, NAS & home LAN devices",
+        titleRes = R.string.rules_preset_lan_title,
+        descRes = R.string.rules_preset_lan_desc,
         action = RuleActionChoice.DIRECT,
         icon = Icons.Rounded.Lan,
         buildRules = { listOf(Triple("GEOIP", "LAN", "DIRECT")) },
     ),
     RoutingPresetSpec(
         id = "ru_direct",
-        titleRu = "Российские сайты",
-        titleEn = "Russian sites",
-        descRu = "Банки, Госуслуги и домены .ru / .рф",
-        descEn = "Banks, .ru domains & RU IPs",
+        titleRes = R.string.rules_preset_ru_title,
+        descRes = R.string.rules_preset_ru_desc,
         action = RuleActionChoice.DIRECT,
         icon = Icons.Rounded.Public,
         buildRules = {
@@ -230,60 +224,48 @@ internal val MOBILE_TV_PRESETS = listOf(
     ),
     RoutingPresetSpec(
         id = "block_ads",
-        titleRu = "Блокировка рекламы",
-        titleEn = "Ad & tracker block",
-        descRu = "Отсекает рекламные сети и трекеры",
-        descEn = "Blocks ad networks & trackers",
+        titleRes = R.string.rules_preset_ads_title,
+        descRes = R.string.rules_preset_ads_desc,
         action = RuleActionChoice.BLOCK,
         icon = Icons.Rounded.Block,
         buildRules = { listOf(Triple("GEOSITE", "category-ads-all", "REJECT")) },
     ),
     RoutingPresetSpec(
         id = "youtube_vpn",
-        titleRu = "YouTube",
-        titleEn = "YouTube",
-        descRu = "Видео, превью и стриминг",
-        descEn = "Video & streaming traffic",
+        titleRes = R.string.rules_preset_youtube_title,
+        descRes = R.string.rules_preset_youtube_desc,
         action = RuleActionChoice.VPN,
         icon = Icons.Rounded.Shield,
         buildRules = { proxy -> listOf(Triple("GEOSITE", "youtube", proxy)) },
     ),
     RoutingPresetSpec(
         id = "discord_vpn",
-        titleRu = "Discord",
-        titleEn = "Discord",
-        descRu = "Чаты, голос и медиасерверы",
-        descEn = "Voice, chat & media",
+        titleRes = R.string.rules_preset_discord_title,
+        descRes = R.string.rules_preset_discord_desc,
         action = RuleActionChoice.VPN,
         icon = Icons.Rounded.Shield,
         buildRules = { proxy -> listOf(Triple("GEOSITE", "discord", proxy)) },
     ),
     RoutingPresetSpec(
         id = "instagram_vpn",
-        titleRu = "Instagram",
-        titleEn = "Instagram",
-        descRu = "Лента, Reels и CDN",
-        descEn = "Feed, Reels & CDN",
+        titleRes = R.string.rules_preset_instagram_title,
+        descRes = R.string.rules_preset_instagram_desc,
         action = RuleActionChoice.VPN,
         icon = Icons.Rounded.Shield,
         buildRules = { proxy -> listOf(Triple("GEOSITE", "instagram", proxy)) },
     ),
     RoutingPresetSpec(
         id = "openai_vpn",
-        titleRu = "ChatGPT / OpenAI",
-        titleEn = "ChatGPT / OpenAI",
-        descRu = "OpenAI и AI-сервисы",
-        descEn = "OpenAI & AI services",
+        titleRes = R.string.rules_preset_openai_title,
+        descRes = R.string.rules_preset_openai_desc,
         action = RuleActionChoice.VPN,
         icon = Icons.Rounded.Shield,
         buildRules = { proxy -> listOf(Triple("GEOSITE", "openai", proxy)) },
     ),
     RoutingPresetSpec(
         id = "netflix_vpn",
-        titleRu = "Netflix",
-        titleEn = "Netflix",
-        descRu = "Стриминг на ТВ и телефоне",
-        descEn = "Streaming on TV & mobile",
+        titleRes = R.string.rules_preset_netflix_title,
+        descRes = R.string.rules_preset_netflix_desc,
         action = RuleActionChoice.VPN,
         icon = Icons.Rounded.Shield,
         buildRules = { proxy -> listOf(Triple("GEOSITE", "netflix", proxy)) },
@@ -642,7 +624,7 @@ internal fun PresetListRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = tr(preset.titleRu, preset.titleEn),
+                    text = resStr(preset.titleRes),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     color = c.foreground,
@@ -659,7 +641,7 @@ internal fun PresetListRow(
                 )
             }
             Text(
-                text = tr(preset.descRu, preset.descEn),
+                text = resStr(preset.descRes),
                 fontSize = 14.sp,
                 color = c.mutedForeground,
                 maxLines = 1,

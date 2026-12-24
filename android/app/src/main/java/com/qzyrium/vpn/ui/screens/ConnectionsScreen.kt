@@ -38,13 +38,14 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.qzyrium.vpn.core.ClipboardHelper
 import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.RoutingMode
@@ -52,6 +53,7 @@ import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatIsoTimestamp
 import com.qzyrium.vpn.data.primaryProxyTarget
+import com.qzyrium.vpn.ui.ConnectionsSnapshot
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
@@ -72,6 +74,7 @@ import com.qzyrium.vpn.ui.theme.tonalControlBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.ui.theme.resStr
+import kotlinx.coroutines.flow.StateFlow
 
 private val ConnectionsListShape = RoundedCornerShape(14.dp)
 
@@ -107,6 +110,7 @@ private data class ConnectionsUiSlice(
 @Composable
 fun ConnectionsScreen(
     state: QzyriumUiState,
+    connectionsFlow: StateFlow<ConnectionsSnapshot>,
     onRefresh: () -> Unit,
     onCloseConnection: (String) -> Unit,
     onCloseAll: () -> Unit,
@@ -114,20 +118,19 @@ fun ConnectionsScreen(
     onNotifyCopied: (String) -> Unit = {},
 ) {
     // Isolate ConnectionsScreenContent from unrelated 1-second VPN traffic/log ticks in QzyriumUiState.
+    val liveConnections by connectionsFlow.collectAsStateWithLifecycle()
     val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
     val slice = remember(
         isConnected,
-        state.connections,
-        state.connectionsDownloadTotal,
-        state.connectionsUploadTotal,
+        liveConnections,
         state.proxyGroups,
         state.settings.mode,
     ) {
         ConnectionsUiSlice(
             isConnected = isConnected,
-            connections = state.connections,
-            connectionsDownloadTotal = state.connectionsDownloadTotal,
-            connectionsUploadTotal = state.connectionsUploadTotal,
+            connections = liveConnections.items,
+            connectionsDownloadTotal = liveConnections.downloadTotal,
+            connectionsUploadTotal = liveConnections.uploadTotal,
             proxyGroups = state.proxyGroups,
             routingMode = state.settings.mode,
         )
@@ -363,6 +366,7 @@ private fun ConnectionsScreenContent(
             title = resStr(R.string.connections_close_all_connections),
             onDismiss = { showConfirmCloseAll = false },
             primaryActionLabel = resStr(R.string.connections_close_all),
+            primaryActionColor = c.destructive,
             onPrimaryAction = {
                 onCloseAll()
                 showConfirmCloseAll = false
@@ -453,7 +457,7 @@ private fun ConnectionDetailsDialog(
 ) {
     val c = LocalQzyriumColors.current
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     val destEndpoint = remember(conn.destinationIp, conn.destinationPort) {
         when {
@@ -513,8 +517,9 @@ private fun ConnectionDetailsDialog(
                 copyable = hostTarget.isNotBlank(),
                 onClick = if (hostTarget.isNotBlank()) {
                     {
-                        clipboard.setText(AnnotatedString(hostTarget))
-                        onCopyHost(copiedMsg)
+                        if (ClipboardHelper.copyText(context = context, text = hostTarget)) {
+                            onCopyHost(copiedMsg)
+                        }
                     }
                 } else {
                     null
@@ -530,8 +535,9 @@ private fun ConnectionDetailsDialog(
                 copyable = conn.destinationIp.isNotBlank(),
                 onClick = if (conn.destinationIp.isNotBlank()) {
                     {
-                        clipboard.setText(AnnotatedString(conn.destinationIp))
-                        onCopyHost(destCopyMsg)
+                        if (ClipboardHelper.copyText(context = context, text = conn.destinationIp)) {
+                            onCopyHost(destCopyMsg)
+                        }
                     }
                 } else {
                     null

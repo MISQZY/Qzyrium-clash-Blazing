@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -37,10 +38,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -53,6 +56,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +91,7 @@ import com.qzyrium.vpn.ui.theme.resStr
  * Drag progress updates synchronously via a single [mutableFloatStateOf] with zero coroutine
  * allocations per pointer-move event.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun PhoneDashboardSheetLayout(
     slice: DashboardUiSlice,
@@ -328,11 +333,10 @@ internal fun PhoneDashboardSheetLayout(
                 .offset { IntOffset(0, ((1f - sheetProgress.floatValue) * travelPx).roundToInt()) }
                 .clip(sheetShape)
                 .background(sheetBg)
-                .drawWithContent {
-                    drawContent()
+                .drawWithCache {
                     val r = sheetCornerPx.coerceAtMost(size.width * 0.5f)
                     val halfStroke = sheetStrokePx * 0.5f
-                    val path = Path().apply {
+                    val borderPath = Path().apply {
                         moveTo(halfStroke, r)
                         arcTo(
                             rect = Rect(halfStroke, halfStroke, r * 2f - halfStroke, r * 2f - halfStroke),
@@ -353,11 +357,15 @@ internal fun PhoneDashboardSheetLayout(
                             forceMoveTo = false,
                         )
                     }
-                    drawPath(
-                        path = path,
-                        color = sheetBorderColor,
-                        style = Stroke(width = sheetStrokePx),
-                    )
+                    val borderStroke = Stroke(width = sheetStrokePx)
+                    onDrawWithContent {
+                        drawContent()
+                        drawPath(
+                            path = borderPath,
+                            color = sheetBorderColor,
+                            style = borderStroke,
+                        )
+                    }
                 }
                 .nestedScroll(sheetNestedScroll)
                 .draggable(
@@ -396,7 +404,13 @@ internal fun PhoneDashboardSheetLayout(
                     .fillMaxWidth(),
             ) {
                 // Keep expanded body mounted so the sheet sizes tightly to its exact content height.
-                // Gate semantics, scrolling, and callbacks when collapsed.
+                // Gate semantics, scrolling, and callbacks when collapsed, and release focus on collapse.
+                val focusManager = LocalFocusManager.current
+                LaunchedEffect(isExpandedLayerActive) {
+                    if (!isExpandedLayerActive) {
+                        focusManager.clearFocus(force = false)
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -405,7 +419,13 @@ internal fun PhoneDashboardSheetLayout(
                             alpha = ((p - 0.16f) / 0.84f).coerceIn(0f, 1f)
                             translationY = (1f - p) * 18f * density.density
                         }
-                        .then(if (!isExpandedLayerActive) Modifier.clearAndSetSemantics {} else Modifier),
+                        .then(if (!isExpandedLayerActive) Modifier.clearAndSetSemantics {} else Modifier)
+                        .focusProperties {
+                            enter = {
+                                if (isExpandedLayerActive) FocusRequester.Default else FocusRequester.Cancel
+                            }
+                        }
+                        .focusGroup(),
                 ) {
                     DesktopControlPanelBody(
                         slice = slice,
@@ -414,7 +434,9 @@ internal fun PhoneDashboardSheetLayout(
                         onNavigate = { dest -> if (isExpandedLayerActive) onNavigate(dest) },
                         compact = true,
                         liveMetricsActive = isExpandedLayerActive,
-                        onPowerPreviewChanged = onPowerPreviewChanged,
+                        onPowerPreviewChanged = { preview ->
+                            if (isExpandedLayerActive) onPowerPreviewChanged(preview)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(bodyScrollState, enabled = isExpandedLayerActive),

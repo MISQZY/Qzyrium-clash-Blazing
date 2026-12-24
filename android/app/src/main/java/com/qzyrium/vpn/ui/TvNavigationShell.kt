@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -68,7 +70,6 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.dividerColor
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.ui.theme.resStr
 
@@ -96,11 +97,6 @@ internal fun TvOverlayNavigationShell(
     val topInset = maxOf(overscanV, safePadding.calculateTopPadding())
     val bottomInset = maxOf(overscanV, safePadding.calculateBottomPadding())
     val railCollapsedWidth = 68.dp + startInset
-    val scrimAlpha by animateFloatAsState(
-        targetValue = if (sidebarHasFocus) 0.42f else 0f,
-        animationSpec = tween(180),
-        label = "tvScrim",
-    )
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -113,17 +109,11 @@ internal fun TvOverlayNavigationShell(
                 .padding(start = railCollapsedWidth, end = endInset, top = topInset, bottom = bottomInset),
         )
 
-        if (scrimAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = railCollapsedWidth)
-                    .background(Color.Black.copy(alpha = scrimAlpha))
-                    .pointerInput(Unit) {
-                        detectTapGestures { focusManager.clearFocus() }
-                    },
-            )
-        }
+        TvRailScrim(
+            visible = sidebarHasFocus,
+            startPadding = railCollapsedWidth,
+            onDismiss = { focusManager.clearFocus() },
+        )
 
         // Edge-to-edge sidebar background overlaying left edge cleanly
         Row(
@@ -152,6 +142,32 @@ internal fun TvOverlayNavigationShell(
     }
 }
 
+@Composable
+private fun TvRailScrim(
+    visible: Boolean,
+    startPadding: Dp,
+    onDismiss: () -> Unit,
+) {
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (visible) 0.42f else 0f,
+        animationSpec = tween(180),
+        label = "tvScrim",
+    )
+    if (scrimAlpha > 0.01f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = startPadding)
+                .graphicsLayer { alpha = scrimAlpha }
+                .background(Color.Black)
+                .pointerInput(onDismiss) {
+                    detectTapGestures { onDismiss() }
+                },
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun DesktopSidebar(
     active: NavDestination,
@@ -323,12 +339,12 @@ internal fun DesktopSidebar(
                 }
             }
             // Keep DesktopRoutingToggle stably mounted during rail width animation so D-pad focus never drops.
+            // Gate each button via canFocus/enabled instead of a 204dp FocusRequester.Cancel wrapper.
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .requiredWidth(204.dp)
                     .graphicsLayer { alpha = expandedAlpha }
-                    .focusProperties { canFocus = expanded }
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -350,6 +366,7 @@ internal fun DesktopSidebar(
                 DesktopRoutingToggle(
                     selected = mode,
                     onSelect = onSelectMode,
+                    enabled = expanded,
                 )
             }
         }
@@ -394,13 +411,13 @@ private fun DesktopSidebarNavRow(
     ) {
         Icon(
             painter = painterResource(id = item.iconRes),
-            contentDescription = tr(item.labelRu, item.labelEn),
+            contentDescription = resStr(item.labelRes),
             tint = if (selected || focused) c.sidebarPrimary else c.mutedForeground,
             modifier = Modifier.size(19.dp),
         )
         if (showLabel) {
             Text(
-                text = tr(item.labelRu, item.labelEn),
+                text = resStr(item.labelRes),
                 fontSize = 15.sp,
                 fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected || focused) c.foreground else c.mutedForeground,

@@ -46,7 +46,6 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
-import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.ui.theme.resStr
@@ -178,9 +177,14 @@ private fun ProxiesListContent(
     onOpenProviders: () -> Unit,
 ) {
     val deviceClass = LocalDeviceClass.current
-    val isRu = LocalIsRussian.current
     val isTv = deviceClass == UiDeviceClass.TV
-    val columns = if (deviceClass == UiDeviceClass.TV) 3 else 2
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val columns = when {
+        isTv -> 3
+        deviceClass == UiDeviceClass.TABLET -> if (screenWidthDp >= 1000) 4 else 3
+        screenWidthDp < 330 -> 1
+        else -> 2
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableIntStateOf(0) } // 0 = Default, 1 = Latency, 2 = Name
@@ -243,6 +247,7 @@ private fun ProxiesListContent(
     }
 
     // Flatten headers + chunked node rows once per state change (zero chunking/map lookups in LazyColumn).
+    val proxyFallback = resStr(R.string.settings_routing_proxy)
     val flatItems = remember(
         preparedGroups,
         slice.proxyNodes,
@@ -252,10 +257,9 @@ private fun ProxiesListContent(
         expandedGroups,
         searchQuery,
         columns,
-        isRu,
+        proxyFallback,
     ) {
         val searchActive = searchQuery.isNotBlank()
-        val proxyFallback = if (isRu) "Прокси" else "Proxy"
         buildList(preparedGroups.size * 6) {
             preparedGroups.forEachIndexed { idx, prepared ->
                 val group = prepared.group

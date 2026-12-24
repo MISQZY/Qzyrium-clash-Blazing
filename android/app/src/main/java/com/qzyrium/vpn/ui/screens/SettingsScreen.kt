@@ -38,8 +38,6 @@ import com.qzyrium.vpn.ui.theme.resStr
 
 @Immutable
 private data class SettingsUiSlice(
-    val vpnState: VpnConnectionState,
-    val vpnError: String?,
     val settings: AppSettings,
     val customThemes: List<CustomThemePack>,
     val activeProfile: ProfileItem?,
@@ -53,7 +51,6 @@ private data class SettingsUiSlice(
     val appUpdateVersion: String?,
     val appUpdateUrl: String?,
     val appUpdateNotes: String?,
-    val proxyGroups: List<ProxyGroup>,
     val hasInstalledApps: Boolean,
     val backgroundLoading: Boolean,
     val vpnDiagnostics: VpnDiagnosticsSnapshot,
@@ -119,8 +116,6 @@ fun SettingsScreen(
     val activeProfile = state.activeProfile
     val hasInstalledApps = state.installedApps.isNotEmpty()
     val slice = remember(
-        state.vpn.state,
-        state.vpn.errorMessage,
         state.settings,
         state.customThemes,
         activeProfile,
@@ -134,7 +129,6 @@ fun SettingsScreen(
         state.appUpdateVersion,
         state.appUpdateUrl,
         state.appUpdateNotes,
-        state.proxyGroups,
         hasInstalledApps,
         state.backgroundLoading,
         state.vpn.diagnostics,
@@ -142,8 +136,6 @@ fun SettingsScreen(
         state.autoTestSummary,
     ) {
         SettingsUiSlice(
-            vpnState = state.vpn.state,
-            vpnError = state.vpn.errorMessage,
             settings = state.settings,
             customThemes = state.customThemes,
             activeProfile = activeProfile,
@@ -157,7 +149,6 @@ fun SettingsScreen(
             appUpdateVersion = state.appUpdateVersion,
             appUpdateUrl = state.appUpdateUrl,
             appUpdateNotes = state.appUpdateNotes,
-            proxyGroups = state.proxyGroups,
             hasInstalledApps = hasInstalledApps,
             backgroundLoading = state.backgroundLoading,
             vpnDiagnostics = state.vpn.diagnostics,

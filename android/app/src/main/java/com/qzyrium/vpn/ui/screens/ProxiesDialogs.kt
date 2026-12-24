@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,13 +21,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.core.ClipboardHelper
 import com.qzyrium.vpn.data.ExitIpInfo
 import com.qzyrium.vpn.data.ProxyProviderInfo
 import com.qzyrium.vpn.data.RuleProviderInfo
@@ -70,29 +71,26 @@ internal data class ServiceCheckSlice(
     val results: List<ServiceCheckResultItem>,
 )
 
-internal fun localizeServiceCheckDetail(raw: String, isRu: Boolean): String {
-    val trimmed = raw.trim()
-    if (!isRu || trimmed.isEmpty()) return trimmed
-    return when (trimmed.lowercase(Locale.US)) {
-        "originals only" -> "Только оригиналы"
-        "timeout" -> "Таймаут"
-        "dns error" -> "Ошибка DNS"
-        "tls error" -> "Ошибка TLS"
-        "connection refused" -> "Соединение отклонено"
-        "connection reset" -> "Соединение сброшено"
-        "protocol error" -> "Ошибка протокола"
-        "interrupted" -> "Прервано"
-        "network error" -> "Ошибка сети"
-        "error" -> "Ошибка"
-        "unreachable" -> "Недоступно"
-        "blocked" -> "Заблокировано"
-        "restricted" -> "Ограничено"
-        "available" -> "Доступно"
-        "unknown" -> "Неизвестно"
-        "challenged" -> "Капча"
-        "rejected" -> "Отклонено"
-        else -> trimmed
-    }
+@StringRes
+internal fun serviceCheckDetailResId(raw: String): Int? = when (raw.trim().lowercase(Locale.US)) {
+    "originals only" -> R.string.service_detail_originals_only
+    "timeout" -> R.string.service_detail_timeout
+    "dns error" -> R.string.service_detail_dns_error
+    "tls error" -> R.string.service_detail_tls_error
+    "connection refused" -> R.string.service_detail_connection_refused
+    "connection reset" -> R.string.service_detail_connection_reset
+    "protocol error" -> R.string.service_detail_protocol_error
+    "interrupted" -> R.string.service_detail_interrupted
+    "network error" -> R.string.service_detail_network_error
+    "error" -> R.string.service_detail_error
+    "unreachable" -> R.string.service_detail_unreachable
+    "blocked" -> R.string.service_detail_blocked
+    "restricted" -> R.string.service_detail_restricted
+    "available" -> R.string.service_detail_available
+    "unknown" -> R.string.service_detail_unknown
+    "challenged" -> R.string.service_detail_challenged
+    "rejected" -> R.string.service_detail_rejected
+    else -> null
 }
 
 @Composable
@@ -104,10 +102,9 @@ internal fun ServiceCheckModal(
     onNotifyCopied: (String) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val isRu = LocalIsRussian.current
     val msUnit = resStr(R.string.adaptive_indicators_ms)
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val copiedMsg = resStr(R.string.proxies_ip_copied)
     val selectedTabIdx = if (slice.activeTab.equals("default", ignoreCase = true)) 1 else 0
 
@@ -172,8 +169,9 @@ internal fun ServiceCheckModal(
                         size = 32.dp,
                         iconSize = 16.dp,
                         onClick = {
-                            clipboard.setText(AnnotatedString(ip.ip))
-                            onNotifyCopied(copiedMsg)
+                            if (ClipboardHelper.copyText(context = context, text = ip.ip, label = "IP")) {
+                                onNotifyCopied(copiedMsg)
+                            }
                         },
                     )
                 }
@@ -249,7 +247,9 @@ internal fun ServiceCheckModal(
                     "unreachable" -> resStr(R.string.proxies_unreachable)
                     else -> resStr(R.string.proxies_blocked)
                 }
-                val localizedDetail = localizeServiceCheckDetail(res.statusText, isRu)
+                val localizedDetail = serviceCheckDetailResId(res.statusText)
+                    ?.let { resStr(it) }
+                    ?: res.statusText.trim()
                 Row(
                     modifier = Modifier
                         .tvFocusableListRow(

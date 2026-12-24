@@ -2,6 +2,7 @@ package com.qzyrium.vpn.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -84,40 +85,37 @@ import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.dividerColor
 import com.qzyrium.vpn.ui.theme.phoneBottomBarBg
-import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.ui.theme.resStr
 
 internal data class NavItemSpec(
     val dest: NavDestination,
-    val labelRu: String,
-    val labelEn: String,
+    @StringRes val labelRes: Int,
     @DrawableRes val iconRes: Int,
 )
 
 // Exact Desktop sidebar workspace group & Tabler icons (`crates/qzyrium-gpui/src/components/sidebar.rs`)
 internal val DESKTOP_WORKSPACE_ITEMS = listOf(
-    NavItemSpec(NavDestination.DASHBOARD, "Обзор", "Overview", R.drawable.ic_tabler_home),
-    NavItemSpec(NavDestination.PROXIES, "Прокси", "Proxies", R.drawable.ic_tabler_server_2),
-    NavItemSpec(NavDestination.PROFILES, "Профили", "Profiles", R.drawable.ic_tabler_files),
-    NavItemSpec(NavDestination.CONNECTIONS, "Подключения", "Connections", R.drawable.ic_tabler_plug_connected),
-    NavItemSpec(NavDestination.RULES, "Правила", "Rules", R.drawable.ic_tabler_route),
-    NavItemSpec(NavDestination.LOGS, "Логи", "Logs", R.drawable.ic_tabler_list_details),
+    NavItemSpec(NavDestination.DASHBOARD, R.string.nav_overview, R.drawable.ic_tabler_home),
+    NavItemSpec(NavDestination.PROXIES, R.string.nav_proxies, R.drawable.ic_tabler_server_2),
+    NavItemSpec(NavDestination.PROFILES, R.string.nav_profiles, R.drawable.ic_tabler_files),
+    NavItemSpec(NavDestination.CONNECTIONS, R.string.nav_connections, R.drawable.ic_tabler_plug_connected),
+    NavItemSpec(NavDestination.RULES, R.string.nav_rules, R.drawable.ic_tabler_route),
+    NavItemSpec(NavDestination.LOGS, R.string.nav_logs, R.drawable.ic_tabler_list_details),
 )
 
 internal val SETTINGS_ITEM = NavItemSpec(
     NavDestination.SETTINGS,
-    "Настройки",
-    "Settings",
+    R.string.nav_settings,
     R.drawable.ic_tabler_settings,
 )
 
 private val PHONE_BOTTOM_ITEMS = listOf(
-    NavItemSpec(NavDestination.DASHBOARD, "Обзор", "Overview", R.drawable.ic_tabler_home),
-    NavItemSpec(NavDestination.PROXIES, "Прокси", "Proxies", R.drawable.ic_tabler_server_2),
-    NavItemSpec(NavDestination.PROFILES, "Профили", "Profiles", R.drawable.ic_tabler_files),
-    NavItemSpec(NavDestination.RULES, "Сеть", "Network", R.drawable.ic_tabler_plug_connected),
-    NavItemSpec(NavDestination.SETTINGS, "Настройки", "Settings", R.drawable.ic_tabler_settings),
+    NavItemSpec(NavDestination.DASHBOARD, R.string.nav_overview, R.drawable.ic_tabler_home),
+    NavItemSpec(NavDestination.PROXIES, R.string.nav_proxies, R.drawable.ic_tabler_server_2),
+    NavItemSpec(NavDestination.PROFILES, R.string.nav_profiles, R.drawable.ic_tabler_files),
+    NavItemSpec(NavDestination.RULES, R.string.nav_network, R.drawable.ic_tabler_plug_connected),
+    NavItemSpec(NavDestination.SETTINGS, R.string.nav_settings, R.drawable.ic_tabler_settings),
 )
 
 @Composable
@@ -146,7 +144,7 @@ internal fun AdaptiveQzyriumShell(
             viewModel.selectDestination(NavDestination.DASHBOARD)
         }
     }
-    BackHandler(enabled = deviceClass == UiDeviceClass.PHONE && state.activeDestination != NavDestination.DASHBOARD) {
+    BackHandler(enabled = deviceClass != UiDeviceClass.TV && state.activeDestination != NavDestination.DASHBOARD) {
         viewModel.selectDestination(NavDestination.DASHBOARD)
     }
 
@@ -159,10 +157,15 @@ internal fun AdaptiveQzyriumShell(
     }
 
     val isWide = deviceClass != UiDeviceClass.PHONE
+    val snackbarPaddingMod = if (deviceClass == UiDeviceClass.TV && state.settings.tvOverscanPadding) {
+        Modifier.padding(horizontal = 28.dp, vertical = 16.dp)
+    } else {
+        Modifier
+    }
 
     Scaffold(
         containerColor = c.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = snackbarPaddingMod) },
         topBar = {
             if (!isWide) {
                 PhoneDesktopTopBar(
@@ -232,12 +235,12 @@ internal fun AdaptiveQzyriumShell(
                         ) {
                             val phoneSubTabs = remember {
                                 listOf(
-                                    Triple(NavDestination.RULES, "Правила", "Rules"),
-                                    Triple(NavDestination.CONNECTIONS, "Подключения", "Connections"),
-                                    Triple(NavDestination.LOGS, "Логи", "Logs"),
+                                    NavDestination.RULES to R.string.nav_rules,
+                                    NavDestination.CONNECTIONS to R.string.nav_connections,
+                                    NavDestination.LOGS to R.string.nav_logs,
                                 )
                             }
-                            phoneSubTabs.forEach { (dest, ru, en) ->
+                            phoneSubTabs.forEach { (dest, labelRes) ->
                                 val activeSub = state.activeDestination == dest
                                 Column(
                                     modifier = Modifier
@@ -247,7 +250,7 @@ internal fun AdaptiveQzyriumShell(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Text(
-                                        text = tr(ru, en),
+                                        text = resStr(labelRes),
                                         fontSize = 14.sp,
                                         fontWeight = if (activeSub) FontWeight.SemiBold else FontWeight.Medium,
                                         color = if (activeSub) c.foreground else c.mutedForeground,
@@ -379,17 +382,23 @@ internal fun QzyriumDestinationContent(
     onPickBackgroundImage: () -> Unit,
     onDownloadAppUpdate: () -> Unit,
 ) {
+    val onOpenTvImport = remember(viewModel) {
+        {
+            viewModel.selectDestination(NavDestination.PROFILES)
+            viewModel.startTvWebImport()
+        }
+    }
+    val onOpenServiceCheck = remember(viewModel) { { viewModel.openAndRunServiceCheck() } }
+    val onNotifyCopied = remember(viewModel) { { msg: String -> viewModel.showToast(msg) } }
     when (destination) {
         NavDestination.DASHBOARD -> DashboardScreen(
             state = state,
+            globeLocationsFlow = viewModel.globeLocations,
             onToggleVpn = onToggleVpn,
             onSelectMode = viewModel::setRoutingMode,
             onNavigate = viewModel::selectDestination,
             onSetSheetCollapsed = viewModel::setDashboardSheetCollapsed,
-            onOpenTvImport = {
-                viewModel.selectDestination(NavDestination.PROFILES)
-                viewModel.startTvWebImport()
-            },
+            onOpenTvImport = onOpenTvImport,
             onGlobeVisibilityChanged = viewModel::setDashboardGlobeVisible,
         )
         NavDestination.PROXIES -> ProxiesScreen(
@@ -397,7 +406,7 @@ internal fun QzyriumDestinationContent(
             onSelectNode = viewModel::selectProxyNode,
             onTestGroupDelays = viewModel::testGroupDelays,
             onTestAllDelays = viewModel::testAllGroupsDelays,
-            onOpenServiceCheck = { viewModel.openAndRunServiceCheck() },
+            onOpenServiceCheck = onOpenServiceCheck,
             onSelectServiceCheckTab = viewModel::selectServiceCheckTab,
             onCloseServiceCheck = viewModel::closeServiceCheck,
             onOpenProviders = viewModel::openProvidersModal,
@@ -405,7 +414,7 @@ internal fun QzyriumDestinationContent(
             onReloadProviders = viewModel::refreshProvidersList,
             onRefreshProxyProvider = viewModel::refreshProxyProvider,
             onRefreshRuleProvider = viewModel::refreshRuleProvider,
-            onNotifyCopied = { viewModel.showToast(it) },
+            onNotifyCopied = onNotifyCopied,
         )
         NavDestination.PROFILES -> ProfilesScreen(
             state = state,
@@ -420,10 +429,11 @@ internal fun QzyriumDestinationContent(
             onDismissDeepLink = viewModel::dismissPendingDeepLink,
             onStartTvImport = viewModel::startTvWebImport,
             onStopTvImport = viewModel::stopTvWebImport,
-            onNotifyCopied = { viewModel.showToast(it) },
+            onNotifyCopied = onNotifyCopied,
         )
         NavDestination.CONNECTIONS -> ConnectionsScreen(
             state = state,
+            connectionsFlow = viewModel.connectionsState,
             onRefresh = viewModel::refreshConnections,
             onCloseConnection = viewModel::closeConnection,
             onCloseAll = viewModel::closeAllConnections,
@@ -432,6 +442,7 @@ internal fun QzyriumDestinationContent(
         )
         NavDestination.RULES -> RulesScreen(
             state = state,
+            liveRulesFlow = viewModel.liveRules,
             onSelectMode = viewModel::setRoutingMode,
             onTogglePreset = viewModel::toggleRulePreset,
             onSetSplitMode = viewModel::setSplitTunnelMode,
@@ -682,7 +693,7 @@ private fun PhoneDesktopBottomBar(
                         Box {
                             Icon(
                                 painter = painterResource(id = item.iconRes),
-                                contentDescription = tr(item.labelRu, item.labelEn),
+                                contentDescription = resStr(item.labelRes),
                                 tint = itemTint,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -698,7 +709,7 @@ private fun PhoneDesktopBottomBar(
                         }
                     }
                     Text(
-                        text = tr(item.labelRu, item.labelEn),
+                        text = resStr(item.labelRes),
                         fontSize = 11.5.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = itemTint,

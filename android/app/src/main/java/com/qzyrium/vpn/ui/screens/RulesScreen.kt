@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.InstalledAppItem
 import com.qzyrium.vpn.data.ProfileItem
@@ -43,11 +44,13 @@ import com.qzyrium.vpn.ui.components.QzyriumSectionLabel
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.ui.theme.resStr
 import com.qzyrium.vpn.ui.theme.resPlural
+import kotlinx.coroutines.flow.StateFlow
 
 @Immutable
 private data class RulesUiSlice(
@@ -66,6 +69,7 @@ private data class RulesUiSlice(
 @Composable
 fun RulesScreen(
     state: QzyriumUiState,
+    liveRulesFlow: StateFlow<List<RuleEntry>>,
     onSelectMode: (RoutingMode) -> Unit,
     onTogglePreset: (presetId: String, rules: List<Triple<String, String, String>>) -> Unit,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
@@ -86,9 +90,10 @@ fun RulesScreen(
     var mergedProfileRules by remember { mutableStateOf<List<VisualRuleItem>>(emptyList()) }
 
     // Isolate RulesScreenContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
+    val liveRules by liveRulesFlow.collectAsStateWithLifecycle()
     val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
     val activeProfile = state.activeProfile
-    val isRu = state.settings.language.equals("ru", ignoreCase = true)
+    val isRu = LocalIsRussian.current
 
     var loadedRulesProfileId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeProfile?.id, activeProfile?.customRules, activeProfile?.updatedAt) {
@@ -107,7 +112,7 @@ fun RulesScreen(
         state.settings.splitTunnelPackages,
         activeProfile,
         state.proxyGroups,
-        state.liveRules,
+        liveRules,
         state.installedApps,
         state.loadingInstalledApps,
         isRu,
@@ -119,7 +124,7 @@ fun RulesScreen(
             splitTunnelPackages = state.settings.splitTunnelPackages,
             activeProfile = activeProfile,
             proxyGroups = state.proxyGroups,
-            liveRules = state.liveRules,
+            liveRules = liveRules,
             installedApps = state.installedApps,
             loadingInstalledApps = state.loadingInstalledApps,
             isRu = isRu,

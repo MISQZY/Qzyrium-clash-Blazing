@@ -163,6 +163,7 @@ fun QzyriumBadge(
             color = color,
             maxLines = 1,
             softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
     }
 }
@@ -192,13 +193,15 @@ fun UsageProgressBar(
             .clip(RoundedCornerShape(99.dp))
             .background(tonalTrackBg(c)),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
-                .height(height)
-                .clip(RoundedCornerShape(99.dp))
-                .background(barColor),
-        )
+        if (ratio > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
+                    .height(height)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(barColor),
+            )
+        }
     }
 }
 
@@ -369,6 +372,7 @@ fun DelayBadge(
             textAlign = TextAlign.Center,
             maxLines = 1,
             softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
     }
 }

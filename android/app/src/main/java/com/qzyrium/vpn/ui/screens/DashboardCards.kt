@@ -72,6 +72,7 @@ import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
+import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.baseGlobeRouteColors
@@ -203,7 +204,7 @@ internal fun DesktopControlPanelBody(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = statusColor,
-                maxLines = 1,
+                maxLines = if (slice.vpnState == VpnConnectionState.ERROR) 3 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
 
@@ -244,7 +245,7 @@ internal fun DesktopControlPanelBody(
                         focusedBorderWidth = 1.5.dp,
                     )
                     .then(
-                        if (running) {
+                        if (running && liveMetricsActive) {
                             Modifier.dpadClickable(
                                 onFocusChange = { trafficHeaderFocused = it },
                                 onClick = { showTrafficChart = !showTrafficChart },

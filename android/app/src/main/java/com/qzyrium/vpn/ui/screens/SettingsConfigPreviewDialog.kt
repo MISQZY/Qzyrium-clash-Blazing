@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Text
@@ -28,13 +27,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
-import android.content.Context
-import android.os.Build
-import android.os.PersistableBundle
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.ClipboardHelper
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
@@ -133,30 +127,27 @@ internal fun RenderedConfigPreviewDialog(
                         icon = Icons.Rounded.ContentCopy,
                         active = copied,
                         onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            if (cm != null) {
-                                val clip = ClipData.newPlainText("Mihomo config", rendered)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    clip.description.extras = PersistableBundle().apply {
-                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                                    }
-                                }
-                                cm.setPrimaryClip(clip)
+                            if (ClipboardHelper.copyText(
+                                    context = context,
+                                    text = rendered,
+                                    label = "Mihomo config",
+                                    sensitive = true,
+                                )
+                            ) {
                                 copied = true
                             }
                         },
                     )
                 }
-                val previewList: @Composable () -> Unit = {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 160.dp, max = 380.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(tonalWellBg(c)),
-                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 380.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(tonalWellBg(c)),
+                    contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                         itemsIndexed(
                             items = yamlChunks,
                             key = { idx, _ -> idx },
@@ -179,12 +170,6 @@ internal fun RenderedConfigPreviewDialog(
                             )
                         }
                     }
-                }
-                if (isTv) {
-                    previewList()
-                } else {
-                    SelectionContainer { previewList() }
-                }
             }
         }
     }

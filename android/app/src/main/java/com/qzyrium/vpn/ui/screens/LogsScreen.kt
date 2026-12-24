@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Pause
@@ -258,15 +257,14 @@ private fun LogsScreenContent(
                 },
             )
         } else {
-            val listContent: @Composable () -> Unit = {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(LogsListShape)
-                        .background(c.card)
-                        .border(1.dp, cardBorderColor(c), LogsListShape),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(LogsListShape)
+                    .background(c.card)
+                    .border(1.dp, cardBorderColor(c), LogsListShape),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
                     itemsIndexed(
                         items = preparedLogs,
                         key = { _, row -> row.id },
@@ -314,12 +312,6 @@ private fun LogsScreenContent(
                         }
                     }
                 }
-            }
-            if (isTv) {
-                listContent()
-            } else {
-                SelectionContainer { listContent() }
-            }
         }
     }
 }

@@ -17,7 +17,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -35,12 +41,15 @@ import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.ui.AdaptiveQzyriumShell
 import com.qzyrium.vpn.ui.PendingUpdateAction
 import com.qzyrium.vpn.ui.QzyriumViewModel
+import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.QzyriumTheme
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.OutputStreamWriter
@@ -327,55 +336,98 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
-            QzyriumTheme(
-                activeThemeId = state.settings.activeThemeId,
-                preference = state.settings.theme,
-                customThemes = state.customThemes,
-                language = state.settings.language,
-                useDynamicTheme = state.settings.useDynamicTheme,
-            ) {
-                AdaptiveQzyriumShell(
-                    state = state,
-                    viewModel = viewModel,
-                    onToggleVpn = { toggleVpn(state.vpn.state) },
-                    onSetTun = ::requestEnableTun,
-                    onExportBackup = { password ->
-                        viewModel.prepareBackupExport(password)
-                        restoredPendingBackupRequireEncryption = password.isNotEmpty()
-                        restoredPendingBackupImportPasswordExpected = false
-                        val filename = if (password.isNotEmpty()) {
-                            "qzyrium-android-backup-encrypted.json"
-                        } else {
-                            "qzyrium-android-backup.json"
-                        }
-                        launchDocumentAction(onFailure = ::clearPendingBackupState) {
-                            exportBackupLauncher.launch(filename)
-                        }
-                    },
-                    onImportBackup = { password ->
-                        viewModel.prepareBackupImport(password)
-                        restoredPendingBackupRequireEncryption = false
-                        restoredPendingBackupImportPasswordExpected = password.isNotEmpty()
-                        launchDocumentAction(onFailure = ::clearPendingBackupState) {
-                            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                        }
-                    },
-                    onImportThemeFile = {
-                        launchDocumentAction { importThemeFileLauncher.launch(arrayOf("application/json", "*/*")) }
-                    },
-                    onExportThemeTemplate = {
-                        launchDocumentAction { exportThemeTemplateLauncher.launch("qzyrium-theme-template.json") }
-                    },
-                    onPickBackgroundImage = {
-                        launchDocumentAction { pickBackgroundImageLauncher.launch(arrayOf("image/*")) }
-                    },
-                    onDownloadAppUpdate = {
-                        viewModel.downloadAndInstallAppUpdate()
-                    },
-                )
+            val initialDataLoaded by remember(viewModel) {
+                viewModel.uiState.map { it.initialDataLoaded }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = false)
+            if (!initialDataLoaded) {
+                // Avoid mounting QzyriumTheme with default dark/dynamic settings before disk load
+                // finishes so status-bar icon brightness and background do not flash on cold start.
+                Box(modifier = Modifier.fillMaxSize())
+            } else {
+                val themeState by viewModel.rootThemeState.collectAsStateWithLifecycle()
+                QzyriumTheme(
+                    activeThemeId = themeState.activeThemeId,
+                    preference = themeState.theme,
+                    customThemes = themeState.customThemes,
+                    language = themeState.language,
+                    useDynamicTheme = themeState.useDynamicTheme,
+                ) {
+                    QzyriumAppHost()
+                }
             }
         }
+    }
+
+    @Composable
+    private fun QzyriumAppHost() {
+        val state by viewModel.uiState.collectAsStateWithLifecycle()
+        if (!state.initialDataLoaded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(LocalQzyriumColors.current.background),
+            )
+            return
+        }
+        val onToggleVpn = remember(viewModel) { { toggleVpn(viewModel.uiState.value.vpn.state) } }
+        val onSetTun = remember(this) { ::requestEnableTun }
+        val onExportBackup = remember(viewModel) {
+            { password: String ->
+                viewModel.prepareBackupExport(password)
+                restoredPendingBackupRequireEncryption = password.isNotEmpty()
+                restoredPendingBackupImportPasswordExpected = false
+                val filename = if (password.isNotEmpty()) {
+                    "qzyrium-android-backup-encrypted.json"
+                } else {
+                    "qzyrium-android-backup.json"
+                }
+                launchDocumentAction(onFailure = ::clearPendingBackupState) {
+                    exportBackupLauncher.launch(filename)
+                }
+            }
+        }
+        val onImportBackup = remember(viewModel) {
+            { password: String ->
+                viewModel.prepareBackupImport(password)
+                restoredPendingBackupRequireEncryption = false
+                restoredPendingBackupImportPasswordExpected = password.isNotEmpty()
+                launchDocumentAction(onFailure = ::clearPendingBackupState) {
+                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                }
+            }
+        }
+        val onImportThemeFile = remember(this) {
+            {
+                launchDocumentAction { importThemeFileLauncher.launch(arrayOf("application/json", "*/*")) }
+            }
+        }
+        val onExportThemeTemplate = remember(this) {
+            {
+                launchDocumentAction { exportThemeTemplateLauncher.launch("qzyrium-theme-template.json") }
+            }
+        }
+        val onPickBackgroundImage = remember(this) {
+            {
+                launchDocumentAction { pickBackgroundImageLauncher.launch(arrayOf("image/*")) }
+            }
+        }
+        val onDownloadAppUpdate = remember(viewModel) {
+            {
+                viewModel.downloadAndInstallAppUpdate()
+            }
+        }
+        AdaptiveQzyriumShell(
+            state = state,
+            viewModel = viewModel,
+            onToggleVpn = onToggleVpn,
+            onSetTun = onSetTun,
+            onExportBackup = onExportBackup,
+            onImportBackup = onImportBackup,
+            onImportThemeFile = onImportThemeFile,
+            onExportThemeTemplate = onExportThemeTemplate,
+            onPickBackgroundImage = onPickBackgroundImage,
+            onDownloadAppUpdate = onDownloadAppUpdate,
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

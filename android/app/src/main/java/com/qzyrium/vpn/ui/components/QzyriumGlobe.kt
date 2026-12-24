@@ -74,7 +74,7 @@ import kotlin.math.sin
  *   and subtle power-button hover/focus preview intensity matching Desktop `3cac574`.
  * - Suspends completely (0 FPS, 0% CPU/GPU) at rest when twinkle/autoRotate are idle or inactive.
  */
-private fun areSystemAnimatorsEnabled(context: Context): Boolean =
+internal fun areSystemAnimatorsEnabled(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         ValueAnimator.areAnimatorsEnabled()
     } else {

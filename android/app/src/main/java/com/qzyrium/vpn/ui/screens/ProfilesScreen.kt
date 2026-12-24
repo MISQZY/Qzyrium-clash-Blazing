@@ -30,11 +30,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.core.ClipboardHelper
 import com.qzyrium.vpn.core.SafeImageLoader
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -145,7 +144,6 @@ private fun ProfilesScreenContent(
     onNotifyCopied: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val copiedMsg = resStr(R.string.common_copied)
     val deviceClass = LocalDeviceClass.current
@@ -320,8 +318,15 @@ private fun ProfilesScreenContent(
                         onOpenSupportUrl = openSafeSupportUrl,
                         onOpenTvActions = { tvActionsProfile = profile },
                         onCopyUrl = { url ->
-                            clipboard.setText(AnnotatedString(url))
-                            onNotifyCopied(copiedMsg)
+                            if (ClipboardHelper.copyText(
+                                    context = context,
+                                    text = url,
+                                    label = "Subscription URL",
+                                    sensitive = true,
+                                )
+                            ) {
+                                onNotifyCopied(copiedMsg)
+                            }
                         },
                         onShowQr = { qrTargetProfile = profile },
                     )
@@ -352,8 +357,15 @@ private fun ProfilesScreenContent(
                 profileName = prof.name,
                 url = subUrl,
                 onCopyUrl = {
-                    clipboard.setText(AnnotatedString(subUrl))
-                    onNotifyCopied(copiedMsg)
+                    if (ClipboardHelper.copyText(
+                            context = context,
+                            text = subUrl,
+                            label = "Subscription URL",
+                            sensitive = true,
+                        )
+                    ) {
+                        onNotifyCopied(copiedMsg)
+                    }
                 },
                 onDismiss = { qrTargetProfile = null },
             )
@@ -368,6 +380,7 @@ private fun ProfilesScreenContent(
             title = resStr(R.string.profiles_delete_profile_2),
             onDismiss = { pendingDeleteProfile = null },
             primaryActionLabel = resStr(R.string.common_delete),
+            primaryActionColor = c.destructive,
             onPrimaryAction = {
                 onDeleteProfile(target.id)
                 pendingDeleteProfile = null

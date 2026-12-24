@@ -69,7 +69,6 @@ import com.qzyrium.vpn.ui.theme.isDynamicSystemThemeSupported
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tonalTrackBg
 import com.qzyrium.vpn.ui.theme.tonalWellBg
-import com.qzyrium.vpn.ui.theme.tr
 import kotlin.math.roundToInt
 import com.qzyrium.vpn.ui.theme.resStr
 
@@ -122,6 +121,7 @@ internal fun SettingsInterfaceCard(
         Spacer(Modifier.height(14.dp))
 
         // Dynamic Android system theme toggle (Material You — overrides built-in & custom themes)
+        var pendingDeleteTheme by remember { mutableStateOf<com.qzyrium.vpn.data.CustomThemePack?>(null) }
         val dynamicSupported = remember { isDynamicSystemThemeSupported() }
         val dynamicActive = dynamicSupported && settings.useDynamicTheme
         if (dynamicSupported) {
@@ -145,7 +145,9 @@ internal fun SettingsInterfaceCard(
                 },
                 selectedId = settings.activeThemeId,
                 groups = themeOptionGroups,
-                onSelect = onSelectThemeId,
+                onSelect = { themeId ->
+                    onSelectThemeId(themeId)
+                },
             )
         }
 
@@ -250,7 +252,7 @@ internal fun SettingsInterfaceCard(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             customThemes.forEach { pack ->
                                 key(pack.id) {
-                                    val isActive = settings.activeThemeId == pack.id
+                                    val isActive = !dynamicActive && settings.activeThemeId == pack.id
                                     var rowFocused by remember { mutableStateOf(false) }
                                     val modeLbl = if (pack.mode.equals("light", ignoreCase = true)) {
                                         resStr(R.string.settings_appearance_light)
@@ -304,7 +306,7 @@ internal fun SettingsInterfaceCard(
                                             icon = Icons.Rounded.DeleteOutline,
                                             active = false,
                                             accentColor = c.destructive,
-                                            onClick = { onDeleteCustomTheme(pack.id) },
+                                            onClick = { pendingDeleteTheme = pack },
                                         )
                                     }
                                 }
@@ -312,6 +314,25 @@ internal fun SettingsInterfaceCard(
                         }
                     }
                 }
+            }
+        }
+
+        pendingDeleteTheme?.let { target ->
+            QzyriumModalDialog(
+                title = resStr(R.string.common_delete),
+                onDismiss = { pendingDeleteTheme = null },
+                primaryActionLabel = resStr(R.string.common_delete),
+                primaryActionColor = c.destructive,
+                onPrimaryAction = {
+                    onDeleteCustomTheme(target.id)
+                    pendingDeleteTheme = null
+                },
+            ) {
+                Text(
+                    text = target.name,
+                    fontSize = 15.sp,
+                    color = c.mutedForeground,
+                )
             }
         }
 
@@ -527,7 +548,7 @@ internal fun SettingsInterfaceCard(
                         Box {
                             Image(
                                 painter = painterResource(id = style.previewRes),
-                                contentDescription = tr(style.labelRu, style.labelEn),
+                                contentDescription = resStr(style.labelRes),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(if (isTv) 52.dp else 46.dp)
@@ -563,7 +584,7 @@ internal fun SettingsInterfaceCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = tr(style.labelRu, style.labelEn),
+                                text = resStr(style.labelRes),
                                 fontSize = 12.sp,
                                 lineHeight = 14.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

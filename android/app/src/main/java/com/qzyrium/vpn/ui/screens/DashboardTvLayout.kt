@@ -51,6 +51,7 @@ import com.qzyrium.vpn.ui.components.QzyriumGlobe
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
+import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.cardBorderColor
@@ -238,7 +239,7 @@ internal fun TvDashboardLayout(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = statusColor,
-                                maxLines = 1,
+                                maxLines = if (slice.vpnState == VpnConnectionState.ERROR) 3 else 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             SessionDurationText(
@@ -310,7 +311,7 @@ internal fun TvDashboardLayout(
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_settings,
                         title = resStr(R.string.dashboard_tv_layout_tunnel),
-                        subtitle = if (slice.enableTun) "TUN · VPN" else "Proxy :${slice.mixedPort}",
+                        subtitle = if (slice.enableTun) "TUN · VPN" else "${resStr(R.string.settings_routing_proxy)} :${slice.mixedPort}",
                         highlight = false,
                         onClick = { onNavigate(NavDestination.SETTINGS) },
                         modifier = Modifier.weight(1f),

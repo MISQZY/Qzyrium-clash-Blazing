@@ -292,6 +292,7 @@ internal fun BaseRuleOverrideDialog(
             targets = targetOptions,
             selectedTarget = selectedTarget,
             onSelect = { selectedTarget = it },
+            localizeBuiltins = true,
         )
     }
 }

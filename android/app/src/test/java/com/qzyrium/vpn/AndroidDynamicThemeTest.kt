@@ -146,4 +146,20 @@ class AndroidDynamicThemeTest {
         )
         assertEquals(customPack.id, unavailable.id)
     }
+
+    @Test
+    fun deletingCustomThemePreservesMaterialYouSetting() {
+        val settings = com.qzyrium.vpn.data.AppSettings(
+            theme = ThemePreference.LIGHT,
+            activeThemeId = "custom-1",
+            useDynamicTheme = true,
+        )
+        val afterDelete = com.qzyrium.vpn.ui.resolveSettingsAfterDeletingCustomTheme(settings, "custom-1")
+        assertEquals("dark", afterDelete.activeThemeId)
+        assertEquals(ThemePreference.DARK, afterDelete.theme)
+        assertTrue("Material You must remain enabled when deleting a dormant custom theme", afterDelete.useDynamicTheme)
+
+        val untouched = com.qzyrium.vpn.ui.resolveSettingsAfterDeletingCustomTheme(settings, "other-id")
+        assertEquals(settings, untouched)
+    }
 }

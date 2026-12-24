@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.ProfileItem
@@ -49,6 +50,7 @@ import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.cardBorderColor
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.ui.theme.resStr
+import kotlinx.coroutines.flow.StateFlow
 
 @Immutable
 internal data class DashboardUiSlice(
@@ -82,6 +84,7 @@ internal data class DashboardUiSlice(
 @Composable
 fun DashboardScreen(
     state: QzyriumUiState,
+    globeLocationsFlow: StateFlow<GlobeLocations>,
     onToggleVpn: () -> Unit,
     onSelectMode: (RoutingMode) -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -97,6 +100,7 @@ fun DashboardScreen(
     }
 
     // Isolate DashboardScreenContent from unrelated 1-second connection/log/rules ticks in QzyriumUiState.
+    val globeLocations by globeLocationsFlow.collectAsStateWithLifecycle()
     val activeProfile = state.activeProfile
     val connected = state.vpn.state == VpnConnectionState.CONNECTED
     val primaryGroup = remember(state.proxyGroups) { state.primaryProxyGroup() }
@@ -123,7 +127,7 @@ fun DashboardScreen(
         state.settings.dashboardSheetCollapsed,
         state.settings.globeTwinkle,
         activeProfile,
-        state.globeLocations,
+        globeLocations,
         primaryGroup?.name,
         primaryGroupIcon,
         selectedNodeName,
@@ -141,7 +145,7 @@ fun DashboardScreen(
             dashboardSheetCollapsed = state.settings.dashboardSheetCollapsed,
             globeTwinkle = state.settings.globeTwinkle,
             activeProfile = activeProfile,
-            globeLocations = state.globeLocations,
+            globeLocations = globeLocations,
             primaryGroupName = primaryGroup?.name.orEmpty(),
             primaryGroupIcon = primaryGroupIcon,
             selectedNodeName = selectedNodeName,

@@ -7,7 +7,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,9 +37,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.core.NormalizedCropRect
+import androidx.annotation.StringRes
 import com.qzyrium.vpn.core.PreparedBackgroundCrop
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
-import com.qzyrium.vpn.ui.theme.tr
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -58,8 +57,8 @@ private enum class CropDragMode {
 
 private data class AspectPreset(
     val id: String,
-    val labelRu: String,
-    val labelEn: String,
+    @StringRes val labelRes: Int? = null,
+    val staticLabel: String? = null,
     val ratio: Float?, // width / height, or null for free
 )
 
@@ -84,12 +83,12 @@ fun BackgroundCropDialog(
     }
     val aspectPresets = remember(screenAspect) {
         listOf(
-            AspectPreset("free", "Свободно", "Free", null),
-            AspectPreset("screen", "Экран", "Screen", screenAspect),
-            AspectPreset("9:16", "9:16", "9:16", 9f / 16f),
-            AspectPreset("16:9", "16:9", "16:9", 16f / 9f),
-            AspectPreset("4:3", "4:3", "4:3", 4f / 3f),
-            AspectPreset("1:1", "1:1", "1:1", 1f),
+            AspectPreset("free", labelRes = R.string.background_crop_aspect_free, ratio = null),
+            AspectPreset("screen", labelRes = R.string.background_crop_aspect_screen, ratio = screenAspect),
+            AspectPreset("9:16", staticLabel = "9:16", ratio = 9f / 16f),
+            AspectPreset("16:9", staticLabel = "16:9", ratio = 16f / 9f),
+            AspectPreset("4:3", staticLabel = "4:3", ratio = 4f / 3f),
+            AspectPreset("1:1", staticLabel = "1:1", ratio = 1f),
         )
     }
 
@@ -138,7 +137,7 @@ fun BackgroundCropDialog(
             items(aspectPresets, key = { it.id }) { preset ->
                 val selected = activePresetId == preset.id
                 QzyriumFocusableChip(
-                    label = tr(preset.labelRu, preset.labelEn),
+                    label = preset.labelRes?.let { resStr(it) } ?: preset.staticLabel.orEmpty(),
                     active = selected,
                     onClick = { applyAspectPreset(preset) },
                 )
