@@ -3,7 +3,15 @@ name: CI
 on:
   push:
     branches: ['**']
+    paths-ignore:
+      - 'README*.md'
+      - 'LICENSE'
+      - '.github/assets/**'
   pull_request:
+    paths-ignore:
+      - 'README*.md'
+      - 'LICENSE'
+      - '.github/assets/**'
   workflow_dispatch:
 
 permissions:
@@ -16,24 +24,108 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
   CI: 'true'
 
 jobs:
-  macos-checks:
-    name: Rust checks (macOS)
-    runs-on: macos-latest
-    timeout-minutes: 45
+  changes:
+    name: Detect affected targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          FILES=$(git diff --name-only "$BASE" HEAD || true)
+          if [ -z "$FILES" ]; then
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DESKTOP=false
+          ANDROID=false
+          while IFS= read -r f; do
+            case "$f" in
+              android/*|crates/qzyrium-mobile/*|scripts/build-android.py|scripts/android/*|.github/workflows/release-android.yml)
+                ANDROID=true
+                ;;
+              crates/qzyrium-desktop/*|crates/qzyrium-gpui/*|crates/qzyrium-service/*|scripts/windows.nsi|scripts/release.py|scripts/test-proxy.py|.github/workflows/release-desktop.yml)
+                DESKTOP=true
+                ;;
+              *)
+                DESKTOP=true
+                ANDROID=true
+                ;;
+            esac
+          done <<< "$FILES"
+          echo "desktop=${DESKTOP}" >> "$GITHUB_OUTPUT"
+          echo "android=${ANDROID}" >> "$GITHUB_OUTPUT"
+
+  lint-audit:
+    name: Fast checks (assets, fmt, cargo-audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - &python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
       - &rust
         name: Set up Rust
+        shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          if ! rustup component list --installed 2>/dev/null | grep -q '^clippy'; then
+            rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          fi
           rustup default stable
           rustc --version
+      - name: Verify shared assets and Android strings.xml parity
+        run: python scripts/check-assets.py
+      - name: Report formatting differences
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: cargo-audit
+      - name: Security audit Rust dependencies
+        run: cargo audit --deny unsound --deny yanked
+
+  macos-checks:
+    name: Rust checks (macOS)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *rust
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -43,6 +135,8 @@ jobs:
 
   functional:
     name: Checks, tests, and runtime (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -55,48 +149,32 @@ jobs:
         run: |
           Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
       - *checkout
-      - &python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.12'
+      - *python
       - *rust
+      - name: Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev libclang-dev libdbus-1-dev pkg-config clang mold
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-desktop-ci-${{ matrix.os }}
           cache-on-failure: true
-      - name: Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev libclang-dev libdbus-1-dev pkg-config clang mold
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - name: Verify shared assets and Android strings.xml parity
-        if: runner.os == 'Windows'
-        run: python scripts/check-assets.py
-      - name: Report formatting differences
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: cargo fmt --all -- --check
-      - name: Install cargo-audit
-        if: runner.os == 'Linux'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: cargo-audit
-      - name: Security audit Rust dependencies
-        if: runner.os == 'Linux'
-        run: cargo audit --deny unsound --deny yanked
       - name: Clippy check
         run: cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings
       - name: Test qzyrium-core without default features
         if: runner.os == 'Windows'
         run: cargo test --locked --profile ci -p qzyrium-core --no-default-features
-      - name: Cache SHA-256 pinned geodata resources
+      - name: Cache pinned Mihomo and geodata resources
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: resources/files
-          key: geodata-${{ runner.os }}-${{ hashFiles('scripts/resources.lock.json') }}
+          path: |
+            resources/files
+            resources/sidecar
+          key: resources-${{ runner.os }}-${{ hashFiles('scripts/resources.lock.json') }}
       - name: Prepare and verify Mihomo and geodata
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -113,9 +191,12 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 30
         run: |
-          cargo run --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/ru ru dark 840 620
+          cargo build --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo run --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/en en light 1040 720
+          $snapExe = "target/ci/examples/ui_snapshots.exe"
+          & $snapExe artifacts/ui/ru ru dark 840 620
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $snapExe artifacts/ui/en en light 1040 720
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($locale in 'ru','en') {
             if (@(Get-ChildItem "artifacts/ui/$locale/*.png").Count -lt 15) { throw "Incomplete UI captures for $locale" }
@@ -131,12 +212,23 @@ jobs:
 
   android:
     name: Build Android & Android TV Debug APK
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - *checkout
       - *python
       - *rust
+      - name: Install Rust Android target
+        run: rustup target add aarch64-linux-android
+      - name: Locate Android NDK
+        run: |
+          SDK_BASE="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          NDK_DIR=$(ls -d "${SDK_BASE}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$NDK_DIR" ]; then
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          fi
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -151,33 +243,20 @@ jobs:
         uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         with:
           gradle-version: '8.11.1'
-      - name: Install Rust Android target
-        run: rustup target add aarch64-linux-android
       - name: Install prebuilt cargo-ndk
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-ndk@3.5.4
-      - name: Locate Android NDK
-        run: |
-          SDK_BASE="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          NDK_DIR=$(ls -d "${SDK_BASE}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$NDK_DIR" ]; then
-            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
-          fi
-      - name: Cache Android geodata assets
+      - name: Cache Android geodata and pinned hev-socks5-tunnel
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: android/app/src/main/assets/geo
-          key: android-geo-${{ hashFiles('scripts/resources.lock.json') }}
+          path: |
+            android/app/src/main/assets/geo
+            android/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so
+            android/.native-cache
+          key: android-ci-deps-${{ hashFiles('scripts/resources.lock.json') }}
       - name: Clippy Android JNI exports
-        run: |
-          if [ -n "${ANDROID_NDK_HOME:-}" ]; then
-            NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-            export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android24-clang"
-            export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
-            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android24-clang"
-          fi
-          cargo clippy --locked --profile ci -p qzyrium-mobile --target aarch64-linux-android --lib -- -D warnings
+        run: cargo ndk -t arm64-v8a clippy --locked --profile ci -p qzyrium-mobile --lib -- -D warnings
       - name: Build Rust JNI library, fetch Android core/TUN/geodata, test, lint, and build Debug APK
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

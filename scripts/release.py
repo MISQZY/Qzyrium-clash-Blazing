@@ -189,10 +189,44 @@ def latest_core(core_spec=None):
 def prepare_core(dest, source, core_spec=None, explicit_core_spec=False):
     target = dest / "sidecar" / CORE
     target.parent.mkdir(parents=True, exist_ok=True)
+    repo, prefix, tag = core_spec or load_core_spec(lock=LOCK)
+    stamp_path = target.parent / ".core.stamp.json"
+    expected_stamp = (
+        {"repo": repo, "prefix": prefix, "tag": tag}
+        if tag.lower() != "latest"
+        else None
+    )
+    stamp_matches = False
+    if expected_stamp is not None and target.exists() and stamp_path.is_file():
+        try:
+            stamp_matches = json.loads(stamp_path.read_text(encoding="utf-8")) == expected_stamp
+        except Exception:
+            stamp_matches = False
     local = source or (None if explicit_core_spec else ROOT / "resources/sidecar" / CORE)
-    need_fetch = (not target.exists()) or (explicit_core_spec and source is None)
+    need_fetch = (
+        (not target.exists())
+        or (explicit_core_spec and source is None)
+        or (source is None and expected_stamp is not None and not stamp_matches)
+    )
     if need_fetch:
-        data = local.read_bytes() if (local is not None and (source or local.is_file())) else latest_core(core_spec)
+        use_local = (
+            local is not None
+            and (
+                source is not None
+                or (
+                    local.is_file()
+                    and (
+                        expected_stamp is None
+                        or (
+                            (local.parent / ".core.stamp.json").is_file()
+                            and json.loads((local.parent / ".core.stamp.json").read_text(encoding="utf-8"))
+                            == expected_stamp
+                        )
+                    )
+                )
+            )
+        )
+        data = local.read_bytes() if use_local else latest_core(core_spec)
         # Write to a temp file and atomically replace so an existing sidecar survives failures.
         fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
         tmp_path = Path(tmp_name)
@@ -204,6 +238,8 @@ def prepare_core(dest, source, core_spec=None, explicit_core_spec=False):
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
+        if expected_stamp is not None and source is None and dest.resolve() == (ROOT / "resources").resolve():
+            stamp_path.write_text(json.dumps(expected_stamp, sort_keys=True), encoding="utf-8")
     if source and digest(target) != digest(source):
         raise ValueError(f"Existing {target} differs from {source}. Use a separate --dest.")
     target.chmod(0o755)

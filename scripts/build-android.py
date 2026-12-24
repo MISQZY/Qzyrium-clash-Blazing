@@ -346,6 +346,36 @@ def build_mihomo_cmfa(
     if not protect_hook.is_file():
         raise RuntimeError(f"Missing Android protect hook source: {protect_hook}")
 
+    # Skip cloning + CGO build when pinned commit + protect hook + outputs match cache stamp.
+    native_cache_dir = ANDROID_DIR / ".native-cache"
+    stamp_path = native_cache_dir / "mihomo-cmfa.stamp.json"
+    expected_stamp = (
+        {
+            "repo": repo,
+            "tag": resolved_tag,
+            "commit": commit_pin,
+            "protect_sha256": _sha256_file(protect_hook),
+            "abis": sorted(abis),
+        }
+        if commit_pin
+        else None
+    )
+    if expected_stamp is not None and stamp_path.is_file():
+        try:
+            cached_stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+        except Exception:
+            cached_stamp = None
+        if cached_stamp == expected_stamp and all(
+            (JNI_LIBS / abi / "libmihomo.so").is_file()
+            and _file_contains_marker(JNI_LIBS / abi / "libmihomo.so", b"QZYRIUM_PROTECT_SOCK")
+            for abi in abis
+        ):
+            for abi in abis:
+                if abi in ("arm64-v8a", "x86_64"):
+                    _check_elf64_16k_alignment(JNI_LIBS / abi / "libmihomo.so")
+            print(f"Reusing cached verified libmihomo.so ({repo}@{resolved_tag} {commit_pin[:12]})")
+            return
+
     print(f"Building {repo} ({resolved_tag}) with tags 'with_gvisor,cmfa' using {go_path} and NDK {ndk_dir}...")
     clone_url = f"https://github.com/{repo}.git"
     with tempfile.TemporaryDirectory(prefix="qzyrium-mihomo-src-") as tmp_dir:
@@ -424,10 +454,37 @@ def build_mihomo_cmfa(
                 tmp_out.unlink(missing_ok=True)
                 raise
             print(f"Built {dest_file.relative_to(ROOT)} ({dest_file.stat().st_size} bytes)")
+        if expected_stamp is not None:
+            _write_bytes_atomic(
+                stamp_path,
+                json.dumps(expected_stamp, sort_keys=True).encode("utf-8"),
+            )
 
 
 def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
     repo, wanted_tag, locked_sha256 = load_hev_tunnel_spec()
+    native_cache_dir = ANDROID_DIR / ".native-cache"
+    stamp_path = native_cache_dir / "hev-tunnel.stamp.json"
+    expected_stamp = (
+        {
+            "repo": repo,
+            "tag": wanted_tag,
+            "sha256": locked_sha256,
+            "abis": sorted(abis),
+        }
+        if locked_sha256
+        else None
+    )
+    if expected_stamp is not None and stamp_path.is_file():
+        try:
+            cached_stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+        except Exception:
+            cached_stamp = None
+        if cached_stamp == expected_stamp and all(
+            (JNI_LIBS / abi / "libhev-socks5-tunnel.so").is_file() for abi in abis
+        ):
+            print(f"Reusing cached verified libhev-socks5-tunnel.so ({repo}@{wanted_tag})")
+            return
     print(f"Fetching {repo} ({wanted_tag}) Android native libraries...")
     try:
         endpoint = github_release_endpoint(repo, wanted_tag)
@@ -471,6 +528,11 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
         if missing_abis:
             raise RuntimeError(
                 f"Expected libhev-socks5-tunnel.so for ABIs {', '.join(abis)}, missing: {', '.join(missing_abis)}"
+            )
+        if expected_stamp is not None:
+            _write_bytes_atomic(
+                stamp_path,
+                json.dumps(expected_stamp, sort_keys=True).encode("utf-8"),
             )
     except Exception as exc:
         msg = str(exc).lower()

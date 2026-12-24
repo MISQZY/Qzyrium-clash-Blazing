@@ -52,6 +52,7 @@ artifacts/
 *.jks
 android/.gradle/
 android/.kotlin/
+android/.native-cache/
 android/local.properties
 android/build/
 android/app/build/
