@@ -466,7 +466,7 @@ def fetch_geodata_assets() -> None:
         _write_bytes_atomic(dst, data)
 
 
-def build_rust_jni(abis: list[str], release: bool) -> None:
+def build_rust_jni(abis: list[str], release: bool, profile: str | None = None) -> None:
     cmd = ["cargo", "ndk"]
     for abi in abis:
         cmd.extend(["-t", abi])
@@ -474,6 +474,8 @@ def build_rust_jni(abis: list[str], release: bool) -> None:
     if release:
         # Use mobile-release (panic = "unwind") so JNI catch_unwind guards stay active.
         cmd.extend(["--profile", "mobile-release"])
+    elif profile:
+        cmd.extend(["--profile", profile])
     run(cmd, cwd=ROOT)
 
 
@@ -658,6 +660,11 @@ def main() -> int:
         help="Verify Android release tag (expected android-v<versionName>) against build.gradle.kts and print versionName",
     )
     parser.add_argument("--release", action="store_true", help="Build release APK & Rust libs")
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="Optional Cargo profile for non-release builds (e.g. ci)",
+    )
     parser.add_argument("--test", action="store_true", help="Run Android JVM unit tests (:app:testDebugUnitTest)")
     parser.add_argument("--lint", action="store_true", help="Run Android Lint (:app:lintDebug) during Gradle build")
     parser.add_argument(
@@ -726,7 +733,7 @@ def main() -> int:
         return 0
 
     if not args.skip_rust:
-        build_rust_jni(args.abis, args.release)
+        build_rust_jni(args.abis, args.release, profile=args.profile)
     copy_geo_assets()
     core_spec = load_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
     if args.build_mihomo_cmfa:

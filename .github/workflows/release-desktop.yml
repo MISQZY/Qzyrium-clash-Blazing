@@ -25,11 +25,15 @@ env:
   CI: 'true'
 
 jobs:
-  checks:
-    name: Desktop checks
+  functional:
+    name: Desktop checks, tests, and runtime (${{ matrix.os }})
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    runs-on: windows-2022
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
     steps:
       - &win-defender
         name: Exclude build paths from Windows Defender
@@ -54,38 +58,29 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: desktop-checks
-      - name: Check desktop release tag
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: python scripts/release.py version
-      - run: cargo clippy --locked --profile ci -p qzyrium-core -p qzyrium-service -p qzyrium-gpui -p qzyrium-desktop --all-targets -- -D warnings
-      - run: cargo check --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots
-
-  functional:
-    name: Desktop tests and runtime (${{ matrix.os }})
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
-    steps:
-      - *win-defender
-      - *checkout
-      - *python
-      - *rust
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: desktop-functional-${{ matrix.os }}
+          shared-key: rust-desktop-ci-${{ matrix.os }}
+          cache-on-failure: true
       - &linux-deps
         name: Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev libclang-dev libdbus-1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev libclang-dev libdbus-1-dev pkg-config clang mold
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Check desktop release tag
+        if: runner.os == 'Windows'
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: python scripts/release.py version
+      - name: Clippy check
+        run: cargo clippy --locked --profile ci -p qzyrium-core -p qzyrium-service -p qzyrium-gpui -p qzyrium-desktop --all-targets -- -D warnings
+      - &resources-cache
+        name: Cache Mihomo and geodata resources
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: resources
+          key: resources-${{ runner.os }}-${{ hashFiles('scripts/resources.lock.json') }}
       - &resources
         name: Prepare and verify Mihomo and geodata
         env:
@@ -145,16 +140,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: desktop-package-${{ matrix.platform }}
+          cache-on-failure: true
       - *linux-deps
       - if: runner.os == 'Linux'
-        run: sudo apt-get install -y rpm squashfs-tools
+        run: sudo apt-get install -y --no-install-recommends rpm squashfs-tools
       - if: runner.os == 'Windows'
         run: choco install nsis -y --no-progress
       - run: python scripts/release.py version
+      - *resources-cache
       - *resources
-      - run: cargo build --locked --release -p qzyrium-desktop --bin qzyrium-vpn
       - if: matrix.platform == 'windows'
-        run: cargo build --locked --release -p qzyrium-service --bin qzyrium-service
+        run: cargo build --locked --release -p qzyrium-desktop --bin qzyrium-vpn -p qzyrium-service --bin qzyrium-service
+      - if: matrix.platform != 'windows'
+        run: cargo build --locked --release -p qzyrium-desktop --bin qzyrium-vpn
       - run: python scripts/release.py package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -165,7 +163,7 @@ jobs:
 
   publish:
     name: Publish Desktop GitHub Release
-    needs: [checks, functional, package]
+    needs: [functional, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
