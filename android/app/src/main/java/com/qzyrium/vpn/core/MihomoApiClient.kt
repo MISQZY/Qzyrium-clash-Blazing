@@ -62,6 +62,71 @@ class MihomoApiClient(
     companion object {
         private const val TAG = "MihomoApiClient"
         private const val MAX_JSON_RESPONSE_BYTES = 16L * 1024L * 1024L
+        private const val MAX_CONNECTIONS_SNAPSHOT = 2_000
+        private const val MAX_LIVE_RULES = 50_000
+
+        private class BoundedInputStream(
+            private val delegate: InputStream,
+            private val maxBytes: Long,
+        ) : InputStream() {
+            private var remaining: Long = maxBytes
+
+            override fun read(): Int {
+                val b = delegate.read()
+                if (b == -1) return -1
+                if (remaining <= 0L) throw java.io.IOException("Response exceeded $maxBytes bytes")
+                remaining--
+                return b
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (remaining <= 0L) {
+                    val probe = delegate.read()
+                    if (probe == -1) return -1
+                    throw java.io.IOException("Response exceeded $maxBytes bytes")
+                }
+                val toRead = minOf(len.toLong(), remaining).toInt()
+                val n = delegate.read(b, off, toRead)
+                if (n > 0) remaining -= n.toLong()
+                return n
+            }
+
+            override fun close() = delegate.close()
+        }
+
+        @Serializable
+        private data class ProxyHistoryWire(val delay: Int? = null)
+
+        @Serializable
+        private data class ProxyEntryWire(
+            val type: String = "",
+            val all: List<String>? = null,
+            val now: String = "",
+            val udp: Boolean = false,
+            val hidden: Boolean = false,
+            val icon: String? = null,
+            val testUrl: String? = null,
+            val expectedStatus: String? = null,
+            val history: List<ProxyHistoryWire>? = null,
+        )
+
+        @Serializable
+        private data class ProxiesEnvelope(
+            val proxies: Map<String, ProxyEntryWire>? = null,
+        )
+
+        @Serializable
+        private data class RuleItemWire(
+            val type: String = "",
+            val payload: String = "",
+            val proxy: String = "",
+        )
+
+        @Serializable
+        private data class RulesEnvelope(
+            val rules: List<RuleItemWire>? = null,
+        )
         @Serializable
         private data class ConnectionsTotalsEnvelope(
             val downloadTotal: Long = 0L,
@@ -112,7 +177,9 @@ class MihomoApiClient(
 
         @OptIn(ExperimentalSerializationApi::class)
         internal fun parseTrafficTotalsStream(input: InputStream): Pair<Long, Long> {
-            val env = JsonFormats.Default.decodeFromStream<ConnectionsTotalsEnvelope>(input)
+            val env = JsonFormats.Default.decodeFromStream<ConnectionsTotalsEnvelope>(
+                BoundedInputStream(input, MAX_JSON_RESPONSE_BYTES),
+            )
             return env.downloadTotal to env.uploadTotal
         }
 
@@ -134,7 +201,9 @@ class MihomoApiClient(
          */
         @OptIn(ExperimentalSerializationApi::class)
         internal fun parseConnectionChainsStream(input: InputStream): List<List<String>> {
-            val envelope = JsonFormats.Default.decodeFromStream<ConnectionsChainsEnvelope>(input)
+            val envelope = JsonFormats.Default.decodeFromStream<ConnectionsChainsEnvelope>(
+                BoundedInputStream(input, MAX_JSON_RESPONSE_BYTES),
+            )
             return extractNonEmptyChains(envelope.connections)
         }
 
@@ -151,7 +220,9 @@ class MihomoApiClient(
 
         @OptIn(ExperimentalSerializationApi::class)
         internal fun parseTunEnabledStream(input: InputStream): Boolean =
-            JsonFormats.Default.decodeFromStream<ConfigsTunEnvelope>(input).tun?.enable == true
+            JsonFormats.Default.decodeFromStream<ConfigsTunEnvelope>(
+                BoundedInputStream(input, MAX_JSON_RESPONSE_BYTES),
+            ).tun?.enable == true
 
         internal fun parseTunEnabledJson(body: String): Boolean =
             JsonFormats.Default.decodeFromString<ConfigsTunEnvelope>(body).tun?.enable == true
@@ -160,10 +231,14 @@ class MihomoApiClient(
         internal fun parseConnectionsSnapshotStream(
             input: InputStream,
         ): Triple<Long, Long, List<ConnectionEntry>> {
-            val root = JsonFormats.Default.decodeFromStream<ConnectionsSnapshotEnvelope>(input)
+            val root = JsonFormats.Default.decodeFromStream<ConnectionsSnapshotEnvelope>(
+                BoundedInputStream(input, MAX_JSON_RESPONSE_BYTES),
+            )
             val arr = root.connections ?: return Triple(root.downloadTotal, root.uploadTotal, emptyList())
-            val items = ArrayList<ConnectionEntry>(arr.size)
+            val cap = minOf(arr.size, MAX_CONNECTIONS_SNAPSHOT)
+            val items = ArrayList<ConnectionEntry>(cap)
             for (o in arr) {
+                if (items.size >= MAX_CONNECTIONS_SNAPSHOT) break
                 val meta = o.metadata
                 val destIp = meta?.destinationIP.orEmpty()
                 val host = meta?.host.orEmpty().ifBlank { destIp }
@@ -319,38 +394,30 @@ class MihomoApiClient(
         return executeSuccess(requestBuilder("configs").patch(payload).build())
     }
 
-    suspend fun getProxies(): Pair<List<ProxyGroup>, Map<String, ProxyNodeInfo>> = executeJson(
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun getProxies(): Pair<List<ProxyGroup>, Map<String, ProxyNodeInfo>> = executeRequest(
         request = requestBuilder("proxies").get().build(),
         default = emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>(),
-    ) { root ->
-        val proxiesObj = root["proxies"] as? JsonObject
-            ?: return@executeJson emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>()
+    ) { resp ->
+        if (!resp.isSuccessful) return@executeRequest emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>()
+        val proxiesObj = resp.body?.byteStream()?.use { stream ->
+            json.decodeFromStream<ProxiesEnvelope>(BoundedInputStream(stream, MAX_JSON_RESPONSE_BYTES)).proxies
+        } ?: return@executeRequest emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>()
 
         val groupMap = LinkedHashMap<String, ProxyGroup>()
         val nodes = mutableMapOf<String, ProxyNodeInfo>()
-        val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
+        val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay", "Smart")
 
-        for ((name, el) in proxiesObj) {
-            val obj = el as? JsonObject ?: continue
-            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val all = (obj["all"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                ?.distinct()
-                ?: emptyList()
-            val now = (obj["now"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val udp = (obj["udp"] as? JsonPrimitive)?.booleanOrNull ?: false
-            val hidden = (obj["hidden"] as? JsonPrimitive)?.booleanOrNull ?: false
-            val icon = (obj["icon"] as? JsonPrimitive)?.contentOrNull
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            val testUrl = (obj["testUrl"] as? JsonPrimitive)?.contentOrNull
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            val expectedStatus = (obj["expectedStatus"] as? JsonPrimitive)?.contentOrNull
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            val history = obj["history"] as? JsonArray
-            val delay = ((history?.lastOrNull() as? JsonObject)?.get("delay") as? JsonPrimitive)?.intOrNull
+        for ((name, obj) in proxiesObj) {
+            val type = obj.type
+            val all = obj.all?.distinct() ?: emptyList()
+            val now = obj.now
+            val udp = obj.udp
+            val hidden = obj.hidden
+            val icon = obj.icon?.trim()?.takeIf { it.isNotEmpty() }
+            val testUrl = obj.testUrl?.trim()?.takeIf { it.isNotEmpty() }
+            val expectedStatus = obj.expectedStatus?.trim()?.takeIf { it.isNotEmpty() }
+            val delay = obj.history?.lastOrNull()?.delay
 
             if (type in groupTypes || all.isNotEmpty()) {
                 groupMap[name] = ProxyGroup(
@@ -425,19 +492,22 @@ class MihomoApiClient(
         }.toMap()
     }
 
-    suspend fun getRules(): List<RuleEntry> = executeJson(
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun getRules(): List<RuleEntry> = executeRequest(
         request = requestBuilder("rules").get().build(),
         default = emptyList(),
-    ) { root ->
-        val arr = root["rules"] as? JsonArray ?: return@executeJson emptyList()
-        arr.mapNotNull { el ->
-            val o = el as? JsonObject ?: return@mapNotNull null
-            RuleEntry(
-                type = (o["type"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                payload = (o["payload"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                proxy = (o["proxy"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-            )
+    ) { resp ->
+        if (!resp.isSuccessful) return@executeRequest emptyList()
+        val arr = resp.body?.byteStream()?.use { stream ->
+            json.decodeFromStream<RulesEnvelope>(BoundedInputStream(stream, MAX_JSON_RESPONSE_BYTES)).rules
+        } ?: return@executeRequest emptyList()
+        val cap = minOf(arr.size, MAX_LIVE_RULES)
+        val out = ArrayList<RuleEntry>(cap)
+        for (o in arr) {
+            if (out.size >= MAX_LIVE_RULES) break
+            out.add(RuleEntry(type = o.type, payload = o.payload, proxy = o.proxy))
         }
+        out
     }
 
     private suspend fun putProvider(

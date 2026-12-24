@@ -52,12 +52,12 @@ internal class VpnProtectServer(
     }
 
     fun isRunning(): Boolean = synchronized(lock) {
-        !stopped.get() && serverSocket != null
+        !stopped.get() && serverSocket != null && acceptThread?.isAlive == true
     }
 
     fun start(): Result<Unit> = runCatching {
         synchronized(lock) {
-            if (!stopped.get() && serverSocket != null) return@runCatching
+            if (!stopped.get() && serverSocket != null && acceptThread?.isAlive == true) return@runCatching
             stopped.set(false)
             socketFile.parentFile?.mkdirs()
             runCatching { socketFile.delete() }
@@ -66,7 +66,13 @@ internal class VpnProtectServer(
             try {
                 bound.bind(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
                 val srv = LocalServerSocket(bound.fileDescriptor)
-                val pool = Executors.newFixedThreadPool(4) { runnable ->
+                val pool = java.util.concurrent.ThreadPoolExecutor(
+                    0,
+                    4,
+                    30L,
+                    java.util.concurrent.TimeUnit.SECONDS,
+                    java.util.concurrent.LinkedBlockingQueue(),
+                ) { runnable ->
                     Thread(runnable, "vpn-protect-worker").apply { isDaemon = true }
                 }
                 boundSocket = bound
@@ -84,20 +90,30 @@ internal class VpnProtectServer(
     }
 
     private fun acceptLoop(srv: LocalServerSocket, pool: ExecutorService) {
-        while (!stopped.get()) {
-            val client = try {
-                srv.accept()
-            } catch (e: Throwable) {
-                if (!stopped.get()) {
-                    Log.w(TAG, "Accept failed: ${e.message}")
+        try {
+            while (!stopped.get()) {
+                val client = try {
+                    srv.accept()
+                } catch (e: Throwable) {
+                    if (!stopped.get()) {
+                        Log.w(TAG, "Accept failed: ${e.message}")
+                    }
+                    break
                 }
-                break
+                try {
+                    pool.execute { handleClient(client) }
+                } catch (_: Throwable) {
+                    runCatching { client.close() }
+                }
             }
-            try {
-                pool.execute { handleClient(client) }
-            } catch (_: Throwable) {
-                runCatching { client.close() }
+        } finally {
+            stopped.set(true)
+            synchronized(lock) {
+                if (serverSocket === srv) {
+                    serverSocket = null
+                }
             }
+            runCatching { srv.close() }
         }
     }
 

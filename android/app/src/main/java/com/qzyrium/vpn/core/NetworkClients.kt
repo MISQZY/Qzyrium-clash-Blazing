@@ -1,8 +1,6 @@
 package com.qzyrium.vpn.core
 
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.security.SecureRandom
@@ -33,20 +31,6 @@ object NetworkClients {
         return base.newBuilder()
             .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort)))
             .build()
-    }
-
-    suspend fun executeWithOptionalProxy(
-        base: OkHttpClient,
-        req: Request,
-        proxyPort: Int?,
-    ): Response {
-        if (proxyPort != null && proxyPort in 1024..65535) {
-            val proxied = runCatchingCancellable {
-                withLocalProxy(base, proxyPort).newCall(req).awaitResponse()
-            }.getOrNull()
-            if (proxied != null) return proxied
-        }
-        return base.newCall(req).awaitResponse()
     }
 
     fun evictSharedPool() {

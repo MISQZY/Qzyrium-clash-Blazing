@@ -10,14 +10,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -80,7 +79,6 @@ object ServiceCheckRunner {
     private const val MAX_SNIPPET_BYTES = 512 * 1024L
     private const val MAX_REDIRECTS = 5
     private const val NETFLIX_ORIGINALS_PROBE_URL = "https://www.netflix.com/title/80197526"
-    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
     private val checkBaseClient by lazy {
         NetworkClients.sharedHttpClient.newBuilder()
@@ -92,49 +90,50 @@ object ServiceCheckRunner {
             .build()
     }
 
-    private val checkNoRedirectClient get() = checkBaseClient
-
     private suspend fun executeWithSafeRedirects(
         client: OkHttpClient,
         initialUrl: String,
         followRedirects: Boolean,
         maxRedirects: Int = MAX_REDIRECTS,
     ): Response {
-        var currentUrl = initialUrl
-        val hops = if (followRedirects) maxRedirects else 0
-        for (hop in 0..hops) {
-            currentCoroutineContext().ensureActive()
-            if (!SafeImageLoader.isValidHttpsExternalUrl(currentUrl)) {
-                throw SsrfBlockedException("Blocked URL: $currentUrl")
-            }
-            val req = Request.Builder()
-                .url(currentUrl)
-                .header("User-Agent", UA)
-                .build()
-            val resp = client.newCall(req).awaitResponse()
-            if (!followRedirects || resp.code !in REDIRECT_CODES) {
-                return resp
-            }
-            val location = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
-            if (location == null) {
-                return resp
-            }
-            val resolved = resp.request.url.resolve(location)
-            resp.close()
-            if (resolved == null) {
-                throw SsrfBlockedException("Invalid redirect URL")
-            }
-            if (!resolved.scheme.equals("https", ignoreCase = true) ||
-                !SafeImageLoader.isValidHttpsExternalUrl(resolved.toString())
-            ) {
-                throw SsrfBlockedException("Blocked redirect target: ${resolved.host}")
-            }
-            if (hop == hops) {
-                throw ProtocolException("Too many redirects")
-            }
-            currentUrl = resolved.toString()
+        if (!SafeImageLoader.isValidHttpsExternalUrl(initialUrl)) {
+            throw SsrfBlockedException("Blocked URL: $initialUrl")
         }
-        throw ProtocolException("Too many redirects")
+        val parsedInitial = initialUrl.toHttpUrlOrNull()
+            ?: throw SsrfBlockedException("Blocked URL: $initialUrl")
+        return SafeHttpRedirects.execute(
+            client = client,
+            initialUrl = parsedInitial,
+            maxRedirects = if (followRedirects) maxRedirects else 0,
+            validateUrl = { url -> validateRedirectTarget(url) },
+            buildRequest = { url ->
+                Request.Builder()
+                    .url(url)
+                    .header("User-Agent", UA)
+                    .build()
+            },
+            returnOnMissingLocation = true,
+        )
+    }
+
+    internal fun validateRedirectTarget(
+        url: okhttp3.HttpUrl,
+        dnsLookup: (String) -> List<java.net.InetAddress> = { host -> SafeImageLoader.safeDns.lookup(host) },
+    ) {
+        if (!url.scheme.equals("https", ignoreCase = true) ||
+            !SafeImageLoader.isValidHttpsExternalUrl(url.toString())
+        ) {
+            throw SsrfBlockedException("Blocked redirect target: ${url.host}")
+        }
+        // Best-effort local DNS SSRF check; allow plain UnknownHostException so Mihomo resolves over proxy,
+        // but ALWAYS propagate SsrfBlockedException (which subclasses UnknownHostException).
+        try {
+            dnsLookup(url.host)
+        } catch (e: SsrfBlockedException) {
+            throw e
+        } catch (_: UnknownHostException) {
+            // Resolved remotely via proxy.
+        }
     }
 
     private const val UA =

@@ -4,6 +4,9 @@ import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.core.SafeHttpRedirects
+import com.qzyrium.vpn.core.SafeImageLoader
+import com.qzyrium.vpn.core.SsrfBlockedException
 import com.qzyrium.vpn.core.awaitResponse
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
@@ -27,6 +30,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.Proxy
@@ -34,9 +38,14 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
+private const val MAX_ORIGIN_BODY_BYTES = 256L * 1024L
+
 private val directOriginHttpClient: OkHttpClient by lazy {
     NetworkClients.sharedHttpClient.newBuilder()
         .proxy(Proxy.NO_PROXY)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(SafeImageLoader.safeDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS)
@@ -89,7 +98,7 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
         val point = cachedPoint ?: run {
             if (_uiState.value.vpn.state.isActive) return@run null
             val fresh = (if (NativeCore.isLoaded) NativeCore.safeFetchDirectOrigin() else null)
-                ?: fetchOriginFromEndpoints(isRu = isRu())
+                ?: fetchOriginFromEndpoints(originFallback = str(com.qzyrium.vpn.R.string.globe_origin_default))
                 ?: return@run null
             // Never cache direct-origin if VPN became active mid-flight (prevents VPN exit IP poisoning 6h cache).
             if (_uiState.value.vpn.state.isActive) return@run null
@@ -106,9 +115,7 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
             if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
                 recomputeGlobeLocations()
             } else {
-                _uiState.update { cur ->
-                    cur.copy(globeLocations = cur.globeLocations.copy(origin = point))
-                }
+                _globeLocations.update { cur -> cur.copy(origin = point) }
             }
         } else {
             globeOriginFetched = false
@@ -116,29 +123,41 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
     }
 }
 
-private suspend fun fetchOriginFromEndpoints(isRu: Boolean): GlobePoint? =
+private suspend fun fetchOriginFromEndpoints(originFallback: String): GlobePoint? =
     fetchOriginEndpoint(
         url = AppConstants.DEFAULT_GEOIP_LOOKUP_URL,
         countryKey = "country",
         requireSuccessFlag = true,
-        isRu = isRu,
+        originFallback = originFallback,
     ) ?: fetchOriginEndpoint(
         url = "https://ipapi.co/json/",
         countryKey = "country_name",
         requireSuccessFlag = false,
-        isRu = isRu,
+        originFallback = originFallback,
     )
 
 private suspend fun fetchOriginEndpoint(
     url: String,
     countryKey: String,
     requireSuccessFlag: Boolean,
-    isRu: Boolean,
+    originFallback: String,
 ): GlobePoint? = try {
-    val req = Request.Builder().url(url).build()
-    directOriginHttpClient.newCall(req).awaitResponse().use { resp ->
+    val initialUrl = url.toHttpUrlOrNull() ?: return null
+    SafeHttpRedirects.execute(
+        client = directOriginHttpClient,
+        initialUrl = initialUrl,
+        maxRedirects = 3,
+        validateUrl = { target ->
+            if (!target.scheme.equals("https", ignoreCase = true) ||
+                !SafeImageLoader.isValidHttpsExternalUrl(target.toString())
+            ) {
+                throw SsrfBlockedException("Blocked origin endpoint: ${target.host}")
+            }
+        },
+        buildRequest = { target -> Request.Builder().url(target).build() },
+    ).use { resp ->
         if (!resp.isSuccessful) return@use null
-        val body = resp.body?.string().orEmpty()
+        val body = resp.peekBody(MAX_ORIGIN_BODY_BYTES).string()
         val obj = com.qzyrium.vpn.core.JsonFormats.Default.decodeFromString<JsonObject>(body)
         if (requireSuccessFlag && obj["success"]?.jsonPrimitive?.booleanOrNull != true) {
             return@use null
@@ -158,7 +177,7 @@ private suspend fun fetchOriginEndpoint(
             city != null && country != null -> "$city, $country"
             country != null -> country
             code != null -> code
-            else -> if (isRu) "Источник" else "Origin"
+            else -> originFallback
         }
         GlobePoint(
             lat = lat.toFloat(),
@@ -254,7 +273,7 @@ internal fun QzyriumViewModel.startDashboardGlobePolling(staggerInitial: Boolean
                 val chains = apiClient.getConnectionChains(apiClient.port, apiClient.secret)
                 var st = _uiState.value
                 val needsProxiesRefresh = st.proxyGroups.isEmpty() ||
-                    st.globeLocations.routes.any { (it.delay ?: 0) <= 0 }
+                    _globeLocations.value.routes.any { (it.delay ?: 0) <= 0 }
                 if (needsProxiesRefresh) {
                     val (freshGroups, freshNodes) = apiClient.getProxies()
                     if (isActive && freshGroups.isNotEmpty() && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
@@ -311,7 +330,7 @@ internal fun QzyriumViewModel.startDashboardGlobePolling(staggerInitial: Boolean
                     0
                 }
                 // One-shot per VPN session latency probe for active exit nodes lacking recorded history.
-                val missingExitNodes = _uiState.value.globeLocations.routes
+                val missingExitNodes = _globeLocations.value.routes
                     .asSequence()
                     .filter { (it.delay ?: 0) <= 0 }
                     .map { it.name.substringAfterLast(" → ").trim() }
@@ -362,13 +381,13 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnectionChains: List
         if (!connected) {
             lastGlobeResolveSignature = 0
             val cleared = GlobeLocations(origin = cachedGlobeOrigin)
-            if (st.globeLocations != cleared) {
-                _uiState.update { it.copy(globeLocations = cleared) }
+            if (_globeLocations.value != cleared) {
+                _globeLocations.value = cleared
             }
             return@launch
         }
         val activeId = st.activeProfile?.id
-        val chains = liveConnectionChains ?: st.connections.mapNotNull { c ->
+        val chains = liveConnectionChains ?: _connectionsState.value.items.mapNotNull { c ->
             c.chains.takeIf { it.isNotEmpty() }
         }
         // Skip JSON serialization + JNI roundtrip when routing inputs and positive delays haven't changed.
@@ -380,7 +399,7 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnectionChains: List
             proxyNodes = st.proxyNodes,
             chains = chains,
         )
-        if (sig == lastGlobeResolveSignature && st.globeLocations.routes.isNotEmpty()) {
+        if (sig == lastGlobeResolveSignature && _globeLocations.value.routes.isNotEmpty()) {
             return@launch
         }
 
@@ -408,8 +427,8 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnectionChains: List
             coreRunning = true,
         )
         lastGlobeResolveSignature = sig
-        if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED && _uiState.value.globeLocations != resolved) {
-            _uiState.update { it.copy(globeLocations = resolved) }
+        if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED && _globeLocations.value != resolved) {
+            _globeLocations.value = resolved
         }
     }
 }

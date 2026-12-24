@@ -4,62 +4,55 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import com.qzyrium.vpn.R
 
 enum class AppIconStyle(
     val id: String,
     val aliasClassName: String,
-    val labelRu: String,
-    val labelEn: String,
+    @StringRes val labelRes: Int,
     @DrawableRes val previewRes: Int,
 ) {
     DEFAULT(
         id = "default",
         aliasClassName = "com.qzyrium.vpn.LauncherDefault",
-        labelRu = "Тёмная",
-        labelEn = "Dark",
+        labelRes = R.string.app_icon_dark,
         previewRes = R.drawable.ic_icon_preview_default,
     ),
     LIGHT(
         id = "light",
         aliasClassName = "com.qzyrium.vpn.LauncherLight",
-        labelRu = "Светлая",
-        labelEn = "Light",
+        labelRes = R.string.app_icon_light,
         previewRes = R.drawable.ic_icon_preview_light,
     ),
     MONO_DARK(
         id = "mono_dark",
         aliasClassName = "com.qzyrium.vpn.LauncherMonoDark",
-        labelRu = "Моно тёмная",
-        labelEn = "Mono Dark",
+        labelRes = R.string.app_icon_mono_dark,
         previewRes = R.drawable.ic_icon_preview_mono_dark,
     ),
     MONO_LIGHT(
         id = "mono_light",
         aliasClassName = "com.qzyrium.vpn.LauncherMonoLight",
-        labelRu = "Моно светлая",
-        labelEn = "Mono Light",
+        labelRes = R.string.app_icon_mono_light,
         previewRes = R.drawable.ic_icon_preview_mono_light,
     ),
     SAPPHIRE(
         id = "sapphire",
         aliasClassName = "com.qzyrium.vpn.LauncherSapphire",
-        labelRu = "Сапфир",
-        labelEn = "Sapphire",
+        labelRes = R.string.app_icon_sapphire,
         previewRes = R.drawable.ic_icon_preview_sapphire,
     ),
     AMETHYST(
         id = "amethyst",
         aliasClassName = "com.qzyrium.vpn.LauncherAmethyst",
-        labelRu = "Аметист",
-        labelEn = "Amethyst",
+        labelRes = R.string.app_icon_amethyst,
         previewRes = R.drawable.ic_icon_preview_amethyst,
     ),
     CRIMSON(
         id = "crimson",
         aliasClassName = "com.qzyrium.vpn.LauncherCrimson",
-        labelRu = "Рубин",
-        labelEn = "Crimson",
+        labelRes = R.string.app_icon_crimson,
         previewRes = R.drawable.ic_icon_preview_crimson,
     );
 

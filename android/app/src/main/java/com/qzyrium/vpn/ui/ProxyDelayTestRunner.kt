@@ -262,7 +262,7 @@ internal class BoundedProxyDelayRunner(
     ): Int {
         var createdEntry: InFlightProbe? = null
         val entry = inFlight.compute(key) { _, existing ->
-            if (existing != null && existing.deferred.isActive) {
+            if (existing != null && !existing.deferred.isCompleted && !existing.deferred.isCancelled) {
                 scopeJob?.let { existing.waiterJobs.add(it) }
                 existing.waiters.incrementAndGet()
                 existing

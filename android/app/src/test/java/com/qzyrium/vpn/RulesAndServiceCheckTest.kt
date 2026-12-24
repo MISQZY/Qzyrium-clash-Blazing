@@ -12,7 +12,7 @@ import com.qzyrium.vpn.data.formatSpeed
 import com.qzyrium.vpn.tv.SimpleQrEncoder
 import com.qzyrium.vpn.tv.TvWebImportServer
 import com.qzyrium.vpn.ui.screens.classifyHostToRule
-import com.qzyrium.vpn.ui.screens.localizeServiceCheckDetail
+import com.qzyrium.vpn.ui.screens.serviceCheckDetailResId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -216,23 +216,24 @@ class RulesAndServiceCheckTest {
         assertEquals("0 Б/с", formatSpeed(0L, isRu = true))
         assertEquals("1.50 МБ/с", formatSpeed(1024L * 1024L + 512L * 1024L, isRu = true))
 
-        assertEquals("Originals only", localizeServiceCheckDetail("Originals only", isRu = false))
-        assertEquals("Только оригиналы", localizeServiceCheckDetail("Originals only", isRu = true))
-        assertEquals("Таймаут", localizeServiceCheckDetail("Timeout", isRu = true))
-        assertEquals("Ошибка DNS", localizeServiceCheckDetail("DNS Error", isRu = true))
-        assertEquals("Ошибка TLS", localizeServiceCheckDetail("TLS Error", isRu = true))
-        assertEquals("Соединение отклонено", localizeServiceCheckDetail("Connection Refused", isRu = true))
-        assertEquals("Соединение сброшено", localizeServiceCheckDetail("Connection Reset", isRu = true))
-        assertEquals("Ошибка протокола", localizeServiceCheckDetail("Protocol Error", isRu = true))
-        assertEquals("Прервано", localizeServiceCheckDetail("Interrupted", isRu = true))
-        assertEquals("Ошибка сети", localizeServiceCheckDetail("Network Error", isRu = true))
-        assertEquals("Ошибка", localizeServiceCheckDetail("Error", isRu = true))
-        assertEquals("Недоступно", localizeServiceCheckDetail("unreachable", isRu = true))
-        assertEquals("Заблокировано", localizeServiceCheckDetail("blocked", isRu = true))
-        assertEquals("Ограничено", localizeServiceCheckDetail("restricted", isRu = true))
-        assertEquals("Доступно", localizeServiceCheckDetail("available", isRu = true))
-        assertEquals("Неизвестно", localizeServiceCheckDetail("unknown", isRu = true))
-        assertEquals("HTTP 403", localizeServiceCheckDetail("HTTP 403", isRu = true))
+        assertEquals(R.string.service_detail_originals_only, serviceCheckDetailResId("Originals only"))
+        assertEquals(R.string.service_detail_timeout, serviceCheckDetailResId("Timeout"))
+        assertEquals(R.string.service_detail_dns_error, serviceCheckDetailResId("DNS Error"))
+        assertEquals(R.string.service_detail_tls_error, serviceCheckDetailResId("TLS Error"))
+        assertEquals(R.string.service_detail_connection_refused, serviceCheckDetailResId("Connection Refused"))
+        assertEquals(R.string.service_detail_connection_reset, serviceCheckDetailResId("Connection Reset"))
+        assertEquals(R.string.service_detail_protocol_error, serviceCheckDetailResId("Protocol Error"))
+        assertEquals(R.string.service_detail_interrupted, serviceCheckDetailResId("Interrupted"))
+        assertEquals(R.string.service_detail_network_error, serviceCheckDetailResId("Network Error"))
+        assertEquals(R.string.service_detail_error, serviceCheckDetailResId("Error"))
+        assertEquals(R.string.service_detail_unreachable, serviceCheckDetailResId("unreachable"))
+        assertEquals(R.string.service_detail_blocked, serviceCheckDetailResId("blocked"))
+        assertEquals(R.string.service_detail_restricted, serviceCheckDetailResId("restricted"))
+        assertEquals(R.string.service_detail_available, serviceCheckDetailResId("available"))
+        assertEquals(R.string.service_detail_unknown, serviceCheckDetailResId("unknown"))
+        assertEquals(R.string.service_detail_challenged, serviceCheckDetailResId("challenged"))
+        assertEquals(R.string.service_detail_rejected, serviceCheckDetailResId("rejected"))
+        assertEquals(null, serviceCheckDetailResId("HTTP 403"))
 
         assertEquals("", formatIsoTimestamp(""))
         assertEquals("", formatIsoTimestamp("0001-01-01T00:00:00Z"))
@@ -273,5 +274,27 @@ class RulesAndServiceCheckTest {
             proxy = "PROXY",
         )
         assertEquals("MATCH,PROXY", matchRule.displayRule)
+    }
+
+    @Test(expected = com.qzyrium.vpn.core.SsrfBlockedException::class)
+    fun serviceCheckValidateRedirectTargetRethrowsSsrfBlockedException() {
+        val url = okhttp3.HttpUrl.Builder()
+            .scheme("https")
+            .host("internal.example.com")
+            .build()
+        ServiceCheckRunner.validateRedirectTarget(url) {
+            throw com.qzyrium.vpn.core.SsrfBlockedException("Blocked internal IP")
+        }
+    }
+
+    @Test
+    fun serviceCheckValidateRedirectTargetAllowsPlainUnknownHostException() {
+        val url = okhttp3.HttpUrl.Builder()
+            .scheme("https")
+            .host("remote-only.example.com")
+            .build()
+        ServiceCheckRunner.validateRedirectTarget(url) {
+            throw UnknownHostException("Not resolvable locally")
+        }
     }
 }

@@ -26,6 +26,8 @@ object ProfileLogoCache {
     private const val MAX_IMAGE_PIXELS = 16_000_000L
     private const val MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 // 2 MiB
     private const val MAX_MEMORY_ITEMS = 64
+    private const val MAX_DISK_FILES = 128
+    private const val MAX_DISK_BYTES = 16L * 1024L * 1024L
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(MAX_MEMORY_ITEMS) {}
     private val failedKeys = mutableSetOf<String>()
@@ -162,11 +164,13 @@ object ProfileLogoCache {
                     val allowedDir = runCatching { logosDir.canonicalFile }.getOrNull()
                     val candidate = runCatching { File(nativePath).canonicalFile }.getOrNull()
                     val dirPrefix = allowedDir?.path?.trimEnd(File.separatorChar)?.plus(File.separatorChar)
-                    if (dirPrefix != null && candidate != null && candidate.path.startsWith(dirPrefix) &&
-                        candidate.isFile && candidate.length() in 1L..MAX_DOWNLOAD_BYTES.toLong()
-                    ) {
-                        val decodedNative = runCatching { candidate.readBytes() }.getOrNull()
-                            ?.let { decodeScaledBitmap(it) }
+                    if (dirPrefix != null && candidate != null && candidate.path.startsWith(dirPrefix) && candidate.isFile) {
+                        val decodedNative = if (candidate.length() in 1L..MAX_DOWNLOAD_BYTES.toLong()) {
+                            runCatching { candidate.readBytes() }.getOrNull()
+                                ?.let { decodeScaledBitmap(it) }
+                        } else {
+                            null
+                        }
                         if (decodedNative != null) {
                             runCatching {
                                 FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
@@ -175,6 +179,7 @@ object ProfileLogoCache {
                                 if (candidate.canonicalPath != cacheFile.canonicalPath) {
                                     candidate.delete()
                                 }
+                                cacheFile.parentFile?.let { pruneDiskCache(it, cacheFile) }
                             }
                             val img = decodedNative.asImageBitmap()
                             synchronized(cacheLock) {
@@ -183,6 +188,8 @@ object ProfileLogoCache {
                                 memoryCache.put(src, img)
                             }
                             return img
+                        } else if (candidate.canonicalPath != cacheFile.canonicalPath) {
+                            runCatching { candidate.delete() }
                         }
                     }
                 }
@@ -201,6 +208,7 @@ object ProfileLogoCache {
             FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
                 decoded.compress(Bitmap.CompressFormat.PNG, 95, out)
             }
+            cacheFile.parentFile?.let { pruneDiskCache(it, cacheFile) }
         }
 
         val img = decoded.asImageBitmap()
@@ -210,6 +218,25 @@ object ProfileLogoCache {
             memoryCache.put(src, img)
         }
         return img
+    }
+
+    private fun pruneDiskCache(logosDir: File, keepFile: File?) {
+        val files = logosDir.listFiles { f -> f.isFile }
+            ?.sortedBy { it.lastModified() }
+            ?: return
+        var count = files.size
+        var totalBytes = files.sumOf { it.length() }
+        val keepPath = keepFile?.let { runCatching { it.canonicalPath }.getOrNull() }
+        for (file in files) {
+            if (count <= MAX_DISK_FILES && totalBytes <= MAX_DISK_BYTES) break
+            val curPath = runCatching { file.canonicalPath }.getOrNull()
+            if (keepPath != null && curPath == keepPath) continue
+            val len = file.length()
+            if (file.delete()) {
+                count--
+                totalBytes -= len
+            }
+        }
     }
 
     private fun cacheFileFor(appContext: Context, src: String): File {

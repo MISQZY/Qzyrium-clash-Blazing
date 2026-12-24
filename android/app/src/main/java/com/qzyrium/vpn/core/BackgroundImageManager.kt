@@ -346,6 +346,7 @@ object BackgroundImageManager {
                         }
                         nativeFile.delete()
                     }
+                    pruneRemoteCache(backgroundsDir(appContext), keep = cacheFile)
                 }
                 val img = nativeBmp.asImageBitmap()
                 synchronized(cacheLock) {
@@ -354,6 +355,9 @@ object BackgroundImageManager {
                     rawMemoryCache.put(src, img)
                 }
                 return img
+            }
+            if (nativeFile != null && nativeFile.name.startsWith("bg-url-") && nativeFile.canonicalPath != cacheFile.canonicalPath) {
+                runCatching { nativeFile.delete() }
             }
         }
 
@@ -415,7 +419,9 @@ object BackgroundImageManager {
 
     private fun pruneRemoteCache(dir: File, keep: File? = null) {
         val remoteFiles = dir.listFiles { f ->
-            f.isFile && f.name.startsWith("remote_") && f.name.endsWith(".png")
+            f.isFile &&
+                (f.name.startsWith("remote_") || f.name.startsWith("bg-url-")) &&
+                f.name.endsWith(".png")
         }?.sortedByDescending { it.lastModified() } ?: return
         var keptCount = 0
         var keptBytes = 0L

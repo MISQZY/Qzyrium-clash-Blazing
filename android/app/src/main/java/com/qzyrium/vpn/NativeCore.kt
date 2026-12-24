@@ -536,20 +536,6 @@ class NativeCore {
                 downloadAndSanitizeBackground(url, cacheDir, fallbackProxy)
             }?.getOrNull()
 
-        fun safeSanitizeSettingsJson(rawJson: String): JsonObject? {
-            val parsed = callNativeJson<SettingsSanitizeResultDto>(
-                "sanitizeSettingsJson",
-                logDecodeError = true,
-            ) {
-                sanitizeSettingsJson(rawJson)
-            } ?: return null
-            if (!parsed.ok) {
-                Log.w(TAG, "sanitizeSettingsJson error: ${parsed.error}")
-                return null
-            }
-            return parsed.settings
-        }
-
         fun isEncryptedBackupJson(rawJson: String): Boolean {
             val trimmed = rawJson.trimStart()
             if (!trimmed.startsWith("{")) return false
@@ -767,24 +753,6 @@ class NativeCore {
                 return null
             }
             return parsed.rules
-        }
-
-        fun safeToCustomRules(visualRules: List<VisualRuleItem>): List<CustomRuleItem>? {
-            val parsed = callNativeJson<CustomRulesResultDto>("toCustomRules") {
-                toCustomRules(json.encodeToString(visualRules))
-            } ?: return null
-            if (!parsed.ok) {
-                Log.w(TAG, "toCustomRules error: ${parsed.error}")
-                return null
-            }
-            return parsed.rules
-        }
-
-        fun safeCollectProxyGroupsFromYaml(profileYaml: String): List<String> {
-            if (profileYaml.isBlank()) return emptyList()
-            return callNativeJson<List<String>>("collectProxyGroupsFromYaml") {
-                collectProxyGroupsFromYaml(profileYaml)
-            }.orEmpty()
         }
 
         internal fun fallbackParseBaseRulesFromYaml(profileYaml: String): List<VisualRuleItem> {
@@ -1079,7 +1047,7 @@ class NativeCore {
                 key.startsWith("external-ui")
         }
 
-        private val AUTO_GROUP_TYPES = setOf("url-test", "fallback", "load-balance")
+        private val AUTO_GROUP_TYPES = setOf("url-test", "fallback", "load-balance", "smart")
 
         private fun clampFallbackProxyGroups(lines: List<String>, minAutoIntervalSec: Int): List<String> {
             val out = ArrayList<String>(lines.size + 8)

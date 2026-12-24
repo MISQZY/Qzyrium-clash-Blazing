@@ -81,9 +81,7 @@ class QzyriumVpnService : VpnService() {
         private val logLock = Any()
         private val logRing = ArrayDeque<LogEntry>(AppConstants.MAX_LOG_RING_ENTRIES)
         private val logSeq = AtomicLong(1L)
-        private val timeFormatLocal = object : ThreadLocal<SimpleDateFormat>() {
-            override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
-        }
+        private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
         @Volatile
         private var activeControllerPort: Int = AppConstants.DEFAULT_CONTROLLER_PORT
@@ -140,19 +138,20 @@ class QzyriumVpnService : VpnService() {
         fun currentLogsSnapshot(): List<LogEntry> = synchronized(logLock) { logRing.toList() }
 
         fun appendLog(level: String, payload: String, source: String = "app") {
-            val timestamp = timeFormatLocal.get()?.format(Date()).orEmpty()
-            val entry = LogEntry(
-                id = logSeq.getAndIncrement(),
-                level = level,
-                payload = payload,
-                source = source,
-                time = timestamp,
-            )
-            synchronized(logLock) {
+            val entry = synchronized(logLock) {
+                val timestamp = timeFormat.format(Date())
+                val item = LogEntry(
+                    id = logSeq.getAndIncrement(),
+                    level = level,
+                    payload = payload,
+                    source = source,
+                    time = timestamp,
+                )
                 if (logRing.size >= AppConstants.MAX_LOG_RING_ENTRIES) {
                     logRing.removeFirst()
                 }
-                logRing.addLast(entry)
+                logRing.addLast(item)
+                item
             }
             if (logSubscribers.isNotEmpty()) {
                 val bundle = VpnIpcContract.logEntryToBundle(entry)
@@ -405,6 +404,7 @@ class QzyriumVpnService : VpnService() {
     }
 
     private val ipcHandler = Handler(Looper.getMainLooper()) { msg ->
+        if (isDestroyed.get()) return@Handler true
         when (msg.what) {
             VpnIpcContract.MSG_REGISTER_CLIENT -> {
                 val client = msg.replyTo ?: return@Handler true
@@ -551,7 +551,9 @@ class QzyriumVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_RELOAD -> {
-                isStopping.set(false)
+                if (isStopping.get()) {
+                    return START_NOT_STICKY
+                }
                 reloadCount.incrementAndGet()
                 val myGen = transitionGen.incrementAndGet()
                 cancelCrashRecovery()
@@ -566,7 +568,13 @@ class QzyriumVpnService : VpnService() {
                                 startTunnelLocked(expectedGen = myGen)
                             }
                         } else if (transitionGen.get() == myGen) {
-                            stopSelf(startId)
+                            val hasLiveMedia = processManager.isRunning() ||
+                                synchronized(tunLock) { vpnInterface != null || HevTunBridge.isRunning }
+                            if (hasLiveMedia) {
+                                stopTunnelLocked(stopSelfService = true, expectedGen = myGen, stopStartId = startId)
+                            } else {
+                                stopSelf(startId)
+                            }
                         }
                     }
                 }
@@ -632,7 +640,21 @@ class QzyriumVpnService : VpnService() {
         cancelCrashRecovery()
         activeTransitionJob?.cancel()
         crashRetryCount = 0
-        // Synchronously reset state, tile & foreground notification before super.onRevoke() -> stopSelf() -> onDestroy().
+        // Immediately tear down active media because Android will not call onDestroy() while UI is bound.
+        networkMonitor.unregister()
+        trafficMonitor.close("VPN revoked")
+        stopProtectServerLocked()
+        synchronized(tunLock) {
+            HevTunBridge.stop()
+            runCatching { vpnInterface?.close() }
+            vpnInterface = null
+            activeTunIpv6 = false
+            activeTunSplitTunnelMode = SplitTunnelMode.DISABLED
+            activeTunSplitTunnelPackages = emptySet()
+            activeTunExcludeSelf = true
+        }
+        activeTunEngineName = ""
+        processManager.stopImmediate()
         val cur = _snapshot.value
         if (cur.state != VpnConnectionState.DISCONNECTED) {
             publishTraffic(VpnTrafficSnapshot())
@@ -647,6 +669,15 @@ class QzyriumVpnService : VpnService() {
         }
         appendLog("info", "Qzyrium VPN stopped", "app")
         stopForeground(STOP_FOREGROUND_REMOVE)
+        // Serialize a final cleanup after any in-flight start/recovery releases lifecycleMutex.
+        scope.launch {
+            lifecycleMutex.withLock {
+                if (isStopping.get() || isDestroyed.get()) {
+                    teardownMediaLocked()
+                    processManager.stopImmediate()
+                }
+            }
+        }
         super.onRevoke()
     }
 
@@ -688,6 +719,7 @@ class QzyriumVpnService : VpnService() {
             activeTunSplitTunnelPackages = emptySet()
             activeTunExcludeSelf = true
         }
+        activeTunEngineName = ""
         processManager.stopImmediate()
         val cur = _snapshot.value
         if (cur.state.isActive) {
@@ -704,6 +736,7 @@ class QzyriumVpnService : VpnService() {
         ipcClients.clear()
         logSubscribers.clear()
         trafficSubscribers.clear()
+        ipcHandler.removeCallbacksAndMessages(null)
         scope.cancel()
         super.onDestroy()
     }
@@ -1095,6 +1128,7 @@ class QzyriumVpnService : VpnService() {
 
         when (readiness) {
             ControllerReadyResult.CANCELLED -> {
+                processManager.stop()
                 return Result.failure(CancellationException("VPN startup cancelled"))
             }
             ControllerReadyResult.PROCESS_EXITED -> {
@@ -1103,6 +1137,7 @@ class QzyriumVpnService : VpnService() {
                 )
             }
             ControllerReadyResult.TIMED_OUT -> {
+                processManager.stop()
                 return Result.failure(
                     IllegalStateException("VPN core controller did not respond in time."),
                 )
@@ -1111,6 +1146,7 @@ class QzyriumVpnService : VpnService() {
         }
         for ((group, node) in settings.selectedGroupProxies) {
             if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+                processManager.stop()
                 return Result.failure(CancellationException("VPN startup cancelled"))
             }
             if (node.isNotBlank()) {
@@ -1118,6 +1154,7 @@ class QzyriumVpnService : VpnService() {
             }
         }
         if (isDestroyed.get() || isStopping.get() || transitionGen.get() != expectedGen) {
+            processManager.stop()
             return Result.failure(CancellationException("VPN startup cancelled"))
         }
         apiClient.setMode(settings.mode)
@@ -1295,7 +1332,8 @@ class QzyriumVpnService : VpnService() {
                     activeProfileName = profile.name
                     apiClient.port = settings.controllerPort
 
-                    val wantDirectTun = settings.enableTun && settings.tunEngine == TunEngine.MIHOMO_DIRECT
+                    val hevAlreadyLive = HevTunBridge.isRunning && activeTunEngineName == "hev"
+                    val wantDirectTun = settings.enableTun && settings.tunEngine == TunEngine.MIHOMO_DIRECT && !hevAlreadyLive
                     val existingDirectPfd = if (wantDirectTun) {
                         val expectedExcludeSelf = activeDirectTunStack == TunStack.GVISOR
                         synchronized(tunLock) {
@@ -1409,7 +1447,9 @@ class QzyriumVpnService : VpnService() {
                             hevRes to false
                         }
                     } else {
-                        activeTunEngineName = ""
+                        if (!synchronized(tunLock) { HevTunBridge.isRunning }) {
+                            activeTunEngineName = ""
+                        }
                         stopProtectServerLocked()
                         val hevRes = startMihomoAndAwaitControllerLocked(
                             yaml = yaml,
@@ -1514,6 +1554,16 @@ class QzyriumVpnService : VpnService() {
                 }
                 if (recovered || restartFinishedPermanently) return
             }
+        } catch (e: CancellationException) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                lifecycleMutex.withLock {
+                    if (isStopping.get() || isDestroyed.get()) {
+                        teardownMediaLocked()
+                        processManager.stopImmediate()
+                    }
+                }
+            }
+            throw e
         } finally {
             synchronized(recoveryLock) {
                 if (crashRecoveryJob === coroutineContext[Job]) {
@@ -1558,9 +1608,9 @@ class QzyriumVpnService : VpnService() {
             HevTunBridge.stop()
             runCatching { vpnInterface?.close() }
             vpnInterface = null
-            if (isDestroyed.get()) return null
+            if (isDestroyed.get() || isStopping.get()) return null
             val established = builder.establish() ?: return null
-            if (isDestroyed.get()) {
+            if (isDestroyed.get() || isStopping.get()) {
                 runCatching { established.close() }
                 return null
             }

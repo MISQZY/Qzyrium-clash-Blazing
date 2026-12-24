@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
@@ -60,10 +61,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -80,6 +85,36 @@ sealed interface PendingUpdateAction {
     data class OpenUrl(val url: String) : PendingUpdateAction
 }
 
+@Immutable
+data class RootThemeState(
+    val activeThemeId: String = "dark",
+    val theme: ThemePreference = ThemePreference.DARK,
+    val customThemes: List<CustomThemePack> = emptyList(),
+    val language: String = "ru",
+    val useDynamicTheme: Boolean = true,
+) {
+    companion object {
+        fun from(state: QzyriumUiState): RootThemeState = RootThemeState(
+            activeThemeId = state.settings.activeThemeId,
+            theme = state.settings.theme,
+            customThemes = state.customThemes,
+            language = state.settings.language,
+            useDynamicTheme = state.settings.useDynamicTheme,
+        )
+    }
+}
+
+internal fun Flow<QzyriumUiState>.asRootThemeStateFlow(): Flow<RootThemeState> =
+    map(RootThemeState::from).distinctUntilChanged()
+
+@Immutable
+data class ConnectionsSnapshot(
+    val items: List<ConnectionEntry> = emptyList(),
+    val downloadTotal: Long = 0L,
+    val uploadTotal: Long = 0L,
+)
+
+@Immutable
 data class QzyriumUiState(
     val initialDataLoaded: Boolean = false,
     val activeDestination: NavDestination = NavDestination.DASHBOARD,
@@ -95,10 +130,6 @@ data class QzyriumUiState(
     val testingAllGroups: Boolean = false,
     val manualDelayProbeCount: Long = 0L,
     val autoTestSummary: ProfileAutoTestSummary = ProfileAutoTestSummary(),
-    val connections: List<ConnectionEntry> = emptyList(),
-    val connectionsDownloadTotal: Long = 0L,
-    val connectionsUploadTotal: Long = 0L,
-    val globeLocations: GlobeLocations = GlobeLocations(),
     val serviceCheckOpen: Boolean = false,
     val serviceCheckRunning: Boolean = false,
     val serviceCheckTab: String = "geocheck", // "geocheck" | "default"
@@ -112,7 +143,6 @@ data class QzyriumUiState(
     val updatingRuleProviders: Set<String> = emptySet(),
     val geoFileSizes: Map<GeoDatabaseKind, Long> = emptyMap(),
     val geoUpdatingKinds: Set<GeoDatabaseKind> = emptySet(),
-    val liveRules: List<RuleEntry> = emptyList(),
     val logsPaused: Boolean = false,
     val installedApps: List<InstalledAppItem> = emptyList(),
     val loadingInstalledApps: Boolean = false,
@@ -166,6 +196,23 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val _uiState = MutableStateFlow(QzyriumUiState())
     val uiState: StateFlow<QzyriumUiState> = _uiState.asStateFlow()
 
+    val rootThemeState: StateFlow<RootThemeState> = _uiState
+        .asRootThemeStateFlow()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = RootThemeState(),
+        )
+
+    internal val _connectionsState = MutableStateFlow(ConnectionsSnapshot())
+    val connectionsState: StateFlow<ConnectionsSnapshot> = _connectionsState.asStateFlow()
+
+    internal val _globeLocations = MutableStateFlow(GlobeLocations())
+    val globeLocations: StateFlow<GlobeLocations> = _globeLocations.asStateFlow()
+
+    internal val _liveRules = MutableStateFlow<List<RuleEntry>>(emptyList())
+    val liveRules: StateFlow<List<RuleEntry>> = _liveRules.asStateFlow()
+
     private val _liveBackgroundBlur = MutableStateFlow<Int?>(null)
     val liveBackgroundBlur: StateFlow<Int?> = _liveBackgroundBlur.asStateFlow()
 
@@ -181,7 +228,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val profileMutationMutex = Mutex()
     internal val updateActionsChannel = Channel<PendingUpdateAction>(Channel.BUFFERED)
     val updateActions: Flow<PendingUpdateAction> = updateActionsChannel.receiveAsFlow()
-    internal val settingsCoalescer by lazy {
+    internal val fallbackIoScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO,
+    )
+    private val settingsCoalescerLazy = lazy {
         SettingsPersistCoalescer(
             scope = viewModelScope,
             persistMutex = settingsPersistMutex,
@@ -189,8 +239,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             latestSettings = { _uiState.value.settings },
             isVpnActive = { _uiState.value.vpn.state.isActive },
             reloadVpn = { QzyriumVpnService.reloadVpn(getApplication()) },
+            ioDispatcher = Dispatchers.IO,
+            fallbackScope = fallbackIoScope,
         )
     }
+    internal val settingsCoalescer: SettingsPersistCoalescer
+        get() = settingsCoalescerLazy.value
     internal val rulesSaveVersions = ConcurrentHashMap<String, AtomicLong>()
     internal val proxySelectJobs = ConcurrentHashMap<String, Job>()
     internal val proxyDelayRunner = BoundedProxyDelayRunner()
@@ -214,11 +268,32 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal var liveProxiesJob: Job? = null
     internal var routingModeJob: Job? = null
     internal var delayedUpdateCheckJob: Job? = null
+    internal val autoUpdateLock = Any()
     internal var autoUpdateJob: Job? = null
     internal var autoTestSummaryJob: Job? = null
-
+    internal val rulesReloadLock = Any()
+    internal var rulesReloadJob: Job? = null
     @Volatile
-    internal var autoUpdateRanThisForegroundSession: Boolean = false
+    internal var pendingRulesReloadProfileId: String? = null
+
+    internal fun flushPendingRulesReloadNow() {
+        val pendingProfileId = synchronized(rulesReloadLock) {
+            val hadJob = rulesReloadJob?.isActive == true
+            rulesReloadJob?.cancel()
+            rulesReloadJob = null
+            val profileId = pendingRulesReloadProfileId
+            pendingRulesReloadProfileId = null
+            if (hadJob || profileId != null) profileId else null
+        }
+        if (pendingProfileId != null &&
+            _uiState.value.vpn.state.isActive &&
+            _uiState.value.activeProfileId == pendingProfileId
+        ) {
+            QzyriumVpnService.reloadVpn(getApplication())
+        }
+    }
+
+    internal val autoUpdateRanThisForegroundSession = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile
     internal var lastConnectedSessionKey: String? = null
@@ -273,12 +348,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         return if (args.isEmpty()) res.getString(id) else res.getString(id, *args)
     }
 
-    internal fun invalidateProfileYamlCache(clearGlobeSignature: Boolean = false) {
+    internal fun invalidateProfileYamlCache(
+        clearGlobeSignature: Boolean = false,
+        refreshSummary: Boolean = true,
+    ) {
         cachedProfileYaml = null
         if (clearGlobeSignature) {
             lastGlobeResolveSignature = 0
         }
-        refreshAutoTestSummary()
+        if (refreshSummary) {
+            refreshAutoTestSummary()
+        }
     }
 
     internal fun refreshAutoTestSummary() {
@@ -363,6 +443,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 checkAppUpdate(silent = true)
                 maybeAutoUpdateStaleProfiles()
                 refreshAutoTestSummary()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.e("QzyriumViewModel", "Failed to load initial data", t)
             } finally {
                 if (!_uiState.value.initialDataLoaded) {
                     _uiState.update { it.copy(initialDataLoaded = true) }
@@ -428,13 +512,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     serviceCheckJob = null
                     providersLoadJob?.cancel()
                     providersLoadJob = null
+                    _connectionsState.value = ConnectionsSnapshot()
+                    _liveRules.value = emptyList()
+                    _globeLocations.value = GlobeLocations(origin = cachedGlobeOrigin)
                     _uiState.update {
                         it.copy(
-                            connections = emptyList(),
-                            connectionsDownloadTotal = 0L,
-                            connectionsUploadTotal = 0L,
-                            liveRules = emptyList(),
-                            globeLocations = GlobeLocations(origin = cachedGlobeOrigin),
                             serviceCheckIp = null,
                             serviceCheckRunning = false,
                             serviceCheckResults = emptyList(),
@@ -504,9 +586,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 maybeAutoUpdateStaleProfiles()
             }
         } else {
-            autoUpdateRanThisForegroundSession = false
-            autoUpdateJob?.cancel()
-            autoUpdateJob = null
+            autoUpdateRanThisForegroundSession.set(false)
+            synchronized(autoUpdateLock) {
+                autoUpdateJob?.cancel()
+                autoUpdateJob = null
+            }
             providersLoadJob?.cancel()
             providersLoadJob = null
             stopTvWebImport()
@@ -522,8 +606,6 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             loadingAppsJob = null
             serviceCheckJob?.cancel()
             serviceCheckJob = null
-            providersLoadJob?.cancel()
-            providersLoadJob = null
             liveRulesJob?.cancel()
             liveRulesJob = null
             liveProxiesJob?.cancel()
@@ -533,17 +615,23 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             cancelAllDelayTests()
             stopLogsCollection()
             syncTrafficSubscription()
-            settingsCoalescer.flushPendingReloadNow()
+            flushPendingRulesReloadNow()
+            if (settingsCoalescerLazy.isInitialized()) {
+                settingsCoalescer.flushPendingReloadNow()
+            }
+            invalidateProfileYamlCache(refreshSummary = false)
             VpnIpcClient.unbind(getApplication())
             // Release transient UI lists and idle HTTP sockets while backgrounded to minimize RAM.
             // Preserve paused logs and open modals so brief backgrounding doesn't discard user context.
             if (!_uiState.value.logsPaused) {
                 _logs.value = emptyList()
             }
+            _connectionsState.update {
+                if (it.items.isNotEmpty()) it.copy(items = emptyList()) else it
+            }
+            _liveRules.value = emptyList()
             _uiState.update {
                 it.copy(
-                    connections = emptyList(),
-                    liveRules = emptyList(),
                     loadingInstalledApps = false,
                     serviceCheckRunning = false,
                     providersLoading = false,
@@ -562,14 +650,20 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             if (_uiState.value.activeDestination != NavDestination.LOGS) {
                 _logs.value = emptyList()
             }
-            invalidateProfileYamlCache()
+            invalidateProfileYamlCache(refreshSummary = false)
             val dropCrop = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            if (_uiState.value.activeDestination != NavDestination.CONNECTIONS) {
+                _connectionsState.update {
+                    if (it.items.isNotEmpty()) it.copy(items = emptyList()) else it
+                }
+            }
+            if (_uiState.value.activeDestination != NavDestination.RULES) {
+                _liveRules.value = emptyList()
+            }
             _uiState.update {
                 it.copy(
                     installedApps = emptyList(),
                     pendingBackgroundCrop = if (dropCrop) null else it.pendingBackgroundCrop,
-                    connections = if (it.activeDestination != NavDestination.CONNECTIONS) emptyList() else it.connections,
-                    liveRules = if (it.activeDestination != NavDestination.RULES) emptyList() else it.liveRules,
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
@@ -628,13 +722,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
                     val (dl, ul, items) = apiClient.getConnections()
                     if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-                        _uiState.update {
-                            it.copy(
-                                connections = items,
-                                connectionsDownloadTotal = dl,
-                                connectionsUploadTotal = ul,
-                            )
-                        }
+                        _connectionsState.value = ConnectionsSnapshot(
+                            items = items,
+                            downloadTotal = dl,
+                            uploadTotal = ul,
+                        )
                     }
                 }
                 delay(2000L)
@@ -647,13 +739,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val (dl, ul, items) = apiClient.getConnections()
             if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
-            _uiState.update {
-                it.copy(
-                    connections = items,
-                    connectionsDownloadTotal = dl,
-                    connectionsUploadTotal = ul,
-                )
-            }
+            _connectionsState.value = ConnectionsSnapshot(
+                items = items,
+                downloadTotal = dl,
+                uploadTotal = ul,
+            )
         }
     }
 
@@ -997,11 +1087,14 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         delayedUpdateCheckJob?.cancel()
         autoUpdateJob?.cancel()
         autoTestSummaryJob?.cancel()
+        flushPendingRulesReloadNow()
         proxySelectJobs.values.forEach { it.cancel() }
         proxySelectJobs.clear()
         cancelAllDelayTests()
         proxyDelayRunner.close()
-        settingsCoalescer.flushPendingReloadNow()
+        if (settingsCoalescerLazy.isInitialized()) {
+            settingsCoalescer.flushPendingReloadNow()
+        }
         VpnIpcClient.unbind(getApplication())
         clearPendingBackup()
         tvServer?.stop()

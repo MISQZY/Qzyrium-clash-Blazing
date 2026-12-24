@@ -29,9 +29,11 @@ class BootReceiver : BroadcastReceiver() {
                 if (!settings.enableTun || VpnService.prepare(appContext) == null) {
                     QzyriumVpnService.startVpn(appContext)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // Swallow background FGS restrictions on Android 12–15 so boot never crashes.
+                android.util.Log.w("QzyriumBootReceiver", "Auto-connect on boot failed: ${e.message}")
             } finally {
+                runCatching { QzyriumTileService.requestTileSync(appContext) }
                 pendingResult.finish()
             }
         }

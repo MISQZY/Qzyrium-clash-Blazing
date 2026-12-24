@@ -8,7 +8,7 @@ import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.NetworkClients
-import com.qzyrium.vpn.core.awaitResponse
+import com.qzyrium.vpn.core.SafeHttpRedirects
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
-import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -36,7 +35,6 @@ private const val KEY_CACHED_UPDATE_SHA = "cached_update_sha256"
 private const val KEY_CACHED_UPDATE_NOTES = "cached_update_notes"
 private const val SILENT_UPDATE_MIN_INTERVAL_MS = 6L * 60L * 60L * 1000L
 private const val MAX_UPDATE_REDIRECTS = 5
-private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 private val ALLOWED_UPDATE_HOSTS = setOf(
     "github.com",
     "objects.githubusercontent.com",
@@ -164,7 +162,7 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate() {
     if (state.downloadingAppUpdate) return
     val downloadUrl = state.appUpdateUrl?.trim().orEmpty()
     if (downloadUrl.isBlank()) return
-    if (!downloadUrl.lowercase(Locale.US).endsWith(".apk")) {
+    if (!downloadUrl.substringBefore('?').lowercase(Locale.US).endsWith(".apk")) {
         updateActionsChannel.trySend(PendingUpdateAction.OpenUrl(downloadUrl))
         return
     }
@@ -256,40 +254,27 @@ private suspend fun QzyriumViewModel.downloadVerifiedApk(downloadUrl: String, ex
     val maxBytes = 250L * 1024L * 1024L
     val digest = MessageDigest.getInstance("SHA-256")
     try {
-        var currentUrl = downloadUrl.toHttpUrlOrNull() ?: error("Invalid installer download URL")
-        var finalResponse: Response? = null
-        for (hop in 0..MAX_UPDATE_REDIRECTS) {
-            currentCoroutineContext().ensureActive()
-            if (!isAllowedUpdateUrl(currentUrl.toString())) {
-                error("Blocked update redirect to untrusted host: ${currentUrl.host}")
-            }
-            val req = Request.Builder()
-                .url(currentUrl)
-                .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
-                .build()
-            val resp = dlClient.newCall(req).awaitResponse()
-            if (resp.code in REDIRECT_STATUS_CODES) {
-                val location = resp.use { r ->
-                    r.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+        val initialUrl = downloadUrl.toHttpUrlOrNull() ?: error("Invalid installer download URL")
+        val response = SafeHttpRedirects.execute(
+            client = dlClient,
+            initialUrl = initialUrl,
+            maxRedirects = MAX_UPDATE_REDIRECTS,
+            validateUrl = { url ->
+                if (!isAllowedUpdateUrl(url.toString())) {
+                    error("Blocked update redirect to untrusted host: ${url.host}")
                 }
-                if (hop == MAX_UPDATE_REDIRECTS) {
-                    error("Too many update redirects")
-                }
-                if (location == null) {
-                    error("Missing update redirect location")
-                }
-                val nextUrl = currentUrl.resolve(location)
-                    ?: error("Invalid update redirect URL")
-                if (!isAllowedUpdateUrl(nextUrl.toString())) {
-                    error("Blocked update redirect to untrusted host: ${nextUrl.host}")
-                }
-                currentUrl = nextUrl
-                continue
-            }
-            finalResponse = resp
-            break
-        }
-        val response = finalResponse ?: error("Too many update redirects")
+            },
+            buildRequest = { url ->
+                Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+                    .build()
+            },
+            returnOnMissingLocation = false,
+            onMissingLocation = { error("Missing update redirect location") },
+            onInvalidRedirect = { error("Invalid update redirect URL") },
+            onTooManyRedirects = { error("Too many update redirects") },
+        )
         response.use { resp ->
             require(resp.isSuccessful) { "HTTP ${resp.code}" }
             val body = resp.body ?: error("Empty installer body")

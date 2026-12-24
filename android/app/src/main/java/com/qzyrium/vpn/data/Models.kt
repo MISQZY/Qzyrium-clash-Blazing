@@ -51,6 +51,7 @@ enum class ThemePreference {
 /**
  * Custom theme pack compatible 1-to-1 with Desktop `crates/qzyrium-core/src/themes.rs` JSON format.
  */
+@Immutable
 @Serializable
 data class CustomThemePack(
     val id: String,
@@ -60,6 +61,7 @@ data class CustomThemePack(
     val builtIn: Boolean = false,
 )
 
+@Immutable
 @Serializable
 data class SubscriptionUsage(
     val upload: Long = 0L,
@@ -71,6 +73,7 @@ data class SubscriptionUsage(
     val ratio: Float get() = if (total > 0L) (used.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
 }
 
+@Immutable
 @Serializable
 data class CustomRuleItem(
     val id: String,
@@ -118,6 +121,7 @@ data class VisualRuleItem(
     val validationError: String? = null,
 )
 
+@Immutable
 @Serializable
 data class ProfileItem(
     val id: String,
@@ -143,6 +147,7 @@ const val DEFAULT_LOG_LEVEL: String = "warning"
 fun sanitizeLogLevel(raw: String?): String =
     raw?.trim()?.lowercase(Locale.US)?.takeIf { it in VALID_LOG_LEVELS } ?: DEFAULT_LOG_LEVEL
 
+@Immutable
 @Serializable
 data class AppSettings(
     val language: String = "ru", // "ru" | "en"
@@ -183,6 +188,7 @@ data class AppSettings(
     val tunStack: TunStack = TunStack.GVISOR,
 )
 
+@Immutable
 @Serializable
 data class ProxyGroup(
     val name: String,
@@ -210,6 +216,7 @@ fun List<ProxyGroup>.primaryProxyTarget(mode: RoutingMode = RoutingMode.RULE): S
         ?: "PROXY"
 }
 
+@Immutable
 @Serializable
 data class ProxyNodeInfo(
     val name: String,
@@ -238,12 +245,14 @@ data class RuleProviderInfo(
     val updatedAt: String = "",
 )
 
+@Immutable
 @Serializable
 data class TrafficSample(
     @SerialName("up") val up: Long = 0L,
     @SerialName("down") val down: Long = 0L,
 )
 
+@Immutable
 @Serializable
 data class RuleEntry(
     val type: String = "",
@@ -251,6 +260,7 @@ data class RuleEntry(
     val proxy: String = "",
 )
 
+@Immutable
 @Serializable
 data class ConnectionEntry(
     val id: String = "",
@@ -271,6 +281,7 @@ data class ConnectionEntry(
     val upload: Long = 0L,
 )
 
+@Immutable
 data class ExitIpInfo(
     val ip: String,
     val country: String,
@@ -281,6 +292,7 @@ data class ExitIpInfo(
     val ipType: String = "",
 )
 
+@Immutable
 data class ServiceCheckResultItem(
     val id: String,
     val name: String,
@@ -303,6 +315,7 @@ fun countryCodeToFlag(code: String?): String {
     return String(Character.toChars(first)) + String(Character.toChars(second))
 }
 
+@Immutable
 @Serializable
 data class LogEntry(
     val id: Long,
@@ -312,12 +325,14 @@ data class LogEntry(
     val time: String,
 )
 
+@Immutable
 data class InstalledAppItem(
     val packageName: String,
     val label: String,
     val isSystem: Boolean,
 )
 
+@Immutable
 @Serializable
 data class GlobePoint(
     val lat: Float = 0f,
@@ -363,6 +378,7 @@ val VpnConnectionState.isActive: Boolean
 fun String.isHttpUrl(): Boolean =
     startsWith("http://", ignoreCase = true) || startsWith("https://", ignoreCase = true)
 
+@Immutable
 data class VpnTrafficSnapshot(
     val up: Long = 0L,
     val down: Long = 0L,
@@ -370,6 +386,7 @@ data class VpnTrafficSnapshot(
     val sessionUpload: Long = 0L,
 )
 
+@Immutable
 data class VpnDiagnosticsSnapshot(
     val coreStarts: Long = 0L,
     val readinessProbes: Long = 0L,
@@ -378,6 +395,7 @@ data class VpnDiagnosticsSnapshot(
     val activeTunEngine: String = "",
 )
 
+@Immutable
 data class VpnServiceSnapshot(
     val state: VpnConnectionState = VpnConnectionState.DISCONNECTED,
     val activeProfileName: String = "",

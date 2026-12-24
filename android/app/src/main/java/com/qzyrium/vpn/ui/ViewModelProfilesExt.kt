@@ -83,18 +83,25 @@ internal suspend fun QzyriumViewModel.performSaveProfileYamlChecked(
             return@withContext localized
         }
     }
-    val saved = repository.saveProfileYaml(profileId, yaml)
-    if (saved.isSuccess) {
-        invalidateProfileYamlCache()
-        val (activeId, profiles) = repository.loadProfiles()
-        _uiState.update {
-            it.copy(
-                activeProfileId = activeId,
-                profiles = profiles,
-                toastMessage = str(R.string.vm_profiles_profile_yaml_saved),
-            )
+    val (saved, reloadActive) = profileMutationMutex.withLock {
+        val res = repository.saveProfileYaml(profileId, yaml)
+        if (res.isSuccess) {
+            invalidateProfileYamlCache()
+            val (activeId, profiles) = repository.loadProfiles()
+            _uiState.update {
+                it.copy(
+                    activeProfileId = activeId,
+                    profiles = profiles,
+                    toastMessage = str(R.string.vm_profiles_profile_yaml_saved),
+                )
+            }
+            res to (activeId == profileId)
+        } else {
+            res to false
         }
-        reloadVpnOrRefreshOffline(shouldReloadWhenActive = activeId == profileId)
+    }
+    if (saved.isSuccess) {
+        reloadVpnOrRefreshOffline(shouldReloadWhenActive = reloadActive)
         null
     } else {
         val rawErr = saved.exceptionOrNull()?.message
@@ -195,6 +202,7 @@ internal fun QzyriumViewModel.performRefreshProfile(profile: ProfileItem) {
             sendHwid = profile.sendHwid,
             existingId = profile.id,
             proxyPort = activeVpnMixedPort(),
+            requireExisting = true,
         )
     }
 }
@@ -206,22 +214,27 @@ internal suspend fun QzyriumViewModel.performUpdateProfileChecked(
     updateIntervalHours: Int?,
     sendHwid: Boolean,
 ): String? = withContext(Dispatchers.IO) {
-    val result = repository.updateProfile(
-        profileId = profileId,
-        name = name,
-        url = url,
-        updateIntervalHours = updateIntervalHours,
-        sendHwid = sendHwid,
-    )
-    if (result.isSuccess) {
-        val (activeId, profiles) = repository.loadProfiles()
-        _uiState.update {
-            it.copy(
-                activeProfileId = activeId,
-                profiles = profiles,
-                toastMessage = str(R.string.vm_profiles_profile_updated),
-            )
+    val result = profileMutationMutex.withLock {
+        val res = repository.updateProfile(
+            profileId = profileId,
+            name = name,
+            url = url,
+            updateIntervalHours = updateIntervalHours,
+            sendHwid = sendHwid,
+        )
+        if (res.isSuccess) {
+            val (activeId, profiles) = repository.loadProfiles()
+            _uiState.update {
+                it.copy(
+                    activeProfileId = activeId,
+                    profiles = profiles,
+                    toastMessage = str(R.string.vm_profiles_profile_updated),
+                )
+            }
         }
+        res
+    }
+    if (result.isSuccess) {
         QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
         null
     } else {
@@ -237,7 +250,7 @@ internal fun QzyriumViewModel.maybeAutoUpdateStaleProfiles() {
     val state = _uiState.value
     if (!state.settings.autoUpdateProfiles) return
     if (!appInForeground) return
-    if (autoUpdateRanThisForegroundSession || autoUpdateJob?.isActive == true) return
+    if (!autoUpdateRanThisForegroundSession.compareAndSet(false, true)) return
 
     val nowMs = System.currentTimeMillis()
     val stale = state.profiles.filter { profile ->
@@ -247,40 +260,52 @@ internal fun QzyriumViewModel.maybeAutoUpdateStaleProfiles() {
         val intervalMs = intervalHours * 3_600_000L
         (nowMs - profile.updatedAt) >= intervalMs
     }
-    autoUpdateRanThisForegroundSession = true
     if (stale.isEmpty()) return
 
-    autoUpdateJob = viewModelScope.launch(Dispatchers.IO) {
-        var anyUpdated = false
-        var activeProfileUpdated = false
-        for (profile in stale) {
-            if (!appInForeground) break
-            val url = profile.url ?: continue
-            val res = repository.importRemoteSubscription(
-                url = url,
-                customName = profile.name,
-                sendHwid = profile.sendHwid,
-                existingId = profile.id,
-                proxyPort = activeVpnMixedPort(),
-            )
-            if (res.isSuccess) {
-                anyUpdated = true
-                if (_uiState.value.activeProfileId == profile.id) {
-                    activeProfileUpdated = true
+    synchronized(autoUpdateLock) {
+        if (autoUpdateJob?.isActive == true) return
+        autoUpdateJob = viewModelScope.launch(Dispatchers.IO) {
+            var anyUpdated = false
+            var activeProfileUpdated = false
+            try {
+                for (profile in stale) {
+                    if (!appInForeground) break
+                    val current = _uiState.value.profiles.firstOrNull { it.id == profile.id } ?: continue
+                    val url = current.url?.takeIf { it.isNotBlank() } ?: continue
+                    val res = repository.importRemoteSubscription(
+                        url = url,
+                        customName = null,
+                        sendHwid = current.sendHwid,
+                        existingId = current.id,
+                        proxyPort = activeVpnMixedPort(),
+                        requireExisting = true,
+                        expectedUrl = url,
+                    )
+                    if (res.isSuccess) {
+                        anyUpdated = true
+                        if (_uiState.value.activeProfileId == current.id) {
+                            activeProfileUpdated = true
+                        }
+                    }
                 }
-            }
-        }
-        if (anyUpdated) {
-            invalidateProfileYamlCache(clearGlobeSignature = activeProfileUpdated)
-            val (activeId, profiles) = repository.loadProfiles()
-            _uiState.update {
-                it.copy(
-                    activeProfileId = activeId,
-                    profiles = profiles,
-                )
-            }
-            if (activeProfileUpdated) {
-                reloadVpnOrRefreshOffline(shouldReloadWhenActive = true)
+            } finally {
+                if (anyUpdated) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        profileMutationMutex.withLock {
+                            invalidateProfileYamlCache(clearGlobeSignature = activeProfileUpdated)
+                            val (activeId, profiles) = repository.loadProfiles()
+                            _uiState.update {
+                                it.copy(
+                                    activeProfileId = activeId,
+                                    profiles = profiles,
+                                )
+                            }
+                        }
+                        if (activeProfileUpdated) {
+                            reloadVpnOrRefreshOffline(shouldReloadWhenActive = true)
+                        }
+                    }
+                }
             }
         }
     }
@@ -327,8 +352,8 @@ internal fun QzyriumViewModel.performStartTvWebImport() {
                 onSessionEnded = {
                     if (tvServer === serverRef) {
                         tvServer = null
+                        _uiState.update { it.copy(tvImportUrl = null) }
                     }
-                    _uiState.update { it.copy(tvImportUrl = null) }
                 },
             )
             serverRef = server

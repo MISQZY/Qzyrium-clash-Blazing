@@ -60,11 +60,7 @@ class TvWebImportServer(
             "hysteria://", "hysteria2://", "hy2://", "tuic://",
             "wg://", "wireguard://", "anytls://",
         )
-        private val URL_SHARE_LINK_PREFIXES = listOf(
-            "vless://", "vmess://", "trojan://", "ss://", "ssr://",
-            "hysteria://", "hysteria2://", "hy2://", "tuic://",
-            "wireguard://", "wg://",
-        )
+        private val URL_SHARE_LINK_PREFIXES = SHARE_LINK_PREFIXES
         private val MARKUP_PREFIXES = listOf("<!doctype", "<html", "<script", "<svg", "<?xml")
 
         internal fun isValidImportUrl(raw: String): Boolean {
@@ -461,9 +457,9 @@ class TvWebImportServer(
                                         )
                                         return
                                     }
+                                    shouldStopSession = true
                                     onImportUrl(subUrl, name)
                                     writeHtmlResponse(sock, 200, renderSuccessHtml())
-                                    shouldStopSession = true
                                 }
                             }
                             yaml != null -> {
@@ -496,9 +492,9 @@ class TvWebImportServer(
                                         )
                                         return
                                     }
+                                    shouldStopSession = true
                                     onImportYaml(name ?: t("Импорт с ТВ", "TV Import"), yaml)
                                     writeHtmlResponse(sock, 200, renderSuccessHtml())
-                                    shouldStopSession = true
                                 }
                             }
                             else -> {
@@ -617,7 +613,7 @@ class TvWebImportServer(
             val read = try {
                 input.read(buf, offset, length - offset)
             } catch (_: SocketTimeoutException) {
-                return null
+                throw RequestDeadlineExceededException()
             }
             if (read <= 0) return null
             offset += read

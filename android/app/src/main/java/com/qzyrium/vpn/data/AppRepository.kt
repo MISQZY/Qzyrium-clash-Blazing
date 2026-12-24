@@ -742,6 +742,8 @@ class AppRepository(private val context: Context) {
         existingId: String? = null,
         proxyPort: Int? = null,
         includeAutoGroup: Boolean? = null,
+        requireExisting: Boolean = false,
+        expectedUrl: String? = null,
     ): Result<ProfileItem> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val cleanUrl = url.trim()
@@ -881,6 +883,12 @@ class AppRepository(private val context: Context) {
             withStorageLock {
                 val (activeId, profiles) = loadProfiles()
                 val existing = existingId?.let { eid -> profiles.firstOrNull { it.id == eid } }
+                if (requireExisting && existing == null) {
+                    throw IllegalStateException("Profile no longer exists")
+                }
+                if (expectedUrl != null && existing != null && existing.url != expectedUrl) {
+                    throw IllegalStateException("Profile URL changed during refresh")
+                }
                 val id = existing?.id ?: UUID.randomUUID().toString()
                 val resolvedName = customName?.trim()?.takeIf { it.isNotBlank() }
                     ?: existing?.name
@@ -893,8 +901,8 @@ class AppRepository(private val context: Context) {
                 val item = buildProfileFromMetadata(
                     id = id,
                     resolvedName = resolvedName,
-                    cleanUrl = cleanUrl,
-                    sendHwid = sendHwid,
+                    cleanUrl = if (expectedUrl != null && existing != null) existing.url ?: cleanUrl else cleanUrl,
+                    sendHwid = if (expectedUrl != null && existing != null) existing.sendHwid else sendHwid,
                     meta = meta,
                     headerLogo = headerLogo,
                     headerBackground = headerBackground,

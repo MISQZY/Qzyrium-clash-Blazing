@@ -16,7 +16,6 @@ import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
-import com.qzyrium.vpn.vpn.QzyriumVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -34,7 +33,7 @@ internal fun QzyriumViewModel.performSelectThemeId(themeId: String) {
             customPack?.mode.equals("light", ignoreCase = true) -> ThemePreference.LIGHT
             else -> ThemePreference.DARK
         }
-        it.copy(theme = pref, activeThemeId = themeId)
+        it.copy(theme = pref, activeThemeId = themeId, useDynamicTheme = false)
     }
 }
 
@@ -45,7 +44,7 @@ internal fun QzyriumViewModel.performSelectAppIcon(iconId: String) {
         val ok = AppIconManager.applyIcon(getApplication(), style.id)
         if (ok) {
             updateSettings { it.copy(appIcon = style.id) }
-            val iconLabel = if (isRu()) style.labelRu else style.labelEn
+            val iconLabel = str(style.labelRes)
             showToast(
                 str(R.string.vm_settings_icon_changed_to_your_launcher_will, iconLabel),
             )
@@ -125,6 +124,16 @@ internal fun QzyriumViewModel.performImportCustomThemeJson(rawJson: String) {
     }
 }
 
+internal fun resolveSettingsAfterDeletingCustomTheme(
+    settings: AppSettings,
+    deletedThemeId: String,
+): AppSettings {
+    if (settings.activeThemeId != deletedThemeId) return settings
+    // Preserve `useDynamicTheme` so deleting a dormant custom theme while Material You is active
+    // does not unexpectedly disable Material You.
+    return settings.copy(theme = ThemePreference.DARK, activeThemeId = "dark")
+}
+
 internal fun QzyriumViewModel.performDeleteCustomTheme(id: String) {
     viewModelScope.launch(Dispatchers.IO) {
         repository.deleteCustomTheme(id)
@@ -132,7 +141,7 @@ internal fun QzyriumViewModel.performDeleteCustomTheme(id: String) {
         val resetActive = _uiState.value.settings.activeThemeId == id
         _uiState.update { it.copy(customThemes = all) }
         if (resetActive) {
-            selectThemeId("dark")
+            updateSettings { resolveSettingsAfterDeletingCustomTheme(it, id) }
         }
         showToast(str(R.string.vm_settings_theme_deleted))
     }
@@ -234,47 +243,51 @@ internal suspend fun QzyriumViewModel.performExportBackupJsonAsync(password: Str
 internal fun QzyriumViewModel.performImportBackupJson(raw: String, password: String? = null) {
     viewModelScope.launch(Dispatchers.IO) {
         settingsPersistMutex.withLock {
-            repository.importBackupJson(raw, password).onSuccess { count ->
-                val loadedSettings = repository.loadSettings()
-                val actualIcon = AppIconManager.currentActiveIconId(getApplication())
-                val customThemes = repository.loadCustomThemes()
-                val themeExists = loadedSettings.activeThemeId.lowercase() in setOf("dark", "light", "system") ||
-                    customThemes.any { it.id == loadedSettings.activeThemeId }
-                val settings = loadedSettings.copy(
-                    appIcon = actualIcon,
-                    activeThemeId = if (themeExists) loadedSettings.activeThemeId else "dark",
-                )
-                if (settings != loadedSettings) {
-                    repository.saveSettings(settings)
+            profileMutationMutex.withLock {
+                rulesPersistMutex.withLock {
+                    repository.importBackupJson(raw, password).onSuccess { count ->
+                        val loadedSettings = repository.loadSettings()
+                        val actualIcon = AppIconManager.currentActiveIconId(getApplication())
+                        val customThemes = repository.loadCustomThemes()
+                        val themeExists = loadedSettings.activeThemeId.lowercase() in setOf("dark", "light", "system") ||
+                            customThemes.any { it.id == loadedSettings.activeThemeId }
+                        val settings = loadedSettings.copy(
+                            appIcon = actualIcon,
+                            activeThemeId = if (themeExists) loadedSettings.activeThemeId else "dark",
+                        )
+                        if (settings != loadedSettings) {
+                            repository.saveSettings(settings)
+                        }
+                        settingsCoalescer.markExternallyPersisted()
+                        invalidateProfileYamlCache(clearGlobeSignature = true)
+                        val (activeId, profiles) = repository.loadProfiles()
+                        if (!_uiState.value.vpn.state.isActive) {
+                            apiClient.port = settings.controllerPort
+                        }
+                        val restoredCtx = localizedContext(getApplication(), settings.language)
+                        val restoredMsg = restoredCtx.resources.getQuantityString(
+                            R.plurals.backup_restored_profiles,
+                            count,
+                            count,
+                        )
+                        clearLiveBackgroundBlur()
+                        _uiState.update {
+                            it.copy(
+                                settings = settings,
+                                customThemes = customThemes,
+                                profiles = profiles,
+                                activeProfileId = activeId,
+                                toastMessage = restoredMsg,
+                            )
+                        }
+                        reloadVpnOrRefreshOffline(stopIfNoActiveProfile = true, activeProfileId = activeId)
+                        QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
+                    }.onFailure { err ->
+                        val isRu = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
+                        val localized = err.message?.let { NativeCore.localizeCoreError(it, isRu) }
+                        showToast(localized ?: str(R.string.vm_settings_backup_restore_failed))
+                    }
                 }
-                settingsCoalescer.markExternallyPersisted()
-                invalidateProfileYamlCache(clearGlobeSignature = true)
-                val (activeId, profiles) = repository.loadProfiles()
-                if (!_uiState.value.vpn.state.isActive) {
-                    apiClient.port = settings.controllerPort
-                }
-                val restoredCtx = localizedContext(getApplication(), settings.language)
-                val restoredMsg = restoredCtx.resources.getQuantityString(
-                    R.plurals.backup_restored_profiles,
-                    count,
-                    count,
-                )
-                clearLiveBackgroundBlur()
-                _uiState.update {
-                    it.copy(
-                        settings = settings,
-                        customThemes = customThemes,
-                        profiles = profiles,
-                        activeProfileId = activeId,
-                        toastMessage = restoredMsg,
-                    )
-                }
-                reloadVpnOrRefreshOffline(stopIfNoActiveProfile = true, activeProfileId = activeId)
-                QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
-            }.onFailure { err ->
-                val isRu = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
-                val localized = err.message?.let { NativeCore.localizeCoreError(it, isRu) }
-                showToast(localized ?: str(R.string.vm_settings_backup_restore_failed))
             }
         }
     }

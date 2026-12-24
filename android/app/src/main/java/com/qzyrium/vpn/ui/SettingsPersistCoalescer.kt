@@ -1,10 +1,13 @@
 package com.qzyrium.vpn.ui
 
 import com.qzyrium.vpn.data.AppSettings
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +27,8 @@ internal class SettingsPersistCoalescer(
     private val isVpnActive: () -> Boolean,
     private val reloadVpn: () -> Unit,
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val fallbackScope: CoroutineScope? = null,
 ) {
     companion object {
         const val DEFAULT_DEBOUNCE_MS = 450L
@@ -31,6 +36,7 @@ internal class SettingsPersistCoalescer(
 
     private val lock = Any()
     private val versionCounter = AtomicLong(0L)
+    @Volatile
     private var lastPersistedVersion: Long = 0L
     private var pendingReloadVersion: Long = 0L
     private var reloadJob: Job? = null
@@ -56,15 +62,17 @@ internal class SettingsPersistCoalescer(
     }
 
     fun flushPendingReloadNow() {
-        val hasPending = synchronized(lock) {
+        val hasPendingReload = synchronized(lock) {
             reloadJob?.cancel()
             reloadJob = null
             pendingReloadVersion > 0L
         }
-        if (!hasPending) return
-        scope.launch {
+        val hasPendingWrite = versionCounter.get() > lastPersistedVersion
+        if (!hasPendingReload && !hasPendingWrite) return
+        val targetScope = if (scope.isActive) scope else (fallbackScope ?: return)
+        targetScope.launch {
             withContext(NonCancellable) {
-                flushPendingReloadInternal(consumeImmediately = true)
+                flushPendingReloadInternal(consumeImmediately = hasPendingReload)
             }
         }
     }
@@ -89,7 +97,7 @@ internal class SettingsPersistCoalescer(
             if (targetVersion > lastPersistedVersion) {
                 val latestVersion = versionCounter.get()
                 val snapshot = latestSettings()
-                saveLatest(snapshot)
+                withContext(ioDispatcher) { saveLatest(snapshot) }
                 lastPersistedVersion = latestVersion
             }
         }
@@ -100,7 +108,8 @@ internal class SettingsPersistCoalescer(
         persistMutex.withLock {
             val latestVersion = versionCounter.get()
             if (latestVersion > lastPersistedVersion) {
-                saveLatest(latestSettings())
+                val snapshot = latestSettings()
+                withContext(ioDispatcher) { saveLatest(snapshot) }
                 lastPersistedVersion = latestVersion
             }
         }

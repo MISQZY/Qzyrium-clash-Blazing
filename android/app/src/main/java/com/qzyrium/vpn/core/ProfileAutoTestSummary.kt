@@ -13,7 +13,7 @@ data class ProfileAutoTestSummary(
  * and minimum check interval) without extracting or retaining node names, servers, or secrets.
  */
 object ProfileAutoTestInspector {
-    private val AUTO_TYPES = setOf("url-test", "fallback", "load-balance")
+    private val AUTO_TYPES = setOf("url-test", "fallback", "load-balance", "smart")
 
     fun inspectRenderedYaml(renderedYaml: String): ProfileAutoTestSummary {
         if (renderedYaml.isBlank()) return ProfileAutoTestSummary()

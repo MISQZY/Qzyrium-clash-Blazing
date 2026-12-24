@@ -1,11 +1,9 @@
 package com.qzyrium.vpn
 
-import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.VisualRuleItem
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class AppUpdateCheckDto(
@@ -90,13 +88,6 @@ data class ClassifiedServiceCheckDto(
 internal data class VisualRulesResultDto(
     val ok: Boolean = false,
     val rules: List<VisualRuleItem>? = null,
-    val error: String? = null,
-)
-
-@Serializable
-internal data class CustomRulesResultDto(
-    val ok: Boolean = false,
-    val rules: List<CustomRuleItem>? = null,
     val error: String? = null,
 )
 
@@ -253,19 +244,5 @@ data class SubscriptionFetchResultDto(
     val yaml: String? = null,
     val metadata: SubscriptionMetadataDto? = null,
     val securityPolicy: Boolean = false,
-    val error: String? = null,
-)
-
-@Serializable
-data class PathResultDto(
-    val ok: Boolean = false,
-    val path: String? = null,
-    val error: String? = null,
-)
-
-@Serializable
-data class SettingsSanitizeResultDto(
-    val ok: Boolean = false,
-    val settings: JsonObject? = null,
     val error: String? = null,
 )

@@ -283,20 +283,54 @@ internal fun QzyriumViewModel.saveRulesAsync(profileId: String, updated: List<Cu
                 .firstOrNull { it.id == profileId }
                 ?.customRules
                 ?: updated
-            val (activeId, profiles) = repository.saveCustomRules(profileId, latestRules)
-            if (version == counter.get()) {
-                _uiState.update { cur ->
-                    // Merge persisted rules for this profile without overwriting concurrent edits on other profiles.
-                    val mergedProfiles = cur.profiles.map { p ->
-                        if (p.id == profileId) {
-                            profiles.firstOrNull { it.id == profileId } ?: p.copy(customRules = latestRules)
-                        } else {
-                            p
-                        }
-                    }
-                    cur.copy(activeProfileId = activeId, profiles = mergedProfiles)
+            val (_, profiles) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                repository.saveCustomRules(profileId, latestRules)
+            }
+            var appliedLatest = false
+            _uiState.update { cur ->
+                if (version != counter.get()) {
+                    appliedLatest = false
+                    return@update cur
                 }
-                if (_uiState.value.vpn.state.isActive && _uiState.value.activeProfileId == profileId) {
+                appliedLatest = true
+                // Merge persisted rules for this profile without overwriting activeProfileId or other profiles.
+                val mergedProfiles = cur.profiles.map { p ->
+                    if (p.id == profileId) {
+                        profiles.firstOrNull { it.id == profileId } ?: p.copy(customRules = latestRules)
+                    } else {
+                        p
+                    }
+                }
+                cur.copy(profiles = mergedProfiles)
+            }
+            if (appliedLatest && _uiState.value.vpn.state.isActive && _uiState.value.activeProfileId == profileId) {
+                var reloadImmediately = false
+                synchronized(rulesReloadLock) {
+                    rulesReloadJob?.cancel()
+                    if (viewModelScope.isActive) {
+                        pendingRulesReloadProfileId = profileId
+                        rulesReloadJob = viewModelScope.launch {
+                            kotlinx.coroutines.delay(350L)
+                            val shouldReload = synchronized(rulesReloadLock) {
+                                val target = pendingRulesReloadProfileId
+                                pendingRulesReloadProfileId = null
+                                rulesReloadJob = null
+                                target == profileId
+                            }
+                            if (shouldReload &&
+                                _uiState.value.vpn.state.isActive &&
+                                _uiState.value.activeProfileId == profileId
+                            ) {
+                                QzyriumVpnService.reloadVpn(getApplication())
+                            }
+                        }
+                    } else {
+                        rulesReloadJob = null
+                        pendingRulesReloadProfileId = null
+                        reloadImmediately = true
+                    }
+                }
+                if (reloadImmediately) {
                     QzyriumVpnService.reloadVpn(getApplication())
                 }
             }
@@ -310,7 +344,7 @@ internal fun QzyriumViewModel.performRefreshLiveRules() {
     liveRulesJob = viewModelScope.launch {
         val rules = apiClient.getRules()
         if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-            _uiState.update { it.copy(liveRules = rules) }
+            _liveRules.value = rules
         }
     }
 }
