@@ -17,7 +17,6 @@
   <a href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"><img src="https://img.shields.io/badge/Linux-x64-E95420?style=for-the-badge" alt="Linux x64"></a>
   <a href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"><img src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge" alt="Android 7.0+"></a>
   <a href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"><img src="https://img.shields.io/badge/Android_TV-Leanback-1A73E8?style=for-the-badge" alt="Android TV"></a>
-  <a href="#-android-android-tv--ios"><img src="https://img.shields.io/badge/iOS-FFI%20%2F%20Swift_(WIP)-555555?style=for-the-badge" alt="iOS FFI/Swift"></a>
 
   <h1>Qzyrium-clash Blazing – Native Mihomo Client Under Your Control!</h1>
 
@@ -31,7 +30,7 @@
 
 ## What Is Qzyrium-clash Blazing?
 
-**Qzyrium-clash Blazing** is a cross-platform, native **Mihomo (Clash.Meta)** client built on a single shared Rust engine (`qzyrium-core`). On desktop it renders a GPU-accelerated **Rust + GPUI** interface with zero Electron or WebView overhead; on mobile it ships a **Kotlin + Jetpack Compose** APK adaptive for Android phones, tablets, and Android TV (plus an iOS Swift `NetworkExtension` bridge in progress).
+**Qzyrium-clash Blazing** is a cross-platform, native **Mihomo (Clash.Meta)** client built on a single shared Rust engine (`qzyrium-core`). On desktop it renders a GPU-accelerated **Rust + GPUI** interface with zero Electron or WebView overhead; on mobile it ships a **Kotlin + Jetpack Compose** APK adaptive for Android phones, tablets, and Android TV.
 
 It is the next-generation native successor to the Electron-based [Qzyrium-clash Classic](https://github.com/MISQZY/Qzyrium-clash) — keeping clean defaults for quick setup while giving power users deep control over routing, rules, TUN networking, DNS, themes, and cores.
 
@@ -40,7 +39,7 @@ It is the next-generation native successor to the Electron-based [Qzyrium-clash 
 | Feature | Qzyrium-clash Blazing | Typical Electron / WebView client |
 |---|:---:|:---:|
 | Native GPU-accelerated Rust + GPUI desktop UI (zero Chromium/WebView) | ✅ | ❌ (bundled browser runtime) |
-| Single shared Rust core (`qzyrium-core`) for Desktop, Android, Android TV & iOS FFI | ✅ | ❌ (separate codebases) |
+| Single shared Rust core (`qzyrium-core`) for Desktop, Android & Android TV | ✅ | ❌ (separate codebases) |
 | Privileged Windows TUN helper service (`QzyriumTunService`) — TUN without elevating the UI | ✅ | ⚠️ (often requires admin UI) |
 | Dual non-root Android TUN engine: Direct Mihomo TUN FD (`mixed`/`system`/`gvisor`) + automatic `hev-socks5-tunnel` fallback | ✅ | ❌ |
 | Adaptive single APK for Phones, Tablets & Android TV (Leanback D-Pad + Wi-Fi Web Import) | ✅ | ❌ (separate or phone-only UI) |
@@ -66,7 +65,6 @@ It is the next-generation native successor to the Electron-based [Qzyrium-clash 
 | **macOS** | x64 / arm64 | `.dmg` disk image (`Qzyrium - Clash (Blaze).app`, ad-hoc signed) |
 | **Linux** *(experimental)* | x64 (X11 / Wayland) | `AppImage`, `.deb`, `.rpm`, `.tar.gz` |
 | **Android & Android TV** | Android 7.0+ (API 24) | Signed per-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) & `universal` APKs (v2 + v3 signing) |
-| **iOS** *(WIP)* | macOS + Xcode 15+ | `QzyriumCore.xcframework` + Swift `NetworkExtension` bridge |
 
 ---
 
@@ -88,9 +86,8 @@ It is the next-generation native successor to the Electron-based [Qzyrium-clash 
 | **[`crates/qzyrium-service`](crates/qzyrium-service/Cargo.toml)** | Privileged Windows TUN helper service (`QzyriumTunService`) managing elevated Mihomo execution over Named Pipe IPC with owner SID ACLs, revision checks, and SHA-256 binary verification |
 | **[`crates/qzyrium-gpui`](crates/qzyrium-gpui/Cargo.toml)** | Native GPU-accelerated GPUI desktop interface (`gpui-pre` + `gpui-component`), 3D interactive globe, OKLCH light/dark/custom themes, `en`/`ru` + custom localization packs, YAML/Diff editors, onboarding tour & What's New |
 | **[`crates/qzyrium-desktop`](crates/qzyrium-desktop/Cargo.toml)** | Desktop OS host: Mihomo sidecar supervisor & Windows Job Objects, crash-safe System Proxy & local PAC HTTP server, UAC elevation handoff, single-instance guard, URI deep links, global hotkeys, autostart, native tray + compact GPUI tray popup, file logger, and portable self-updater |
-| **[`crates/qzyrium-mobile`](crates/qzyrium-mobile/Cargo.toml)** | Native FFI & JNI bridge (`cdylib`, `staticlib`, `rlib`) exposing `qzyrium-core` with panic-unwinding guards (`mobile-release` profile) for Android (`libqzyrium_mobile.so`) and iOS (`QzyriumCore.xcframework`) |
+| **[`crates/qzyrium-mobile`](crates/qzyrium-mobile/Cargo.toml)** | Native JNI bridge (`cdylib`, `rlib`) exposing `qzyrium-core` with panic-unwinding guards (`mobile-release` profile) for Android (`libqzyrium_mobile.so`) |
 | **[`android/`](android/app/build.gradle.kts)** | Adaptive Kotlin + Jetpack Compose (Material 3) app for Android phones, tablets, and Android TV (Leanback D-Pad), hosting `QzyriumVpnService`, Direct Mihomo TUN FD / `hev-socks5-tunnel`, CameraX + ZXing QR scanner, and TV Wi-Fi Web Import |
-| **`ios/`** | Swift `NetworkExtension` bridge (`PacketTunnelProvider.swift`, `QzyriumNativeBridge.swift`) consuming `QzyriumCore.xcframework` |
 
 ---
 
@@ -130,7 +127,7 @@ It is the next-generation native successor to the Electron-based [Qzyrium-clash 
 - **Crash-Safe System Proxy & PAC**: Manages system proxy and local PAC HTTP server on **Windows** (WinINet), **macOS** (`networksetup`), and **Linux** (GNOME `gsettings` / KDE `kwriteconfig`). A PID-owned recovery journal ensures the original proxy is restored cleanly without clobbering changes made by other apps or users.
 - **Pluggable Core Channels**: Switch between **Mihomo Stable** (`MetaCubeX/mihomo`), **Mihomo Alpha**, **Prizrak-Core** (`legiz-ru/Prizrak-Core`), any **Custom GitHub repo** (`owner/repo`), or a **Local** user-imported binary. Downloads prefer universal compatible builds and verify SHA-256 digests against release checksums or [`scripts/resources.lock.json`](scripts/resources.lock.json).
 
-## 📱 Android, Android TV & iOS
+## 📱 Android & Android TV
 
 ### Android & Android TV (`android/`)
 - **One adaptive APK for every screen**:
@@ -142,9 +139,6 @@ It is the next-generation native successor to the Electron-based [Qzyrium-clash 
   - **Automatic fallback**: Seamlessly falls back to **`hev-socks5-tunnel`** if Direct TUN cannot initialize.
 - **Mobile Power Hardening**: Explicit Doze state tracking, mobile-optimized Mihomo config (disabled QUIC sniffing / reduced bbolt writes / tuned Go GC), coalesced reloads, bounded delay tests, and idle tile/updater gating.
 - **Everyday Utilities**: Per-app **Split Tunneling**, Quick Settings Tile, Home Screen Widget, boot receiver, pure open-source **CameraX + ZXing** QR scanner (zero Google Play Services), and **7 selectable launcher icons** (`Dark`, `Light`, `Mono Dark`, `Mono Light`, `Sapphire`, `Amethyst`, `Crimson`).
-
-### iOS (`ios/`)
-- Static Rust library packaged as `QzyriumCore.xcframework` (arm64 device + arm64/x86_64 simulator) via [`scripts/build-ios.sh`](scripts/build-ios.sh), consumed by Swift `PacketTunnelProvider` / `QzyriumNativeBridge` *(work in progress)*.
 
 ## 🔐 Encrypted Backups & Security
 
@@ -182,14 +176,6 @@ Requires JDK 17+, Android SDK (API 35), Android NDK, `cargo-ndk`, Go 1.26 (for `
 
 ```bash
 python scripts/build-android.py --release --test --lint --fetch-deps --build-mihomo-cmfa --abis arm64-v8a armeabi-v7a x86_64
-```
-
-### iOS (`QzyriumCore.xcframework`)
-
-Requires macOS with Xcode 15+ and Rust iOS targets:
-
-```bash
-./scripts/build-ios.sh
 ```
 
 ---

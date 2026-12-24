@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 832" width="1160" height="832" role="img" aria-labelledby="title desc">
   <title id="title">Qzyrium-clash Blazing — System Architecture (Light)</title>
-  <desc id="desc">Four-layer architecture diagram showing GPUI Desktop UI, Android/Android TV Jetpack Compose, and iOS Swift NetworkExtension connected via OS hosts and FFI/JNI bridges to the shared qzyrium-core Rust engine and Mihomo/Prizrak-Core runtime.</desc>
+  <desc id="desc">Four-layer architecture diagram showing GPUI Desktop UI and Android/Android TV Jetpack Compose connected via OS hosts and Android JNI bridge to the shared qzyrium-core Rust engine and Mihomo/Prizrak-Core runtime.</desc>
 
   <defs>
     <style>
@@ -58,8 +58,7 @@
     </marker>
 
     <clipPath id="card1AClip"><rect x="36" y="62" width="440" height="130" rx="10"/></clipPath>
-    <clipPath id="card1BClip"><rect x="500" y="62" width="412" height="130" rx="10"/></clipPath>
-    <clipPath id="card1CClip"><rect x="936" y="62" width="188" height="130" rx="10"/></clipPath>
+    <clipPath id="card1BClip"><rect x="500" y="62" width="624" height="130" rx="10"/></clipPath>
     <clipPath id="coreClip"><rect x="36" y="444" width="1088" height="204" rx="12"/></clipPath>
   </defs>
 
@@ -99,32 +98,17 @@
 
   <!-- Card 1B: android/ -->
   <g filter="url(#cardShadowLight)">
-    <rect x="500" y="62" width="412" height="130" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+    <rect x="500" y="62" width="624" height="130" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
     <g clip-path="url(#card1BClip)">
-      <rect x="500" y="62" width="412" height="4" fill="#0284c7"/>
+      <rect x="500" y="62" width="624" height="4" fill="#0284c7"/>
     </g>
     <text x="518" y="88" class="mono card-title">android/</text>
-    <rect x="748" y="73" width="148" height="20" rx="10" fill="#0284c7" fill-opacity="0.1" stroke="#0284c7" stroke-opacity="0.35" stroke-width="1"/>
-    <text x="822" y="87" text-anchor="middle" class="sans pill-text" fill="#0369a1">Android &amp; Android TV</text>
-    <line x1="518" y1="101" x2="894" y2="101" stroke="#d8dee4" stroke-width="1"/>
+    <rect x="960" y="73" width="148" height="20" rx="10" fill="#0284c7" fill-opacity="0.1" stroke="#0284c7" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="1034" y="87" text-anchor="middle" class="sans pill-text" fill="#0369a1">Android &amp; Android TV</text>
+    <line x1="518" y1="101" x2="1106" y2="101" stroke="#d8dee4" stroke-width="1"/>
     <text x="518" y="123" class="sans body">Kotlin + Jetpack Compose (Material 3)</text>
     <text x="518" y="146" class="sans body">Adaptive Phone / Tablet / Leanback TV + Wi-Fi Web Import</text>
     <text x="518" y="170" class="sans body-sm">3D Globe · CameraX + ZXing QR · Split Tunnel · Tile · Widget</text>
-  </g>
-
-  <!-- Card 1C: ios/ -->
-  <g filter="url(#cardShadowLight)">
-    <rect x="936" y="62" width="188" height="130" rx="10" fill="#f6f8fa" stroke="#9aa5b1" stroke-width="1.2" stroke-dasharray="5 3"/>
-    <g clip-path="url(#card1CClip)">
-      <rect x="936" y="62" width="188" height="4" fill="#0284c7" fill-opacity="0.5"/>
-    </g>
-    <text x="952" y="88" class="mono card-title">ios/</text>
-    <rect x="1062" y="73" width="46" height="20" rx="10" fill="#0284c7" fill-opacity="0.09" stroke="#0284c7" stroke-opacity="0.3" stroke-width="1"/>
-    <text x="1085" y="87" text-anchor="middle" class="sans pill-text" fill="#0369a1">WIP</text>
-    <line x1="952" y1="101" x2="1108" y2="101" stroke="#d8dee4" stroke-width="1"/>
-    <text x="952" y="123" class="sans body">Swift NetworkExtension</text>
-    <text x="952" y="146" class="sans body">PacketTunnelProvider</text>
-    <text x="952" y="170" class="sans body-sm">QzyriumNativeBridge</text>
   </g>
 
   <!-- ==================== ARROWS: ROW 1 <-> ROW 2 ==================== -->
@@ -134,14 +118,9 @@
   <text x="184" y="223" text-anchor="middle" class="sans arrow-label" fill="#047857">Window / Tray</text>
 
   <!-- Android -> Mobile -->
-  <line x1="770" y1="192" x2="770" y2="243" stroke="#0284c7" stroke-width="1.6" marker-end="url(#arrowSkyEnd)"/>
-  <rect x="746" y="208" width="48" height="19" rx="9.5" fill="#ffffff" stroke="#0284c7" stroke-opacity="0.45" stroke-width="1"/>
-  <text x="770" y="221" text-anchor="middle" class="mono arrow-label" fill="#0369a1">JNI</text>
-
-  <!-- iOS -> Mobile -->
-  <line x1="1030" y1="192" x2="1030" y2="243" stroke="#0284c7" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrowSkyEnd)"/>
-  <rect x="1001" y="208" width="58" height="19" rx="9.5" fill="#ffffff" stroke="#0284c7" stroke-opacity="0.45" stroke-width="1"/>
-  <text x="1030" y="221" text-anchor="middle" class="mono arrow-label" fill="#0369a1">C-ABI</text>
+  <line x1="914" y1="192" x2="914" y2="243" stroke="#0284c7" stroke-width="1.6" marker-end="url(#arrowSkyEnd)"/>
+  <rect x="890" y="208" width="48" height="19" rx="9.5" fill="#ffffff" stroke="#0284c7" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="914" y="221" text-anchor="middle" class="mono arrow-label" fill="#0369a1">JNI</text>
 
   <!-- ==================== ROW 2: OS HOSTS & NATIVE BRIDGES ==================== -->
   <!-- Card 2A: qzyrium-desktop -->
@@ -180,12 +159,12 @@
     <rect x="704" y="248" width="420" height="140" rx="10" fill="#f6f8fa" stroke="#0284c7" stroke-opacity="0.55" stroke-width="1.3"/>
     <text x="720" y="274" class="mono card-title">qzyrium-mobile</text>
     <rect x="990" y="259" width="118" height="20" rx="10" fill="#0284c7" fill-opacity="0.1" stroke="#0284c7" stroke-opacity="0.35" stroke-width="1"/>
-    <text x="1049" y="273" text-anchor="middle" class="sans pill-text" fill="#0369a1">FFI / JNI Bridge</text>
+    <text x="1049" y="273" text-anchor="middle" class="sans pill-text" fill="#0369a1">Android JNI Bridge</text>
     <line x1="720" y1="287" x2="1108" y2="287" stroke="#d8dee4" stroke-width="1"/>
     <text x="720" y="308" class="sans body">• Android JNI (libqzyrium_mobile.so via cargo-ndk)</text>
     <text x="720" y="329" class="sans body">• QzyriumVpnService: Direct Mihomo TUN FD (mixed/system/gvisor)</text>
     <text x="720" y="350" class="sans body">• Automatic hev-socks5-tunnel Fallback + Power Hardening</text>
-    <text x="720" y="371" class="sans body">• iOS Static Lib (QzyriumCore.xcframework C-ABI)</text>
+    <text x="720" y="371" class="sans body">• Panic-Unwinding JNI Guards (mobile-release profile)</text>
   </g>
 
   <!-- ==================== ARROWS: ROW 2 -> ROW 3 ==================== -->

@@ -68,10 +68,6 @@ jobs:
         with:
           shared-key: ci-checks-macos
       - run: cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings
-      - name: Check iOS C header and Swift syntax
-        run: |
-          clang -fsyntax-only -Wall -Werror crates/qzyrium-mobile/include/qzyrium_mobile.h
-          swiftc -parse ios/QzyriumNativeBridge.swift ios/PacketTunnelProvider.swift
 
   functional:
     name: Tests and runtime (${{ matrix.os }})

@@ -17,7 +17,6 @@
   <a href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"><img src="https://img.shields.io/badge/Linux-x64-E95420?style=for-the-badge" alt="Linux x64"></a>
   <a href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"><img src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge" alt="Android 7.0+"></a>
   <a href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"><img src="https://img.shields.io/badge/Android_TV-Leanback-1A73E8?style=for-the-badge" alt="Android TV"></a>
-  <a href="#-android-android-tv--ios"><img src="https://img.shields.io/badge/iOS-FFI%20%2F%20Swift_(WIP)-555555?style=for-the-badge" alt="iOS FFI/Swift"></a>
 
   <h1>Qzyrium-clash Blazing – Нативный клиент Mihomo под вашим контролем!</h1>
 
@@ -31,7 +30,7 @@
 
 ## Что такое Qzyrium-clash Blazing?
 
-**Qzyrium-clash Blazing** – это кроссплатформенный нативный клиент для **Mihomo (Clash.Meta)**, построенный вокруг единого общего ядра на Rust (`qzyrium-core`). На десктопе работает интерфейс с аппаратным GPU-ускорением на **Rust + GPUI** без Electron и WebView; на мобильных устройствах – единый адаптивный APK на **Kotlin + Jetpack Compose** для смартфонов, планшетов и Android TV (а также мост iOS Swift `NetworkExtension` в разработке).
+**Qzyrium-clash Blazing** – это кроссплатформенный нативный клиент для **Mihomo (Clash.Meta)**, построенный вокруг единого общего ядра на Rust (`qzyrium-core`). На десктопе работает интерфейс с аппаратным GPU-ускорением на **Rust + GPUI** без Electron и WebView; на мобильных устройствах – единый адаптивный APK на **Kotlin + Jetpack Compose** для смартфонов, планшетов и Android TV.
 
 Это нативный преемник Electron-версии [Qzyrium-clash Classic](https://github.com/MISQZY/Qzyrium-clash) – удобные настройки по умолчанию для быстрого старта и глубокий контроль над маршрутизацией, правилами, TUN, DNS, темами и ядрами для продвинутых пользователей.
 
@@ -40,7 +39,7 @@
 | Возможность | Qzyrium-clash Blazing | Типичный Electron / WebView клиент |
 |---|:---:|:---:|
 | Нативный GPU-ускоренный UI на Rust + GPUI (без Chromium / WebView) | ✅ | ❌ (встроенный браузерный движок) |
-| Единое общее ядро (`qzyrium-core`) для Desktop, Android, Android TV и iOS FFI | ✅ | ❌ (разные кодовые базы) |
+| Единое общее ядро (`qzyrium-core`) для Desktop, Android и Android TV | ✅ | ❌ (разные кодовые базы) |
 | Привилегированная служба Windows TUN (`QzyriumTunService`) – TUN без запуска UI от администратора | ✅ | ⚠️ (часто нужен UI с правами админа) |
 | Двойной non-root TUN-движок на Android: прямой Mihomo TUN FD (`mixed`/`system`/`gvisor`) + авто-fallback на `hev-socks5-tunnel` | ✅ | ❌ |
 | Один адаптивный APK для смартфонов, планшетов и Android TV (Leanback D-Pad + Wi-Fi Web Import) | ✅ | ❌ (отдельный или только телефонный UI) |
@@ -66,7 +65,6 @@
 | **macOS** | x64 / arm64 | Образ диска `.dmg` (`Qzyrium - Clash (Blaze).app`, ad-hoc подпись) |
 | **Linux** *(экспериментально)* | x64 (X11 / Wayland) | `AppImage`, `.deb`, `.rpm`, `.tar.gz` |
 | **Android и Android TV** | Android 7.0+ (API 24) | Подписанные APK под ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) и `universal` (подпись v2 + v3) |
-| **iOS** *(WIP)* | macOS + Xcode 15+ | `QzyriumCore.xcframework` + Swift `NetworkExtension` мост |
 
 ---
 
@@ -88,9 +86,8 @@
 | **[`crates/qzyrium-service`](crates/qzyrium-service/Cargo.toml)** | Привилегированная служба Windows TUN (`QzyriumTunService`), запускающая Mihomo по Named Pipe IPC с проверкой ACL по SID владельца, ревизии и SHA-256 бинарника |
 | **[`crates/qzyrium-gpui`](crates/qzyrium-gpui/Cargo.toml)** | Нативный GPU-ускоренный интерфейс GPUI (`gpui-pre` + `gpui-component`), интерактивный 3D-глобус, светлая/тёмная/пользовательские OKLCH-темы, локализация `en`/`ru` + пользовательские пакеты, YAML/Diff-редакторы, тур по интерфейсу и What's New |
 | **[`crates/qzyrium-desktop`](crates/qzyrium-desktop/Cargo.toml)** | Десктопный хост: супервизор Mihomo и Windows Job Objects, отказоустойчивый System Proxy и локальный PAC HTTP-сервер, передача прав UAC, защита от повторного запуска, глубокие ссылки, глобальные хоткеи, автозапуск, системный трей + компактное GPUI-окно трея, логгер и portable-обновлятор |
-| **[`crates/qzyrium-mobile`](crates/qzyrium-mobile/Cargo.toml)** | Нативный FFI и JNI-мост (`cdylib`, `staticlib`, `rlib`), открывающий `qzyrium-core` с защитой от паник (профиль `mobile-release`) для Android (`libqzyrium_mobile.so`) и iOS (`QzyriumCore.xcframework`) |
+| **[`crates/qzyrium-mobile`](crates/qzyrium-mobile/Cargo.toml)** | Нативный JNI-мост (`cdylib`, `rlib`), открывающий `qzyrium-core` с защитой от паник (профиль `mobile-release`) для Android (`libqzyrium_mobile.so`) |
 | **[`android/`](android/app/build.gradle.kts)** | Адаптивное приложение Kotlin + Jetpack Compose (Material 3) для смартфонов, планшетов и Android TV (Leanback D-Pad): `QzyriumVpnService`, прямой Mihomo TUN FD / `hev-socks5-tunnel`, QR-сканер CameraX + ZXing и веб-импорт для ТВ по Wi-Fi |
-| **`ios/`** | Swift `NetworkExtension` мост (`PacketTunnelProvider.swift`, `QzyriumNativeBridge.swift`), использующий `QzyriumCore.xcframework` |
 
 ---
 
@@ -130,7 +127,7 @@
 - **Отказоустойчивый System Proxy и PAC**: управление системным прокси и локальным PAC HTTP-сервером на **Windows** (WinINet), **macOS** (`networksetup`) и **Linux** (GNOME `gsettings` / KDE `kwriteconfig`). Журнал восстановления с привязкой к PID гарантирует возврат исходных настроек без перезаписи изменений других программ или пользователя.
 - **Переключаемые каналы ядер**: выбор между **Mihomo Stable** (`MetaCubeX/mihomo`), **Mihomo Alpha**, **Prizrak-Core** (`legiz-ru/Prizrak-Core`), произвольным **GitHub-репозиторием** (`owner/repo`) или **локальным** файлом. Загрузка предпочитает совместимые универсальные сборки и проверяет SHA-256 по контрольным суммам релизов или [`scripts/resources.lock.json`](scripts/resources.lock.json).
 
-## 📱 Android, Android TV и iOS
+## 📱 Android и Android TV
 
 ### Android и Android TV (`android/`)
 - **Один адаптивный APK для всех экранов**:
@@ -142,9 +139,6 @@
   - **Автоматический fallback**: прозрачный переход на **`hev-socks5-tunnel`**, если прямой TUN не удалось поднять.
 - **Оптимизация энергопотребления**: явное отслеживание режима Doze, энергосберегающая конфигурация Mihomo для мобильных (отключён QUIC sniffing, снижены записи bbolt, настроен Go GC), склейка перезагрузок, ограничение параллельных задержек и защита от лишних пробуждений тайла/обновлятора в простое.
 - **Повседневные инструменты**: раздельное туннелирование по приложениям (**Split Tunneling**), плитка быстрых настроек, виджет на рабочий стол, автозапуск при загрузке, открытый QR-сканер **CameraX + ZXing** (без Google Play Services) и **7 выбираемых иконок приложения** (`Тёмная`, `Светлая`, `Моно тёмная`, `Моно светлая`, `Сапфир`, `Аметист`, `Рубин`).
-
-### iOS (`ios/`)
-- Статическая библиотека Rust, упаковываемая в `QzyriumCore.xcframework` (arm64 устройство + arm64/x86_64 симулятор) скриптом [`scripts/build-ios.sh`](scripts/build-ios.sh), для Swift `PacketTunnelProvider` / `QzyriumNativeBridge` *(в разработке)*.
 
 ## 🔐 Шифрованные бэкапы и безопасность
 
@@ -182,14 +176,6 @@ cargo build --release --locked -p qzyrium-service --bin qzyrium-service
 
 ```bash
 python scripts/build-android.py --release --test --lint --fetch-deps --build-mihomo-cmfa --abis arm64-v8a armeabi-v7a x86_64
-```
-
-### iOS (`QzyriumCore.xcframework`)
-
-Требуется macOS с Xcode 15+ и установленными Rust-таргетами для iOS:
-
-```bash
-./scripts/build-ios.sh
 ```
 
 ---

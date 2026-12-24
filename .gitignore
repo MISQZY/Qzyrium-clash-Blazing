@@ -47,7 +47,7 @@ artifacts/
 *.log
 *.tsbuildinfo
 
-# Android / iOS build outputs & signing keys
+# Android build outputs & signing keys
 *.keystore
 *.jks
 android/.gradle/
@@ -57,4 +57,3 @@ android/build/
 android/app/build/
 android/app/src/main/jniLibs/
 android/app/src/main/assets/geo/
-ios/Frameworks/
