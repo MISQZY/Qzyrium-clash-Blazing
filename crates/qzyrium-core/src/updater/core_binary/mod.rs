@@ -4,7 +4,7 @@ mod sources;
 
 pub use sources::{
     is_valid_asset_prefix, is_valid_github_repo, is_valid_release_tag, normalize_core_channel,
-    resolve_core_source, resolve_core_source_from_settings,
+    resolve_core_source, resolve_core_source_from_settings, CoreChannel,
 };
 
 use super::http::{apply_mirror, github_json};
@@ -323,7 +323,8 @@ fn extract_matching_asset_from_url(parsed: &reqwest::Url, expected_prefix: &str)
         .unwrap_or_else(|_| raw_seg.to_string());
     let seg_lower = decoded_seg.to_ascii_lowercase();
     if seg_lower.starts_with(expected_prefix)
-        && (seg_lower.ends_with(".zip") || seg_lower.ends_with(".gz"))
+        && (seg_lower.ends_with(".zip")
+            || (seg_lower.ends_with(".gz") && !seg_lower.ends_with(".tar.gz")))
     {
         Some(decoded_seg)
     } else {
@@ -337,15 +338,11 @@ fn extract_core_asset_name(parsed: &reqwest::Url, asset_prefix: &str) -> Result<
     if let Some(name) = extract_matching_asset_from_url(parsed, &expected_prefix) {
         return Ok(name);
     }
-    for (k, v) in parsed.query_pairs() {
-        if k.eq_ignore_ascii_case("url") {
-            if let Ok(inner_url) = reqwest::Url::parse(v.trim()) {
-                if validate_external_url(&inner_url, false).is_ok() {
-                    if let Some(name) =
-                        extract_matching_asset_from_url(&inner_url, &expected_prefix)
-                    {
-                        return Ok(name);
-                    }
+    for (_, v) in parsed.query_pairs() {
+        if let Ok(inner_url) = reqwest::Url::parse(v.trim()) {
+            if validate_external_url(&inner_url, false).is_ok() {
+                if let Some(name) = extract_matching_asset_from_url(&inner_url, &expected_prefix) {
+                    return Ok(name);
                 }
             }
         }

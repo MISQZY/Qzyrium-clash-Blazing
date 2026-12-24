@@ -162,7 +162,9 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
 
-    let bytes: Vec<u8> = if let Some(rest) = trimmed.strip_prefix("data:image/") {
+    let trimmed_lower = trimmed.to_ascii_lowercase();
+    let bytes: Vec<u8> = if trimmed_lower.starts_with("data:image/") {
+        let rest = &trimmed["data:image/".len()..];
         let Some((_, b64)) = rest.split_once("base64,") else {
             bail!("Unsupported data:image URI");
         };
@@ -179,7 +181,7 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
             bail!("Inline profile logo exceeds 4 MiB limit");
         }
         decoded
-    } else if trimmed.starts_with("https://") {
+    } else if trimmed_lower.starts_with("https://") {
         let initial_url = Url::parse(trimmed).context("Invalid profile logo URL")?;
         let resp = fetch_external_safe(
             &initial_url,

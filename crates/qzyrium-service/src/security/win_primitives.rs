@@ -147,12 +147,31 @@ pub fn spawn_elevated_process(
     }
 }
 
+/// Convert a Windows `PSID` to its string form (e.g. `S-1-5-18`), freeing the Win32 buffer unconditionally.
+#[cfg(windows)]
+pub(crate) fn sid_to_string(sid: windows::Win32::Security::PSID) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+
+    if sid.0.is_null() {
+        return None;
+    }
+    let mut pwstr = PWSTR::null();
+    if unsafe { ConvertSidToStringSidW(sid, &mut pwstr) }.is_err() || pwstr.is_null() {
+        return None;
+    }
+    let out = unsafe { pwstr.to_string() }.ok();
+    unsafe {
+        let _ = LocalFree(HLOCAL(pwstr.0 as *mut _));
+    }
+    out
+}
+
 /// Return the current process token's user SID string (e.g. `S-1-5-21-...`).
 #[cfg(windows)]
 pub fn current_user_sid_string() -> Result<String> {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
-    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -179,11 +198,8 @@ pub fn current_user_sid_string() -> Result<String> {
         let _ = CloseHandle(token);
         res.context("GetTokenInformation(TokenUser) failed")?;
         let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut sid_ptr = PWSTR::null();
-        ConvertSidToStringSidW(token_user.User.Sid, &mut sid_ptr)
-            .context("ConvertSidToStringSidW failed")?;
-        let sid = sid_ptr.to_string().context("Invalid UTF-16 SID")?;
-        let _ = LocalFree(HLOCAL(sid_ptr.0 as *mut _));
+        let sid = sid_to_string(token_user.User.Sid)
+            .context("ConvertSidToStringSidW or UTF-16 SID conversion failed")?;
         if !super::is_valid_sid_string(&sid) {
             bail!("Unexpected SID format: {}", sid);
         }

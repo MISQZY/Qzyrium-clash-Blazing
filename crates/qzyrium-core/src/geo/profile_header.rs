@@ -57,7 +57,13 @@ pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
     if cleaned.trim().is_empty() {
         return CachedProfileHeader::default();
     }
-    let Ok(doc) = serde_yaml::from_str::<MinimalProfileDoc>(cleaned) else {
+    let Ok(val) = crate::config_builder::parse_yaml_top_keys_to_json(
+        cleaned,
+        &["mixed-port", "log-level", "proxies", "proxy-providers"],
+    ) else {
+        return CachedProfileHeader::default();
+    };
+    let Ok(doc) = serde_json::from_value::<MinimalProfileDoc>(val) else {
         return CachedProfileHeader::default();
     };
     let mut server_map = HashMap::with_capacity(doc.proxies.len());

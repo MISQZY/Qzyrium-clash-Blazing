@@ -1,8 +1,8 @@
 //! Platform-agnostic, host-testable mobile bridge backed by `qzyrium-core`.
 //!
-//! Both Android JNI ([`crate::android`]) and iOS/macOS C-ABI ([`crate::ios`])
-//! delegate to these functions so all parsing, validation, config rendering,
-//! and JSON serialization logic is shared and unit-testable on host platforms.
+//! Android JNI ([`crate::android`]) delegates to these functions so all parsing,
+//! validation, config rendering, and JSON serialization logic is shared and unit-testable
+//! on host platforms.
 
 mod config;
 mod globe;

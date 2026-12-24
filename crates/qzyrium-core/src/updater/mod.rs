@@ -14,11 +14,13 @@ pub use core_binary::download_and_install_core_for_source_with_proxy;
 pub use core_binary::{
     check_core_release_for_source_with_proxy, is_valid_asset_prefix, is_valid_github_repo,
     is_valid_release_tag, normalize_core_channel, resolve_core_source,
-    resolve_core_source_from_settings, CoreSourceSpec, DEFAULT_MIHOMO_REPO, PRIZRAK_CORE_REPO,
+    resolve_core_source_from_settings, CoreChannel, CoreSourceSpec, DEFAULT_MIHOMO_REPO,
+    PRIZRAK_CORE_REPO,
 };
 pub use geo::{
     download_geo_file, download_geo_file_with_proxy, download_geo_file_with_proxy_detailed,
     GeoDownloadOutcome, DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
+    MAX_GEO_FILE_BYTES,
 };
 pub use http::{apply_mirror, try_apply_mirror};
 pub use types::{AppReleaseTarget, AppUpdateStatus};
@@ -63,7 +65,6 @@ mod whats_new_tests {
             "0.1",
             "v1.2.3.4",
             "android-v0.7.0",
-            "ios-v0.1.0",
         ] {
             r.tag_name = tag.into();
             assert!(
@@ -80,11 +81,6 @@ mod whats_new_tests {
         r.tag_name = "android-v0.7.0".into();
         assert!(stable_release_for_target(&r, AppReleaseTarget::Android));
         assert!(!stable_release_for_target(&r, AppReleaseTarget::Desktop));
-        assert!(!stable_release_for_target(&r, AppReleaseTarget::Ios));
-
-        r.tag_name = "ios-v1.0.0".into();
-        assert!(stable_release_for_target(&r, AppReleaseTarget::Ios));
-        assert!(!stable_release_for_target(&r, AppReleaseTarget::Android));
     }
 
     #[test]
@@ -106,8 +102,6 @@ mod whats_new_tests {
             select_latest_release_for_target(&releases, AppReleaseTarget::Android).unwrap();
         assert_eq!(android_rel.tag_name, "android-v0.8.0");
         assert_eq!(android_ver, "0.8.0");
-
-        assert!(select_latest_release_for_target(&releases, AppReleaseTarget::Ios).is_none());
     }
 
     #[test]
@@ -140,9 +134,6 @@ mod whats_new_tests {
     <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/android-v0.2.0"/>
   </entry>
   <entry>
-    <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/ios-v1.0.0"/>
-  </entry>
-  <entry>
     <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/v0.1.0"/>
   </entry>
 </feed>"#;
@@ -155,10 +146,6 @@ mod whats_new_tests {
             select_latest_release_for_target(&releases, AppReleaseTarget::Android).unwrap();
         assert_eq!(a_rel.tag_name, "android-v0.2.0");
         assert_eq!(a_ver, "0.2.0");
-        let (i_rel, i_ver) =
-            select_latest_release_for_target(&releases, AppReleaseTarget::Ios).unwrap();
-        assert_eq!(i_rel.tag_name, "ios-v1.0.0");
-        assert_eq!(i_ver, "1.0.0");
 
         let html = r#"
           <a href="/MISQZY/Qzyrium-clash-Blazing/releases/download/desktop-v0.2.1/Qzyrium-clash-Blazing_0.2.1_x64.exe">portable</a>

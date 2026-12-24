@@ -10,7 +10,7 @@ fn is_non_binary_zip_entry(name_lower: &str) -> bool {
     if name_lower.ends_with('/') {
         return true;
     }
-    let base = name_lower.rsplit('/').next().unwrap_or(name_lower);
+    let base = name_lower.rsplit(['/', '\\']).next().unwrap_or(name_lower);
     base.ends_with(".txt")
         || base.ends_with(".md")
         || base.ends_with(".json")
@@ -39,7 +39,7 @@ pub(super) fn unpack_core_archive(
                 MAX_CORE_ZIP_ENTRIES
             );
         }
-        // Pick best candidate index (Windows: first non-dir .exe; Unix: binary matching prefix or largest non-doc file)
+        // Pick best candidate index (score by prefix/mihomo/prizrak match, then largest file)
         let mut chosen_idx: Option<usize> = None;
         let mut best_score: (u8, u64) = (0, 0);
         for i in 0..archive.len() {
@@ -48,14 +48,14 @@ pub(super) fn unpack_core_archive(
                 continue;
             }
             let name_lower = entry.name().to_ascii_lowercase();
-            if cfg!(windows) {
-                if name_lower.ends_with(".exe") {
-                    chosen_idx = Some(i);
-                    break;
-                }
-            } else if !is_non_binary_zip_entry(&name_lower) {
-                let base = name_lower.rsplit('/').next().unwrap_or(&name_lower);
-                let rank = if base.starts_with(pref_lower)
+            let eligible = if cfg!(windows) {
+                name_lower.ends_with(".exe")
+            } else {
+                !is_non_binary_zip_entry(&name_lower)
+            };
+            if eligible {
+                let base = name_lower.rsplit(['/', '\\']).next().unwrap_or(&name_lower);
+                let rank = if (!pref_lower.is_empty() && base.starts_with(pref_lower))
                     || base.contains("mihomo")
                     || base.contains("prizrak")
                 {

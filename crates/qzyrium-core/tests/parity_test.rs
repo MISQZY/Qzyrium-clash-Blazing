@@ -484,10 +484,6 @@ async fn test_adversarial_audit_2026_12_17_regressions() {
     // 1. C-6: Non-ASCII release tag must never panic in strip_ascii_prefix
     assert_eq!(AppReleaseTarget::Desktop.parse_stable_version("🚀"), None);
     assert_eq!(
-        AppReleaseTarget::Ios.parse_stable_version("🚀🎉1.0.0"),
-        None
-    );
-    assert_eq!(
         AppReleaseTarget::Android.parse_stable_version("релиз-1.0.0"),
         None
     );

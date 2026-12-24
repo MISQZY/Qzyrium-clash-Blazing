@@ -3,6 +3,7 @@ mod tun_dns;
 mod yaml_json;
 
 pub use yaml_json::parse_yaml_to_json;
+pub(crate) use yaml_json::parse_yaml_top_keys_to_json;
 
 use crate::models::{CustomRuleItem, EffectiveCoreSummary};
 use crate::rule_editor::resolve_effective_rules_with_ids;
@@ -22,6 +23,7 @@ const BLOCKED_KERNEL_OPTION_KEYS: &[&str] = &[
     "external-ui-name",
     "secret",
     "bind-address",
+    "interface-name",
     "listeners",
     "tunnels",
     "tls",
@@ -59,6 +61,18 @@ pub(crate) fn strip_untrusted_profile_keys(doc_map: &mut serde_json::Map<String,
     }
 }
 
+fn is_reserved_runtime_filename(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "config.yaml"
+            | "config.yaml.prev"
+            | "country.mmdb"
+            | "geoip.dat"
+            | "geosite.dat"
+            | "cache.db"
+    )
+}
+
 fn is_safe_relative_provider_path(raw: &str) -> bool {
     if raw.is_empty() || raw.len() > 256 || raw != raw.trim() {
         return false;
@@ -79,8 +93,17 @@ fn is_safe_relative_provider_path(raw: &str) -> bool {
     if rest.is_empty() {
         return false;
     }
-    for seg in rest.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || crate::atomic::is_windows_reserved_name(seg) {
+    let segs: Vec<&str> = rest.split('/').collect();
+    if segs.len() < 2 || segs[0].starts_with('.') {
+        return false;
+    }
+    for seg in &segs {
+        if seg.is_empty() || *seg == "." || *seg == ".." || crate::atomic::is_windows_reserved_name(seg) {
+            return false;
+        }
+    }
+    if let Some(last) = segs.last() {
+        if is_reserved_runtime_filename(last) {
             return false;
         }
     }
@@ -177,12 +200,12 @@ const ALLOWED_KERNEL_RESOURCE_KEYS: &[&str] = &[
     "rule-providers",
 ];
 
-fn rewrite_github_mirror_url(url: &str, mirror_prefix: &str) -> Option<String> {
-    if (url.starts_with("https://raw.githubusercontent.com/")
-        || url.starts_with("https://github.com/"))
-        && !url.starts_with(mirror_prefix)
+fn rewrite_github_mirror_url(url: &str, mirror: &str) -> Option<String> {
+    if url.starts_with("https://raw.githubusercontent.com/")
+        || url.starts_with("https://github.com/")
     {
-        Some(format!("{}{}", mirror_prefix, url))
+        let rewritten = crate::updater::apply_mirror(url, mirror);
+        (rewritten != url).then_some(rewritten)
     } else {
         None
     }
@@ -391,7 +414,13 @@ impl ActiveConfigBuilder {
         mobile_power::apply_mobile_power_save(&self.settings, &mut doc);
         sanitize_provider_paths(&mut doc)?;
         let has_dns_override = tun_dns::apply_sniffer_and_dns(&self.settings, &mut doc);
-        tun_dns::apply_tun_and_fakeip(&self.settings, &mut doc, has_dns_override, ipv6);
+        tun_dns::apply_tun_and_fakeip(
+            &self.settings,
+            &mut doc,
+            has_dns_override,
+            ipv6,
+            self.strict_service_mode,
+        );
 
         let rendered = serde_yaml::to_string(&doc)?;
         Ok((rendered, effective, rule_ids))
@@ -410,16 +439,57 @@ impl ActiveConfigBuilder {
             strip_untrusted_profile_keys(doc_map);
         }
 
-        // Apply extra kernel.options first so explicit managed fields take precedence
+        // Apply extra kernel.options first so explicit managed fields take precedence.
+        // Trusted user-set `port`, `socks-port`, and `bind-address` are validated here
+        // (while always stripped from untrusted remote profile YAML above).
         let options_ipv6 = kernel
             .get("options")
             .and_then(|v| v.get("ipv6"))
             .and_then(|v| v.as_bool());
         if let Some(opts) = kernel.get("options").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
+                let strict = self.strict_service_mode;
+                let parse_opt_port = |key: &str| -> Option<u16> {
+                    opts.get(key)
+                        .and_then(|v| {
+                            v.as_u64()
+                                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                        })
+                        .and_then(|p| u16::try_from(p).ok())
+                        .filter(|&p| {
+                            p > 0 && p != effective.controller_port && p != effective.mixed_port
+                        })
+                };
+                let parsed_http_port = if !strict { parse_opt_port("port") } else { None };
+                let parsed_socks_port = if !strict { parse_opt_port("socks-port") } else { None };
+                let ports_collide = matches!(
+                    (parsed_http_port, parsed_socks_port),
+                    (Some(p), Some(s)) if p == s
+                );
                 merge_non_null_fields(doc_map, opts, |k| {
+                    if !strict && matches!(k, "port" | "socks-port") {
+                        return None;
+                    }
+                    if !strict && k == "bind-address" {
+                        let valid_addr = opts
+                            .get(k)
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .is_some_and(|addr| {
+                                addr == "*" || addr.parse::<std::net::IpAddr>().is_ok()
+                            });
+                        return valid_addr.then_some(k);
+                    }
                     (!is_blocked_kernel_option_key(k)).then_some(k)
                 });
+                if !ports_collide {
+                    if let Some(p) = parsed_http_port {
+                        doc_map.insert("port".to_string(), json!(p));
+                    }
+                    if let Some(s) = parsed_socks_port {
+                        doc_map.insert("socks-port".to_string(), json!(s));
+                    }
+                }
             }
         }
 
@@ -475,14 +545,13 @@ impl ActiveConfigBuilder {
                 None
             };
             if let Some(mirror) = mirror_opt {
-                let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
                 for section in ["rule-providers", "proxy-providers"] {
                     if let Some(providers) = doc.get_mut(section).and_then(|v| v.as_object_mut()) {
                         for (_name, provider) in providers.iter_mut() {
                             if let Some(rewritten) = provider
                                 .get("url")
                                 .and_then(|u| u.as_str())
-                                .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
+                                .and_then(|u| rewrite_github_mirror_url(u, mirror))
                             {
                                 provider["url"] = json!(rewritten);
                             }
@@ -493,7 +562,7 @@ impl ActiveConfigBuilder {
                     for (_key, val) in geox.iter_mut() {
                         if let Some(rewritten) = val
                             .as_str()
-                            .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
+                            .and_then(|u| rewrite_github_mirror_url(u, mirror))
                         {
                             *val = json!(rewritten);
                         }
@@ -572,6 +641,41 @@ rules:
             assert!(!p.contains(".."));
             assert!(!p.contains('\\'));
             assert!(!p.contains(':'));
+        }
+
+        // Root-level provider paths targeting runtime files must be confined for HTTP and rejected for file
+        for reserved in [
+            "./Country.mmdb",
+            "./geoip.dat",
+            "./geosite.dat",
+            "./config.yaml",
+            "./config.yaml.prev",
+            "cache.db",
+            "providers/config.yaml",
+            ".hidden/file.yaml",
+        ] {
+            let http_profile = format!(
+                "proxies: []\nrule-providers:\n  p:\n    type: http\n    url: https://example.com/r.yaml\n    path: {reserved:?}\nrules:\n  - MATCH,DIRECT\n"
+            );
+            let http_rendered = ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), false)
+                .render(&http_profile)
+                .expect("http provider with root/reserved path must be rewritten safely");
+            let http_doc: Json = serde_yaml::from_str(&http_rendered).unwrap();
+            let rewritten = http_doc["rule-providers"]["p"]["path"].as_str().unwrap();
+            assert!(
+                rewritten.starts_with("./providers/") && is_safe_relative_provider_path(rewritten),
+                "expected {reserved:?} to be rewritten into ./providers/, got {rewritten:?}"
+            );
+
+            let file_profile = format!(
+                "proxies: []\nrule-providers:\n  p:\n    type: file\n    path: {reserved:?}\nrules:\n  - MATCH,DIRECT\n"
+            );
+            assert!(
+                ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), false)
+                    .render(&file_profile)
+                    .is_err(),
+                "file provider with root/reserved path {reserved:?} must be rejected"
+            );
         }
 
         // Escaping `type: file` provider must be rejected outright

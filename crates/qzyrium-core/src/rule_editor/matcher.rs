@@ -1,20 +1,53 @@
 use super::mrs::RuleProviderIndex;
 use super::parser::{get_logical_rule_clauses, split_rule_line};
 use crate::models::RuleItem;
-use regex::RegexBuilder;
+use regex::{Regex, RegexBuilder};
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::{Mutex, OnceLock};
 
 const MAX_LOGICAL_DEPTH: usize = 8;
 const MAX_RULE_REGEX_SIZE: usize = 256 * 1024;
+const MAX_CACHED_REGEXES: usize = 128;
 
-fn compile_rule_regex(pattern: &str) -> Option<regex::Regex> {
+struct RegexCache {
+    map: HashMap<String, Option<Regex>>,
+    order: VecDeque<String>,
+}
+
+fn compile_rule_regex(pattern: &str) -> Option<Regex> {
     if pattern.is_empty() {
         return None;
     }
-    RegexBuilder::new(pattern)
+    static CACHE: OnceLock<Mutex<RegexCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(RegexCache {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    });
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.map.get(pattern) {
+            return cached.clone();
+        }
+    }
+    let compiled = RegexBuilder::new(pattern)
         .size_limit(MAX_RULE_REGEX_SIZE)
         .build()
-        .ok()
+        .ok();
+    if let Ok(mut guard) = cache.lock() {
+        if !guard.map.contains_key(pattern) {
+            if guard.order.len() >= MAX_CACHED_REGEXES {
+                if let Some(old) = guard.order.pop_front() {
+                    guard.map.remove(&old);
+                }
+            }
+            let key = pattern.to_string();
+            guard.order.push_back(key.clone());
+            guard.map.insert(key, compiled.clone());
+        }
+    }
+    compiled
 }
 
 /// Normalize both YAML kebab-case (`DOMAIN-SUFFIX`, `PROCESS-NAME-REGEX`, `RULE-SET`) and

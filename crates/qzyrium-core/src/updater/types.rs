@@ -9,8 +9,6 @@ pub enum AppReleaseTarget {
     Desktop,
     /// Android & Android TV releases (`android-vX.Y.Z`).
     Android,
-    /// iOS releases (`ios-vX.Y.Z`).
-    Ios,
 }
 
 impl AppReleaseTarget {
@@ -20,7 +18,6 @@ impl AppReleaseTarget {
             Self::Desktop => strip_ascii_prefix(trimmed, "desktop-v")
                 .or_else(|| strip_ascii_prefix(trimmed, "v")),
             Self::Android => strip_ascii_prefix(trimmed, "android-v"),
-            Self::Ios => strip_ascii_prefix(trimmed, "ios-v"),
         }?;
         is_stable_semver(ver).then_some(ver)
     }
@@ -106,7 +103,6 @@ impl AppReleaseTarget {
                     })
                     .or_else(|| assets.iter().find(|a| name_of(a).ends_with(".apk")))
             }
-            Self::Ios => assets.iter().find(|a| name_of(a).ends_with(".ipa")),
         }
     }
 
@@ -117,7 +113,6 @@ impl AppReleaseTarget {
                 lower.ends_with(".exe") || lower.ends_with(".appimage") || lower.ends_with(".dmg")
             }
             Self::Android => lower.ends_with(".apk"),
-            Self::Ios => lower.ends_with(".ipa"),
         }
     }
 }
@@ -200,15 +195,51 @@ pub(super) fn select_latest_release_for_target(
 }
 
 pub(super) fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
-    let parse = |s: &str| -> (u32, u32, u32) {
-        let core = s.split('-').next().unwrap_or(s);
+    fn parse(s: &str) -> ((u32, u32, u32), Option<&str>) {
+        let trimmed = s.trim().trim_start_matches(['v', 'V']);
+        let (core, pre) = match trimmed.split_once('-') {
+            Some((c, p)) => (c, Some(p.split('+').next().unwrap_or(p))),
+            None => (trimmed.split('+').next().unwrap_or(trimmed), None),
+        };
         let mut parts = core.split('.');
         let maj = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
         let min = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
         let pat = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-        (maj, min, pat)
-    };
-    parse(a).cmp(&parse(b))
+        ((maj, min, pat), pre)
+    }
+    let (core_a, pre_a) = parse(a);
+    let (core_b, pre_b) = parse(b);
+    match core_a.cmp(&core_b) {
+        std::cmp::Ordering::Equal => match (pre_a, pre_b) {
+            (None, None) => std::cmp::Ordering::Equal,
+            // Per SemVer 2.0: a release version has higher precedence than a prerelease.
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(pa), Some(pb)) => {
+                let mut ia = pa.split('.');
+                let mut ib = pb.split('.');
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (None, None) => break std::cmp::Ordering::Equal,
+                        (None, Some(_)) => break std::cmp::Ordering::Less,
+                        (Some(_), None) => break std::cmp::Ordering::Greater,
+                        (Some(xa), Some(xb)) => {
+                            let ord = match (xa.parse::<u64>(), xb.parse::<u64>()) {
+                                (Ok(na), Ok(nb)) => na.cmp(&nb),
+                                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                                (Err(_), Err(_)) => xa.cmp(xb),
+                            };
+                            if ord != std::cmp::Ordering::Equal {
+                                break ord;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        other => other,
+    }
 }
 
 pub(super) fn extract_github_asset_sha256(asset: &Value) -> Option<String> {
@@ -230,4 +261,19 @@ pub(super) fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<Str
         }
     }
     None
+}
+
+#[cfg(test)]
+mod semver_tests {
+    use super::compare_semver;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn compare_semver_respects_prerelease_precedence() {
+        assert_eq!(compare_semver("0.4.0", "0.4.0-beta.1"), Ordering::Greater);
+        assert_eq!(compare_semver("0.4.0-beta.1", "0.4.0"), Ordering::Less);
+        assert_eq!(compare_semver("0.4.0-beta.2", "0.4.0-beta.10"), Ordering::Less);
+        assert_eq!(compare_semver("0.4.0-alpha.1", "0.4.0-beta.1"), Ordering::Less);
+        assert_eq!(compare_semver("0.5.0", "0.4.9"), Ordering::Greater);
+    }
 }

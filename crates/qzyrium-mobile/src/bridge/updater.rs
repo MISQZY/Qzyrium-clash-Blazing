@@ -48,7 +48,6 @@ pub fn bridge_check_app_update_ex(
     let release_target = match target.trim().to_ascii_lowercase().as_str() {
         "desktop" => AppReleaseTarget::Desktop,
         "android" => AppReleaseTarget::Android,
-        "ios" => AppReleaseTarget::Ios,
         other => return err_json(format!("Unsupported update target: {other}")),
     };
     let preferred_abis = parse_preferred_abis_csv(preferred_abis_csv);
@@ -97,6 +96,24 @@ fn resolve_geo_file_spec(
 }
 
 fn mirror_geo_file(primary_path: &Path, alt_path: &Path) -> std::io::Result<()> {
+    // On case-insensitive filesystems (APFS on macOS, NTFS), `Country.mmdb` and `country.mmdb`
+    // can already reference the exact same inode; skip mirroring to avoid leaking hardlinked `.tmp` files.
+    #[cfg(unix)]
+    if let (Ok(m1), Ok(m2)) = (std::fs::metadata(primary_path), std::fs::metadata(alt_path)) {
+        use std::os::unix::fs::MetadataExt;
+        if m1.dev() == m2.dev() && m1.ino() == m2.ino() {
+            return Ok(());
+        }
+    }
+    if primary_path
+        .file_name()
+        .and_then(|a| alt_path.file_name().map(|b| a.eq_ignore_ascii_case(b)))
+        .unwrap_or(false)
+        && cfg!(windows)
+    {
+        return Ok(());
+    }
+
     static MIRROR_SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = alt_path.parent().unwrap_or_else(|| Path::new("."));
     let alt_name = alt_path
@@ -131,6 +148,8 @@ fn mirror_geo_file(primary_path: &Path, alt_path: &Path) -> std::io::Result<()> 
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
+    // POSIX rename(2) is a no-op returning Ok(()) when oldpath and newpath are hardlinks to the same file.
+    let _ = std::fs::remove_file(&tmp_path);
     Ok(())
 }
 

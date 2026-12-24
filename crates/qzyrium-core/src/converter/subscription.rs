@@ -296,7 +296,16 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
         .and_then(|s| s.parse::<u32>().ok())
         .map(|hours| hours.clamp(1, 720).saturating_mul(60)); // Mihomo/Clash header is in hours -> minutes
 
-    let profile_logo = header_str(headers, &["profile-logo", "x-profile-logo"]).filter(|u| {
+    let profile_logo = header_str(
+        headers,
+        &[
+            "profile-logo",
+            "x-profile-logo",
+            "profile-icon",
+            "x-profile-icon",
+        ],
+    )
+    .filter(|u| {
         let lower = u.to_ascii_lowercase();
         lower.starts_with("https://") || lower.starts_with("data:image/")
     });

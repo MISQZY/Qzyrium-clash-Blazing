@@ -21,7 +21,7 @@ pub const GEO_FILES: &[&str] = &["country.mmdb", "geoip.dat", "geosite.dat"];
 pub const DEFAULT_GEOIP_LOOKUP_URL: &str = "https://ipwho.is/";
 
 /// Maximum allowed size of a single GeoIP / GeoSite database file copied by [`sync_geo_file`].
-pub const MAX_GEO_FILE_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_GEO_FILE_BYTES: u64 = crate::updater::MAX_GEO_FILE_BYTES as u64;
 
 fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]

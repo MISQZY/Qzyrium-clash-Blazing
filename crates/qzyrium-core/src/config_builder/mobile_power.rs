@@ -73,7 +73,7 @@ pub(super) fn apply_mobile_power_save(settings: &Json, doc: &mut Json) {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if matches!(gtype.as_str(), "url-test" | "fallback" | "load-balance") {
+                if matches!(gtype.as_str(), "url-test" | "fallback" | "load-balance" | "smart") {
                     obj.insert("lazy".to_string(), json!(true));
                     let interval = obj
                         .get("interval")
@@ -88,7 +88,10 @@ pub(super) fn apply_mobile_power_save(settings: &Json, doc: &mut Json) {
                         .get("use")
                         .and_then(|v| v.as_array())
                         .is_some_and(|a| !a.is_empty());
-                    if max_auto_nodes > 0 && gtype == "url-test" && !has_use_providers {
+                    if max_auto_nodes > 0
+                        && matches!(gtype.as_str(), "url-test" | "smart")
+                        && !has_use_providers
+                    {
                         if let Some(proxies) =
                             obj.get_mut("proxies").and_then(|v| v.as_array_mut())
                         {

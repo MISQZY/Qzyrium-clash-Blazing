@@ -248,6 +248,9 @@ fn sanitize_android_profiles(profiles_arr: Option<&Vec<Value>>) -> Result<Vec<Va
             bail!("Duplicate profile id in backup: {}", id);
         }
         let mut clean = obj.clone();
+        sanitize_url_field(&mut clean, "url", |s| {
+            is_valid_subscription_url(s).then(|| s.to_string())
+        });
         sanitize_url_field(&mut clean, "supportUrl", |s| {
             is_valid_https_external_url(s).then(|| s.to_string())
         });
@@ -350,6 +353,14 @@ fn parse_desktop_settings(
         .unwrap_or_else(|| DEFAULT_SUBSCRIPTION_USER_AGENT.to_string());
     let delay_test_url = general
         .and_then(|g| obj_str(g, "delayTestUrl"))
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && !s.chars().any(char::is_control)
+                && reqwest::Url::parse(s)
+                    .ok()
+                    .is_some_and(|u| crate::net::validate_external_url(&u, true).is_ok())
+        })
         .unwrap_or(DEFAULT_DELAY_TEST_URL)
         .to_string();
     let delay_test_timeout_ms = general

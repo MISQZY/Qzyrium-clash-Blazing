@@ -144,15 +144,15 @@ mod imp {
         Ok(())
     }
 
-    /// Create and lock the admin-only service root, parent (`C:\ProgramData\Qzyrium`), and run dir.
+    /// Create and lock the admin-only service root, parent (`C:\ProgramData\Qzyrium`), and run dir
+    /// top-down so a pre-created junction on `parent` or `root` cannot be traversed before locking.
     fn lock_service_dirs() -> Result<()> {
         let root = service_root_dir();
         if let Some(parent) = root.parent() {
             lock_admin_only_dir(parent)?;
         }
-        // `lock_admin_only_dir` walks recursively; ensure `run` exists first so a single pass locks both.
-        std::fs::create_dir_all(service_run_dir())?;
         lock_admin_only_dir(&root)?;
+        lock_admin_only_dir(&service_run_dir())?;
         Ok(())
     }
 
@@ -517,7 +517,8 @@ mod imp {
                 bail!("Timed out waiting for qzyrium-service installer");
             }
             let mut exit_code = 1u32;
-            let _ = GetExitCodeProcess(HANDLE(child.as_raw_handle()), &mut exit_code);
+            GetExitCodeProcess(HANDLE(child.as_raw_handle()), &mut exit_code)
+                .context("Failed to read qzyrium-service installer exit code")?;
             if exit_code != 0 {
                 bail!("qzyrium-service setup failed with exit code {}", exit_code);
             }

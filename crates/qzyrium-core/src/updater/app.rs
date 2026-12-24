@@ -199,7 +199,6 @@ async fn check_app_update_with_client(
                         }
                     }
                     AppReleaseTarget::Android => n.contains("android") || n == "sha256sums",
-                    AppReleaseTarget::Ios => n.contains("ios") || n == "sha256sums",
                 }
             });
             if let Some(sum_url) = sum_asset.and_then(|a| a["browser_download_url"].as_str()) {

@@ -438,7 +438,7 @@ impl CoreManager {
                 None,
             )
             .await?
-            .expect("prepare_and_validate_config with no required port always returns Some");
+            .ok_or_else(|| anyhow::anyhow!("Config validation did not return a prepared config"))?;
 
         if let Some(reason) = cancel_reason(abandoned, shutdown) {
             cleanup_staged_async(&prepared.stager).await;

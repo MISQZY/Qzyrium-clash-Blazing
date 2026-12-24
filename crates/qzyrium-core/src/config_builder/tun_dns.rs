@@ -121,6 +121,7 @@ pub(super) fn apply_tun_and_fakeip(
     doc: &mut Json,
     has_dns_override: bool,
     ipv6: bool,
+    strict_service_mode: bool,
 ) {
     let kernel = &settings["kernel"];
     let tun = &kernel["tun"];
@@ -157,6 +158,8 @@ pub(super) fn apply_tun_and_fakeip(
         // Never allow an untrusted remote profile to silently bypass TUN via route, interface,
         // UID/package, or file-descriptor overrides.
         const UNTRUSTED_TUN_STRIP_KEYS: &[&str] = &[
+            "auto-detect-interface",
+            "device",
             "route-address",
             "route-exclude-address",
             "route-address-set",
@@ -178,9 +181,18 @@ pub(super) fn apply_tun_and_fakeip(
         for key in UNTRUSTED_TUN_STRIP_KEYS {
             tun_map.remove(*key);
         }
-        // Merge advanced tun.options first
+        // Merge advanced tun.options first, while never allowing `file-descriptor` injection
+        // or TUN bypass keys in strict service mode.
         if let Some(opts) = tun.get("options").and_then(|v| v.as_object()) {
-            merge_non_null_fields(&mut tun_map, opts, Some);
+            merge_non_null_fields(&mut tun_map, opts, |k| {
+                if k == "file-descriptor" {
+                    return None;
+                }
+                if strict_service_mode && UNTRUSTED_TUN_STRIP_KEYS.contains(&k) {
+                    return None;
+                }
+                Some(k)
+            });
         }
         tun_map.insert("enable".to_string(), json!(true));
         let normalized_stack = match tun["stack"].as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {

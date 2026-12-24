@@ -10,11 +10,9 @@ fn verify_pipe_server_is_privileged(
 ) -> Result<()> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
-    use windows::core::{HSTRING, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL};
-    use windows::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
-    };
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows::Win32::Security::{
         CheckTokenMembership, DuplicateToken, GetTokenInformation, SecurityIdentification,
         TokenElevation, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
@@ -32,7 +30,6 @@ fn verify_pipe_server_is_privileged(
     #[link(name = "kernel32")]
     extern "system" {
         fn GetNamedPipeServerProcessId(pipe: HANDLE, server_process_id: *mut u32) -> i32;
-        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
     }
 
     #[link(name = "advapi32")]
@@ -65,18 +62,7 @@ fn verify_pipe_server_is_privileged(
         }
     }
 
-    let sid_to_string = |sid: PSID| -> Option<String> {
-        let mut sid_pwstr = PWSTR::null();
-        if unsafe { ConvertSidToStringSidW(sid, &mut sid_pwstr) }.is_ok() && !sid_pwstr.is_null() {
-            let sid_str = unsafe { sid_pwstr.to_string() }.ok();
-            unsafe {
-                LocalFree(sid_pwstr.0 as *mut c_void);
-            }
-            sid_str
-        } else {
-            None
-        }
-    };
+    use crate::security::sid_to_string;
 
     let raw_pipe = HANDLE(client.as_raw_handle());
 
@@ -102,7 +88,7 @@ fn verify_pipe_server_is_privileged(
             None
         };
         unsafe {
-            let _ = LocalFree(HLOCAL(sd.0).0);
+            let _ = LocalFree(HLOCAL(sd.0));
         }
         if matches!(owner_sid_str.as_deref(), Some("S-1-5-18" | "S-1-5-32-544")) {
             return Ok(());
@@ -159,13 +145,15 @@ fn verify_pipe_server_is_privileged(
     let mut needed: u32 = 0;
     let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut needed) };
     if needed > 0 && needed <= 4096 {
-        let mut user_buf = vec![0u8; needed as usize];
+        // Allocate usize-aligned storage so casting to `*const TOKEN_USER` is never misaligned.
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut user_buf = vec![0usize; words];
         if unsafe {
             GetTokenInformation(
                 token.0,
                 TokenUser,
                 Some(user_buf.as_mut_ptr() as *mut _),
-                needed,
+                (words * std::mem::size_of::<usize>()) as u32,
                 &mut needed,
             )
         }
@@ -203,8 +191,9 @@ fn verify_pipe_server_is_privileged(
     }
     let imp_token = OwnedHandle(imp_token_raw);
 
-    let mut admin_sid_buf = [0u8; 68];
-    let mut admin_sid_len = admin_sid_buf.len() as u32;
+    // 4-byte aligned buffer (68 bytes = 17 DWORDs) satisfies Win32 SID alignment requirements.
+    let mut admin_sid_buf = [0u32; 17];
+    let mut admin_sid_len = std::mem::size_of_val(&admin_sid_buf) as u32;
     if unsafe {
         CreateWellKnownSid(
             WIN_BUILTIN_ADMINISTRATORS_SID,
@@ -435,5 +424,16 @@ pub async fn get_logs() -> Result<Vec<String>> {
             other => Err(other),
         },
     )
+    .await
+}
+
+pub async fn sync_geo(source_dir: &std::path::Path) -> Result<usize> {
+    let req = ServiceRequest::SyncGeo {
+        source_dir: source_dir.to_string_lossy().into_owned(),
+    };
+    call(&req, Duration::from_secs(20), "SyncGeo", |r| match r {
+        ServiceResponse::GeoSynced { copied } => Ok(copied),
+        other => Err(other),
+    })
     .await
 }

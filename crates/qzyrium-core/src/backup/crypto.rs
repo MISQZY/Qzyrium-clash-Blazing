@@ -114,8 +114,10 @@ pub(crate) fn encrypt_backup_json_with_limit(
     );
 
     let unbound_res = UnboundKey::new(&AES_256_GCM, &key_bytes);
-    key_bytes.fill(0);
-    std::hint::black_box(&key_bytes);
+    for b in &mut key_bytes {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     let unbound = unbound_res
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
     let key = LessSafeKey::new(unbound);
@@ -124,6 +126,8 @@ pub(crate) fn encrypt_backup_json_with_limit(
     let mut in_out = plaintext_json.as_bytes().to_vec();
     key.seal_in_place_append_tag(nonce, Aad::from(ENCRYPTED_BACKUP_AAD), &mut in_out)
         .map_err(|_| anyhow::anyhow!("Failed to encrypt backup payload"))?;
+    let ciphertext_b64 = B64.encode(&in_out);
+    drop(in_out);
 
     let envelope = EncryptedBackupEnvelope {
         format: ENCRYPTED_BACKUP_FORMAT.to_string(),
@@ -133,9 +137,13 @@ pub(crate) fn encrypt_backup_json_with_limit(
         cipher: "aes-256-gcm".to_string(),
         salt: B64.encode(salt),
         nonce: B64.encode(nonce_bytes),
-        ciphertext: B64.encode(in_out),
+        ciphertext: ciphertext_b64,
     };
-    let out = serde_json::to_string_pretty(&envelope)?;
+    let out = if envelope.ciphertext.len() > 1024 * 1024 {
+        serde_json::to_string(&envelope)?
+    } else {
+        serde_json::to_string_pretty(&envelope)?
+    };
     ensure_backup_size_within(out.len(), max_bytes)?;
     Ok(out)
 }
@@ -191,8 +199,10 @@ pub fn decrypt_backup_json(raw_json: &str, password: &str) -> Result<String> {
     );
 
     let unbound_res = UnboundKey::new(&AES_256_GCM, &key_bytes);
-    key_bytes.fill(0);
-    std::hint::black_box(&key_bytes);
+    for b in &mut key_bytes {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     let unbound = unbound_res
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
     let key = LessSafeKey::new(unbound);

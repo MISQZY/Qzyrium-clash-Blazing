@@ -40,8 +40,12 @@ impl MihomoApiClient {
             ..Default::default()
         })
         .unwrap_or_else(|err| {
-            tracing::warn!("Failed to initialize custom Mihomo HTTP client, using default: {err}");
-            Client::new()
+            tracing::warn!("Failed to initialize custom Mihomo HTTP client, using no-proxy fallback: {err}");
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| Client::new())
         });
 
         Self {
@@ -162,7 +166,7 @@ impl MihomoApiClient {
             if data.all.is_some()
                 || matches!(
                     data.kind.as_str(),
-                    "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Relay"
+                    "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Relay" | "Smart"
                 )
             {
                 group_map.insert(

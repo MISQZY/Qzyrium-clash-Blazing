@@ -11,7 +11,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Monotonic revision of the `qzyrium-service` runtime/security implementation.
 /// Bump ONLY when `qzyrium-service` itself changes so UI-only desktop releases do not
 /// trigger unnecessary UAC reinstall prompts for an already compatible TUN service.
-pub const SERVICE_REVISION: u32 = 2;
+pub const SERVICE_REVISION: u32 = 3;
 pub const MAX_IPC_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +66,9 @@ pub enum ServiceRequest {
     },
     StopCore,
     GetLogs,
+    SyncGeo {
+        source_dir: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +80,7 @@ pub enum ServiceResponse {
     CoreReloaded(CoreHandleInfo),
     Stopped,
     Logs { lines: Vec<String> },
+    GeoSynced { copied: usize },
     Error { message: String },
 }
 
@@ -157,11 +161,11 @@ mod tests {
         assert_eq!(legacy.service_revision, 0);
         assert!(!legacy.is_compatible_revision());
 
-        // Revision 1 (0.3.1) is incompatible with revision 2 (0.4.0) so upgrades refresh the service.
+        // Older revisions (1, 2) are incompatible with revision 3 so upgrades refresh the service.
         let prev_rev = ServiceStatus {
             protocol_version: PROTOCOL_VERSION,
-            service_revision: 1,
-            service_version: "0.3.1".to_string(),
+            service_revision: 2,
+            service_version: "0.4.0".to_string(),
             mihomo_sha256: "abc".to_string(),
             core_running: false,
             core_pid: None,

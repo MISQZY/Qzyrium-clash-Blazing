@@ -31,16 +31,57 @@ pub fn is_valid_release_tag(tag: &str) -> bool {
     is_valid_slug(tag.trim(), 96, true)
 }
 
+/// Canonical supported VPN core channel variants (all Mihomo/Clash.Meta API-compatible).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CoreChannel {
+    Stable,
+    Alpha,
+    Prizrak,
+    Custom,
+    Local,
+}
+
+impl CoreChannel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Alpha => "alpha",
+            Self::Prizrak => "prizrak",
+            Self::Custom => "custom",
+            Self::Local => "local",
+        }
+    }
+
+    pub const fn disk_dir_name(self) -> &'static str {
+        match self {
+            Self::Stable => "release",
+            Self::Alpha => "alpha",
+            Self::Prizrak => "prizrak",
+            Self::Custom => "custom",
+            Self::Local => "local",
+        }
+    }
+
+    pub const fn supports_remote_updates(self) -> bool {
+        !matches!(self, Self::Local)
+    }
+
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "alpha" => Self::Alpha,
+            "prizrak" => Self::Prizrak,
+            "custom" => Self::Custom,
+            "local" => Self::Local,
+            _ => Self::Stable,
+        }
+    }
+}
+
 /// Normalize a raw core channel string into one of the canonical channel IDs
 /// (`"stable"`, `"alpha"`, `"prizrak"`, `"custom"`, or `"local"`).
 pub fn normalize_core_channel(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "alpha" => "alpha",
-        "prizrak" => "prizrak",
-        "custom" => "custom",
-        "local" => "local",
-        _ => "stable",
-    }
+    CoreChannel::parse_lossy(raw).as_str()
 }
 
 /// Resolve a channel identifier (`stable`, `alpha`, `prizrak`, `custom`) + optional custom GitHub
@@ -128,10 +169,10 @@ fn pick_core_asset_for_target<'a>(
     };
     let is_compressed = |name: &str| name.contains("-compressed-");
     let pref = asset_prefix.to_ascii_lowercase();
-    let ext = if target_os == "windows" {
-        ".zip"
+    let exts: &[&str] = if target_os == "windows" {
+        &[".zip"]
     } else {
-        ".gz"
+        &[".gz", ".zip"]
     };
 
     let arch_prefix = match (target_os, target_arch) {
@@ -155,41 +196,50 @@ fn pick_core_asset_for_target<'a>(
         })
     };
 
-    // For x86_64 desktop builds, prefer universal `-v1-` -> `-compatible-` -> generic non-v2/v3/compressed
-    // (avoiding AVX2 v3 SIGILL, UPX `-compressed-`, and legacy `-go1xx` builds).
-    if target_arch == "x86_64" && matches!(target_os, "windows" | "linux" | "macos") {
-        let p_v1 = format!("{arch_prefix}v1-");
-        let p_compat = format!("{arch_prefix}compatible-");
-        for needle in [&p_v1, &p_compat] {
-            if let Some(a) = find_asset(&|nl| {
-                nl.starts_with(needle)
-                    && nl.ends_with(ext)
-                    && !is_go_legacy(nl)
-                    && !is_compressed(nl)
-            }) {
-                return Some(a);
+    for &ext in exts {
+        let matches_ext = |nl: &str| {
+            nl.ends_with(ext) && (ext != ".gz" || !nl.ends_with(".tar.gz"))
+        };
+        // For x86_64 desktop builds, prefer universal `-v1-` -> `-compatible-` -> generic non-v2/v3/compressed
+        // (avoiding AVX2 v3 SIGILL, UPX `-compressed-`, and legacy `-go1xx` builds).
+        if target_arch == "x86_64" && matches!(target_os, "windows" | "linux" | "macos") {
+            let p_v1 = format!("{arch_prefix}v1-");
+            let p_compat = format!("{arch_prefix}compatible-");
+            for needle in [&p_v1, &p_compat] {
+                if let Some(a) = find_asset(&|nl| {
+                    nl.starts_with(needle)
+                        && matches_ext(nl)
+                        && !is_go_legacy(nl)
+                        && !is_compressed(nl)
+                }) {
+                    return Some(a);
+                }
             }
         }
-    }
 
-    find_asset(&|nl| {
-        nl.starts_with(&arch_prefix)
-            && nl.ends_with(ext)
-            && !nl.contains("-v2-")
-            && !nl.contains("-v3-")
-            && !is_go_legacy(nl)
-            && !is_compressed(nl)
-    })
-    .or_else(|| {
-        find_asset(&|nl| {
+        if let Some(found) = find_asset(&|nl| {
             nl.starts_with(&arch_prefix)
-                && nl.ends_with(ext)
+                && matches_ext(nl)
                 && !nl.contains("-v2-")
                 && !nl.contains("-v3-")
                 && !is_go_legacy(nl)
+                && !is_compressed(nl)
         })
-    })
-    .or_else(|| find_asset(&|nl| nl.starts_with(&arch_prefix) && nl.ends_with(ext)))
+        .or_else(|| {
+            find_asset(&|nl| {
+                nl.starts_with(&arch_prefix)
+                    && matches_ext(nl)
+                    && !nl.contains("-v2-")
+                    && !nl.contains("-v3-")
+                    && !is_go_legacy(nl)
+            })
+        })
+        .or_else(|| find_asset(&|nl| nl.starts_with(&arch_prefix) && matches_ext(nl)))
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 pub(super) fn pick_core_asset<'a>(assets: &'a [Value], asset_prefix: &str) -> Option<&'a Value> {
@@ -236,21 +286,26 @@ pub(super) fn extract_installed_version_token(installed: &str) -> Option<String>
     if matches!(trimmed, "" | "unknown" | "not installed") {
         return None;
     }
+    let mut fallback: Option<String> = None;
     for tok in trimmed.split_whitespace() {
         let lower = tok.to_ascii_lowercase();
-        let looks_like_ver = (lower.starts_with('v')
+        let is_prefixed_ver = (lower.starts_with('v')
             && lower.as_bytes().get(1).is_some_and(|b| b.is_ascii_digit()))
             || lower.starts_with("alpha-")
-            || lower.starts_with("beta-")
-            || (lower.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) && lower.contains('.'));
-        if looks_like_ver {
+            || lower.starts_with("beta-");
+        if is_prefixed_ver {
             let norm = tok.trim_start_matches(['v', 'V']);
             if !norm.is_empty() {
                 return Some(norm.to_string());
             }
+        } else if fallback.is_none()
+            && lower.as_bytes().first().is_some_and(|b| b.is_ascii_digit())
+            && lower.contains('.')
+        {
+            fallback = Some(tok.to_string());
         }
     }
-    None
+    fallback
 }
 
 #[cfg(test)]

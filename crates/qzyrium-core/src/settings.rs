@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-pub const DEFAULT_MIXED_PORT: u16 = 7895;
-pub const DEFAULT_CONTROLLER_PORT: u16 = 9095;
+pub use crate::constants::{DEFAULT_CONTROLLER_PORT, DEFAULT_MIXED_PORT};
 pub const DEFAULT_DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub const DEFAULT_SUBSCRIPTION_USER_AGENT: &str = "clash.meta/qzyrium";
 pub const DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS: u64 = 60;
@@ -256,13 +255,18 @@ pub fn validate_mirror_url(raw: &str) -> Result<reqwest::Url> {
     if m.chars().any(|c| c.is_control()) {
         bail!("coreDownloadMirror contains invalid control characters");
     }
-    let url = reqwest::Url::parse(m).context("coreDownloadMirror must be a valid https:// URL")?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        bail!("coreDownloadMirror must not include credentials, query, or fragment");
+    let check_target = if m.contains("{url}") {
+        m.replace("{url}", "https%3A%2F%2Fgithub.com%2Fowner%2Frepo")
+    } else {
+        m.to_string()
+    };
+    let url = reqwest::Url::parse(&check_target)
+        .context("coreDownloadMirror must be a valid https:// URL")?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        bail!("coreDownloadMirror must not include credentials or fragment");
+    }
+    if !m.contains("{url}") && url.query().is_some() {
+        bail!("coreDownloadMirror must not include query parameters unless using {{url}} template");
     }
     crate::net::validate_external_url(&url, false)
         .context("coreDownloadMirror must be a public https:// URL")?;
@@ -281,15 +285,9 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
     if let Some(kernel) = val.get("kernel") {
         let mixed_port = require_u64_range(kernel, "mixedPort", 1, 65535, "")?;
         let controller_port = require_u64_range(kernel, "controllerPort", 1, 65535, "")?;
-        let inherit_mixed = kernel
-            .get("inheritMixedPort")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !inherit_mixed {
-            if let (Some(mp), Some(cp)) = (mixed_port, controller_port) {
-                if mp == cp {
-                    bail!("mixedPort and controllerPort cannot be the same ({mp})");
-                }
+        if let (Some(mp), Some(cp)) = (mixed_port, controller_port) {
+            if mp == cp {
+                bail!("mixedPort and controllerPort cannot be the same ({mp})");
             }
         }
         require_u64_range(kernel, "subscriptionTimeoutSeconds", 5, 300, " s")?;
@@ -360,6 +358,8 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
             {
                 bail!("delayTestUrl must be a valid http:// or https:// URL without credentials");
             }
+            crate::net::validate_external_url(&parsed, true)
+                .map_err(|e| anyhow::anyhow!("delayTestUrl rejected by security policy: {e}"))?;
             Ok(())
         })?;
         if let Some(targets_val) = general.get("serviceCheckTargets") {
@@ -493,7 +493,10 @@ fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
     }
     if let Some(kernel) = val.get_mut("kernel").and_then(|v| v.as_object_mut()) {
         if let Some(ch) = kernel.get("channel").and_then(|v| v.as_str()) {
-            let normalized = ch.trim().to_ascii_lowercase();
+            let normalized = match ch.trim().to_ascii_lowercase().as_str() {
+                "release" => "stable".to_string(),
+                other => other.to_string(),
+            };
             if !normalized.is_empty() {
                 kernel.insert("channel".to_string(), Value::String(normalized));
             }

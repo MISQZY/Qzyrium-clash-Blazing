@@ -1,4 +1,0 @@
-module QzyriumCore {
-    header "qzyrium_mobile.h"
-    export *
-}

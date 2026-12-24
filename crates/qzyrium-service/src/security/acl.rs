@@ -173,7 +173,10 @@ pub(super) fn walk_dir_entries_rejecting_reparse(
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((cur_dir, depth)) = stack.pop() {
         if depth >= max_depth {
-            continue;
+            bail!(
+                "Service directory exceeds maximum safe depth ({max_depth}): {}",
+                cur_dir.display()
+            );
         }
         let entries = std::fs::read_dir(&cur_dir)
             .with_context(|| format!("Failed to enumerate directory {}", cur_dir.display()))?;
@@ -209,36 +212,23 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
 /// non-admin principals.
 #[cfg(windows)]
 pub(super) fn has_admin_only_ntfs_acl(path: &Path) -> bool {
+    use super::win_primitives::sid_to_string;
     use std::ffi::c_void;
     use windows::core::HSTRING;
-    use windows::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
+    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows::Win32::Security::{
-        GetAce, GetAclInformation, AclSizeInformation, ACCESS_ALLOWED_ACE,
+        GetAce, GetAclInformation, AclSizeInformation, ACCESS_ALLOWED_ACE, ACE_HEADER,
         ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
         OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     };
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
+    const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
+    const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 11;
 
     #[link(name = "kernel32")]
     extern "system" {
         fn LocalFree(hmem: *mut c_void) -> *mut c_void;
-    }
-
-    fn sid_to_string(sid: PSID) -> Option<String> {
-        if sid.0.is_null() {
-            return None;
-        }
-        let mut pwstr = windows::core::PWSTR::null();
-        if unsafe { ConvertSidToStringSidW(sid, &mut pwstr) }.is_err() || pwstr.is_null() {
-            return None;
-        }
-        let out = unsafe { pwstr.to_string() }.ok();
-        unsafe {
-            LocalFree(pwstr.0 as *mut c_void);
-        }
-        out
     }
 
     fn is_trusted_admin_sid(sid: &str) -> bool {
@@ -307,20 +297,30 @@ pub(super) fn has_admin_only_ntfs_acl(path: &Path) -> bool {
             if unsafe { GetAce(dacl, idx, &mut ace_ptr) }.is_err() || ace_ptr.is_null() {
                 return false;
             }
-            let ace = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
+            let header = unsafe { &*(ace_ptr as *const ACE_HEADER) };
             // Skip inherit-only ACEs (e.g. CREATOR OWNER on C:\Program Files\) that do not
             // grant access on this object itself.
-            if (ace.Header.AceFlags & INHERIT_ONLY_ACE) != 0 {
+            if (header.AceFlags & INHERIT_ONLY_ACE) != 0 {
                 continue;
             }
-            if ace.Header.AceType == ACCESS_ALLOWED_ACE_TYPE && (ace.Mask & DANGEROUS_WRITE_MASK) != 0 {
-                let ace_sid = PSID(&ace.SidStart as *const u32 as *mut c_void);
-                let Some(sid_str) = sid_to_string(ace_sid) else {
-                    return false;
-                };
-                if !is_trusted_admin_sid(&sid_str) {
+            match header.AceType {
+                ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => {
+                    let ace = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
+                    if (ace.Mask & DANGEROUS_WRITE_MASK) != 0 {
+                        let ace_sid = PSID(&ace.SidStart as *const u32 as *mut c_void);
+                        let Some(sid_str) = sid_to_string(ace_sid) else {
+                            return false;
+                        };
+                        if !is_trusted_admin_sid(&sid_str) {
+                            return false;
+                        }
+                    }
+                }
+                ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
+                    // Fail closed on object/callback-object allow ACEs.
                     return false;
                 }
+                _ => {}
             }
         }
         true
@@ -354,14 +354,41 @@ pub fn is_path_admin_protected(path: &Path) -> bool {
         format!(r"{}\program files (x86)\", system_drive),
         format!(r"{}\programdata\qzyrium\service\", system_drive),
     ];
-    if !allowed_roots.iter().any(|root| clean.starts_with(root)) {
+    let Some(matched_root) = allowed_roots.iter().find(|root| clean.starts_with(root.as_str())) else {
         return false;
-    }
+    };
+    let root_path = Path::new(matched_root.trim_end_matches('\\'));
     if !has_admin_only_ntfs_acl(&canonical) {
         return false;
     }
-    if let Some(parent) = canonical.parent() {
-        if !has_admin_only_ntfs_acl(parent) {
+    // Verify every intermediate ancestor up to the matched allowed root so an attacker-writable
+    // parent directory cannot rename/replace the protected subtree.
+    let mut cur = canonical.parent();
+    while let Some(dir) = cur {
+        let dir_clean = dir
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        let root_clean = root_path
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        if dir_clean.len() < root_clean.len() {
+            break;
+        }
+        if !has_admin_only_ntfs_acl(dir) {
+            return false;
+        }
+        if dir_clean == root_clean {
+            break;
+        }
+        cur = dir.parent();
+    }
+    let service_root = format!(r"{}\programdata\qzyrium\service\", system_drive);
+    if matched_root == &service_root {
+        let parent_dir = format!(r"{}\programdata\qzyrium", system_drive);
+        if !has_admin_only_ntfs_acl(Path::new(&parent_dir)) {
             return false;
         }
     }

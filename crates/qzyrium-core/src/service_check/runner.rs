@@ -159,6 +159,7 @@ struct RoutingRestoreGuard {
     api: MihomoApiClient,
     prev_global_now: Option<String>,
     prev_mode: Option<String>,
+    serial_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     active: bool,
 }
 
@@ -174,6 +175,7 @@ impl RoutingRestoreGuard {
             self.prev_mode.take(),
         )
         .await;
+        self.serial_guard.take();
     }
 }
 
@@ -186,8 +188,14 @@ impl Drop for RoutingRestoreGuard {
         let api = self.api.clone();
         let prev_now = self.prev_global_now.take();
         let prev_mode = self.prev_mode.take();
+        let serial_guard = self.serial_guard.take();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(restore_routing(api, prev_now, prev_mode));
+            handle.spawn(async move {
+                // Hold the serializer mutex until routing restoration completes so a waiting
+                // caller cannot observe the temporary "global" mode on cancellation.
+                let _guard = serial_guard;
+                restore_routing(api, prev_now, prev_mode).await;
+            });
         }
     }
 }
@@ -226,8 +234,9 @@ pub async fn run_checks_via_proxy(
 
     let mut results = Vec::with_capacity(targets.len());
     for h in handles {
-        if let Ok(r) = h.await {
-            results.push(r);
+        match h.await {
+            Ok(r) => results.push(r),
+            Err(err) => tracing::warn!("Service check task failed to join: {err}"),
         }
     }
     Ok((ip_info, results))
@@ -245,12 +254,13 @@ pub async fn run_service_checks_for_node(
     if let Err(err) = validate_service_check_targets(targets) {
         return (None, unreachable_results(targets, &err.to_string()));
     }
-    static CHECK_SERIALIZER: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+    static CHECK_SERIALIZER: std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
         std::sync::OnceLock::new();
-    let _serial = CHECK_SERIALIZER
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
+    let serial_guard = std::sync::Arc::clone(
+        CHECK_SERIALIZER.get_or_init(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+    )
+    .lock_owned()
+    .await;
 
     // Capture current mode & GLOBAL selection so we can route strictly through `node_name` and restore cleanly
     let prev_configs = api.get_configs().await.ok();
@@ -289,6 +299,7 @@ pub async fn run_service_checks_for_node(
         api: api.clone(),
         prev_global_now,
         prev_mode: None,
+        serial_guard: Some(serial_guard),
         active: true,
     };
 
@@ -378,6 +389,8 @@ pub async fn run_service_checks_isolated(
 
     let mut cmd = hidden_tokio_command(mihomo_binary);
     cmd.kill_on_drop(true)
+        .env("GOGC", "20")
+        .env("GOMEMLIMIT", "32MiB")
         .arg("-d")
         .arg(run_dir)
         .arg("-f")

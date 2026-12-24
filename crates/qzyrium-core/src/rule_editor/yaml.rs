@@ -239,13 +239,12 @@ fn parse_legacy_override_yaml(
 fn match_base_or_build_custom(
     entry: ParsedYamlRuleEntry,
     enabled: bool,
-    base_lookup: &mut HashMap<String, Vec<(usize, &VisualRuleItem)>>,
+    base_lookup: &mut HashMap<String, std::collections::VecDeque<(usize, &VisualRuleItem)>>,
     matched_ids: &mut HashSet<(Option<String>, Option<usize>)>,
 ) -> (VisualRuleItem, Option<usize>) {
     let canon = canonical_rule_string(&entry.rule);
     if let Some(list) = base_lookup.get_mut(&canon) {
-        if !list.is_empty() {
-            let (base_idx, base_item) = list.remove(0);
+        if let Some((base_idx, base_item)) = list.pop_front() {
             let mut matched = base_item.clone();
             matched.is_deleted = false;
             matched.enabled = enabled;
@@ -289,13 +288,14 @@ fn parse_flat_rules_yaml(
     };
 
     // Match base rules by canonical rule string so whitespace/casing differences don't orphan them.
-    let mut base_lookup: HashMap<String, Vec<(usize, &VisualRuleItem)>> = HashMap::new();
+    let mut base_lookup: HashMap<String, std::collections::VecDeque<(usize, &VisualRuleItem)>> =
+        HashMap::new();
     for (orig_idx, b) in base_rules.iter().enumerate() {
         if let Some(ref src) = b.source_rule {
             base_lookup
                 .entry(canonical_rule_string(src))
                 .or_default()
-                .push((orig_idx, b));
+                .push_back((orig_idx, b));
         }
     }
 

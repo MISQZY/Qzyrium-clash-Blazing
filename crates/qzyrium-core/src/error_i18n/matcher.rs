@@ -119,8 +119,9 @@ pub(super) fn match_error_kind(trimmed: &str) -> Option<MatchKind<'_>> {
     if trimmed == "Qzyrium TUN Service installed but did not respond on IPC pipe" {
         return Some(MatchKind::Exact("app", "errTunServiceNoResponse"));
     }
-    if let Some(detail) =
-        trimmed.strip_prefix("Qzyrium TUN Service installed but failed to start:")
+    if let Some(detail) = trimmed
+        .strip_prefix("Qzyrium TUN Service installed but failed to start:")
+        .or_else(|| trimmed.strip_prefix("Qzyrium TUN Service installed but failed to start "))
     {
         return Some(MatchKind::Args(
             "app",
@@ -360,9 +361,11 @@ pub(super) fn match_error_kind(trimmed: &str) -> Option<MatchKind<'_>> {
         "Proxy update requested but local proxy port is unavailable" => {
             Some("errProxyPortUnavailable")
         }
-        "Too many redirects while fetching subscription" => Some("errTooManyRedirects"),
+        "Too many redirects while fetching subscription"
+        | "Too many redirects while fetching external URL" => Some("errTooManyRedirects"),
         "Refused insecure HTTPS to HTTP redirect" => Some("errInsecureRedirect"),
-        "Subscription response exceeds 15 MiB limit" => Some("errSubscriptionTooLarge"),
+        "Subscription response exceeds 15 MiB limit"
+        | "Response exceeds 15 MiB size limit" => Some("errSubscriptionTooLarge"),
         "URL is missing hostname" => Some("errUrlMissingHost"),
         "Localhost URLs are blocked" => Some("errUrlLocalhostBlocked"),
         "Loopback, private, or link-local IP URLs are blocked" => Some("errUrlPrivateIpBlocked"),
@@ -384,6 +387,12 @@ pub(super) fn match_error_kind(trimmed: &str) -> Option<MatchKind<'_>> {
     }
     if trimmed.starts_with("Profile ") && trimmed.ends_with(" is already updating") {
         return Some(MatchKind::Exact("profiles", "errProfileAlreadyUpdating"));
+    }
+
+    if trimmed.starts_with("Backup JSON size (")
+        && trimmed.contains("exceeds maximum allowed limit")
+    {
+        return Some(MatchKind::Exact("networksettings", "errBackupTooLarge"));
     }
 
     // --- Settings / Backup / Themes / Localizations / Background ---

@@ -4,8 +4,9 @@
 
 use super::matcher::{eval_rule_with_providers, NormalizedQuery};
 use super::parser::{split_rule_fields, split_rule_line};
-use serde_yaml::Value as YamlValue;
 use crate::atomic::resolve_safe_provider_path;
+use crate::config_builder::parse_yaml_to_json;
+use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -17,6 +18,7 @@ const MRS_BEHAVIOR_IPCIDR: u8 = 1;
 const MRS_INNER_VERSION: u8 = 1;
 const MAX_MRS_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TEXT_PROVIDER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOTAL_PROVIDER_BYTES: usize = 64 * 1024 * 1024;
 
 /// Succinct LOUDS trie backing a Mihomo `.mrs` domain rule-set (`behavior == 0`).
 #[derive(Debug, Clone)]
@@ -342,25 +344,29 @@ impl RuleProviderIndex {
     }
 
     /// Parse `rule-providers:` and `no-resolve` flags from `rules:` in `yaml`,
-    /// loading referenced local files relative to `base_dir`.
+    /// loading referenced local files relative to `base_dir` within an aggregate memory budget.
     pub fn load_providers_from_yaml(&mut self, yaml: &str, base_dir: &Path) {
-        let Ok(doc) = serde_yaml::from_str::<YamlValue>(yaml) else {
+        let Ok(doc) = parse_yaml_to_json(yaml) else {
             return;
         };
-        if let Some(map) = doc.get("rule-providers").and_then(|v| v.as_mapping()) {
+        let mut total_bytes = 0usize;
+        if let Some(map) = doc.get("rule-providers").and_then(|v| v.as_object()) {
             for (k, spec) in map {
-                let Some(name) = k.as_str() else {
+                if total_bytes >= MAX_TOTAL_PROVIDER_BYTES {
+                    break;
+                }
+                let Some(spec_map) = spec.as_object() else {
                     continue;
                 };
-                let Some(spec_map) = spec.as_mapping() else {
-                    continue;
-                };
-                if let Some(provider) = load_single_provider(spec_map, base_dir) {
-                    self.providers.insert(name.to_string(), provider);
+                if let Some((provider, used_bytes)) =
+                    load_single_provider_budgeted(spec_map, base_dir, MAX_TOTAL_PROVIDER_BYTES - total_bytes)
+                {
+                    total_bytes = total_bytes.saturating_add(used_bytes);
+                    self.providers.insert(k.to_string(), provider);
                 }
             }
         }
-        if let Some(rules_seq) = doc.get("rules").and_then(|v| v.as_sequence()) {
+        if let Some(rules_seq) = doc.get("rules").and_then(|v| v.as_array()) {
             for entry in rules_seq {
                 let Some(line) = entry.as_str() else {
                     continue;
@@ -502,8 +508,12 @@ impl RuleProviderIndex {
     }
 }
 
-/// Parse a raw zstd-compressed Mihomo `.mrs` v1 rule-set from bytes.
-pub fn parse_mrs_bytes(compressed: &[u8]) -> Option<(MrsBehavior, MrsRuleData)> {
+/// Parse a raw zstd-compressed Mihomo `.mrs` v1 rule-set from bytes, returning the decoded
+/// behavior, rule data, and decompressed byte length.
+pub fn parse_mrs_bytes_with_limit(
+    compressed: &[u8],
+    max_decompressed: usize,
+) -> Option<(MrsBehavior, MrsRuleData, usize)> {
     let mut decoder = ruzstd::decoding::StreamingDecoder::new(compressed).ok()?;
     let mut raw = Vec::new();
     let mut buf = [0u8; 32 * 1024];
@@ -512,11 +522,12 @@ pub fn parse_mrs_bytes(compressed: &[u8]) -> Option<(MrsBehavior, MrsRuleData)> 
         if n == 0 {
             break;
         }
-        if raw.len().saturating_add(n) > MAX_MRS_DECOMPRESSED_BYTES {
+        if raw.len().saturating_add(n) > max_decompressed {
             return None;
         }
         raw.extend_from_slice(&buf[..n]);
     }
+    let decompressed_len = raw.len();
     if raw.len() < 22 || &raw[..4] != MRS_MAGIC {
         return None;
     }
@@ -533,14 +544,21 @@ pub fn parse_mrs_bytes(compressed: &[u8]) -> Option<(MrsBehavior, MrsRuleData)> 
     match behavior_byte {
         MRS_BEHAVIOR_DOMAIN => {
             let trie = MrsDomainSet::from_payload(&raw, &mut pos)?;
-            Some((MrsBehavior::Domain, MrsRuleData::Domain(trie)))
+            Some((MrsBehavior::Domain, MrsRuleData::Domain(trie), decompressed_len))
         }
         MRS_BEHAVIOR_IPCIDR => {
             let set = MrsIpCidrSet::from_payload(&raw, &mut pos)?;
-            Some((MrsBehavior::IpCidr, MrsRuleData::IpCidr(set)))
+            Some((MrsBehavior::IpCidr, MrsRuleData::IpCidr(set), decompressed_len))
         }
         _ => None,
     }
+}
+
+/// Parse a raw zstd-compressed Mihomo `.mrs` v1 rule-set from bytes.
+pub fn parse_mrs_bytes(compressed: &[u8]) -> Option<(MrsBehavior, MrsRuleData)> {
+    let (behavior, data, _) =
+        parse_mrs_bytes_with_limit(compressed, MAX_MRS_DECOMPRESSED_BYTES)?;
+    Some((behavior, data))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -566,10 +584,11 @@ fn read_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-fn load_single_provider(
-    spec: &serde_yaml::Mapping,
+fn load_single_provider_budgeted(
+    spec: &serde_json::Map<String, JsonValue>,
     base_dir: &Path,
-) -> Option<RuleProviderSet> {
+    remaining_budget: usize,
+) -> Option<(RuleProviderSet, usize)> {
     let ptype = spec
         .get("type")
         .and_then(|v| v.as_str())
@@ -582,13 +601,17 @@ fn load_single_provider(
         .to_ascii_lowercase();
 
     if ptype == "inline" {
-        let seq = spec.get("payload")?.as_sequence()?;
+        let seq = spec.get("payload")?.as_array()?;
         let items: Vec<String> = seq
             .iter()
             .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
             .map(ToOwned::to_owned)
             .collect();
-        return Some(build_text_provider(&behavior, items));
+        let approx_bytes: usize = items.iter().map(|s| s.len() + 24).sum();
+        if approx_bytes > remaining_budget {
+            return None;
+        }
+        return Some((build_text_provider(&behavior, items), approx_bytes));
     }
 
     let raw_path = spec.get("path").and_then(|v| v.as_str())?;
@@ -609,15 +632,19 @@ fn load_single_provider(
             .is_some_and(|e| e.eq_ignore_ascii_case("mrs"));
 
     if is_mrs {
-        let bytes = read_file_bounded(&resolved, MAX_MRS_DECOMPRESSED_BYTES)?;
-        let (_, parsed) = parse_mrs_bytes(&bytes)?;
-        return match parsed {
-            MrsRuleData::Domain(trie) => Some(RuleProviderSet::Domain(DomainProvider::Mrs(trie))),
-            MrsRuleData::IpCidr(set) => Some(RuleProviderSet::IpCidr(set)),
+        let cap = MAX_MRS_DECOMPRESSED_BYTES.min(remaining_budget);
+        let bytes = read_file_bounded(&resolved, cap)?;
+        let (_, parsed, decompressed_len) = parse_mrs_bytes_with_limit(&bytes, cap)?;
+        let set = match parsed {
+            MrsRuleData::Domain(trie) => RuleProviderSet::Domain(DomainProvider::Mrs(trie)),
+            MrsRuleData::IpCidr(set) => RuleProviderSet::IpCidr(set),
         };
+        return Some((set, decompressed_len.max(bytes.len())));
     }
 
-    let raw_bytes = read_file_bounded(&resolved, MAX_TEXT_PROVIDER_BYTES)?;
+    let cap = MAX_TEXT_PROVIDER_BYTES.min(remaining_budget);
+    let raw_bytes = read_file_bounded(&resolved, cap)?;
+    let used = raw_bytes.len();
     let text = String::from_utf8(raw_bytes).ok()?;
     let is_text_fmt = format == "text"
         || resolved
@@ -630,8 +657,8 @@ fn load_single_provider(
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(ToOwned::to_owned)
             .collect()
-    } else if let Ok(YamlValue::Mapping(m)) = serde_yaml::from_str::<YamlValue>(&text) {
-        let seq = m.get("payload")?.as_sequence()?;
+    } else if let Ok(JsonValue::Object(m)) = parse_yaml_to_json(&text) {
+        let seq = m.get("payload")?.as_array()?;
         seq.iter()
             .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
             .map(ToOwned::to_owned)
@@ -640,7 +667,7 @@ fn load_single_provider(
         return None;
     };
 
-    Some(build_text_provider(&behavior, items))
+    Some((build_text_provider(&behavior, items), used))
 }
 
 fn build_text_provider(behavior: &str, items: Vec<String>) -> RuleProviderSet {

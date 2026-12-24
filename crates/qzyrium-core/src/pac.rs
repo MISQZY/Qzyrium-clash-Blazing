@@ -44,17 +44,21 @@ pub fn generate_default_pac_script(host: &str, port: u16, bypass: &[String]) -> 
 pub fn render_custom_pac_script(template: &str, host: &str, port: u16) -> Result<String> {
     static RE_FIND_PROXY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let trimmed_host = host.trim();
-    if trimmed_host.is_empty()
-        || !trimmed_host
+    let unbracketed = trimmed_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed_host);
+    if unbracketed.is_empty()
+        || !unbracketed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
     {
         bail!("PAC host contains invalid characters");
     }
-    let formatted_host = if trimmed_host.contains(':') {
-        format!("[{trimmed_host}]")
+    let formatted_host = if unbracketed.contains(':') {
+        format!("[{unbracketed}]")
     } else {
-        trimmed_host.to_string()
+        unbracketed.to_string()
     };
     let port_str = port.to_string();
     let rendered = template

@@ -118,6 +118,7 @@ fn build_proxy_group(
         "fallback" => "Fallback".to_string(),
         "load-balance" => "LoadBalance".to_string(),
         "relay" => "Relay".to_string(),
+        "smart" => "Smart".to_string(),
         _ => raw_type.to_string(),
     };
 
@@ -263,7 +264,10 @@ pub fn parse_offline_proxies(
     selected: &HashMap<String, String>,
 ) -> (Vec<ProxyGroup>, Vec<ProxyNode>) {
     let cleaned = yaml_str.strip_prefix('\u{feff}').unwrap_or(yaml_str);
-    let Ok(root) = crate::config_builder::parse_yaml_to_json(cleaned) else {
+    let Ok(root) = crate::config_builder::parse_yaml_top_keys_to_json(
+        cleaned,
+        &["proxies", "proxy-providers", "proxy-groups"],
+    ) else {
         return (Vec::new(), Vec::new());
     };
     let Some(root_obj) = root.as_object() else {
@@ -395,4 +399,24 @@ pub fn parse_offline_proxies(
 
     let nodes: Vec<ProxyNode> = nodes_map.into_values().collect();
     (groups, nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_offline_proxies_skips_huge_rules_section() {
+        let mut yaml = String::with_capacity(9 * 1024 * 1024);
+        yaml.push_str(
+            "proxies:\n  - name: EU-1\n    type: ss\n    server: 1.1.1.1\n    port: 443\n    cipher: aes-256-gcm\n    password: pass\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - EU-1\nrules:\n",
+        );
+        for i in 0..260_005 {
+            use std::fmt::Write;
+            let _ = writeln!(&mut yaml, "  - DOMAIN,s{i}.example,DIRECT");
+        }
+        let (groups, nodes) = parse_offline_proxies(&yaml, Path::new(""), &HashMap::new());
+        assert!(groups.iter().any(|g| g.name == "PROXY" && g.all == ["EU-1"]));
+        assert!(nodes.iter().any(|n| n.name == "EU-1"));
+    }
 }

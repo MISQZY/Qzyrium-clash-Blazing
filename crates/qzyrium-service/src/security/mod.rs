@@ -6,6 +6,8 @@ pub use acl::{is_path_admin_protected, lock_admin_only_dir, reject_reparse_point
 use acl::walk_dir_entries_rejecting_reparse;
 pub use win_primitives::{current_user_sid_string, KillOnCloseJob};
 #[cfg(windows)]
+pub(crate) use win_primitives::sid_to_string;
+#[cfg(windows)]
 pub use win_primitives::{spawn_elevated_process, ComStaGuard, OwnedSecurityDescriptor};
 
 use crate::protocol::ServiceManifest;

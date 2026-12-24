@@ -72,7 +72,7 @@ pub fn bridge_spawn_process_with_inherited_fd(
     source_fd: i32,
     target_fd: i32,
 ) -> String {
-    use std::os::unix::io::{FromRawFd, IntoRawFd, OwnedFd};
+    use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::Command;
 
@@ -167,18 +167,29 @@ pub fn bridge_spawn_process_with_inherited_fd(
     drop(pipe_write);
 
     match spawn_res {
-        Ok(child) => {
+        Ok(mut child) => {
             let Ok(pid) = i32::try_from(child.id()) else {
+                let _ = child.kill();
+                let _ = child.wait();
                 return spawn_err("Spawned child PID exceeds i32 range");
             };
-            let stdout_fd = pipe_read.into_raw_fd();
-            // Dropping Child does not kill the process; caller reaps via bridge_wait_process_exit(pid).
-            serde_json::to_string(&json!({
+            // Serialize JSON before releasing ownership of `pipe_read` so serialization failure never leaks the FD.
+            let raw_fd = pipe_read.as_raw_fd();
+            match serde_json::to_string(&json!({
                 "ok": true,
                 "pid": pid,
-                "stdoutFd": stdout_fd,
-            }))
-            .unwrap_or_else(|_| spawn_err("Serialization failed"))
+                "stdoutFd": raw_fd,
+            })) {
+                Ok(json) => {
+                    let _ = pipe_read.into_raw_fd();
+                    json
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    spawn_err("Serialization failed")
+                }
+            }
         }
         Err(e) => spawn_err(format!("spawn failed: {e}")),
     }

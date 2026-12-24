@@ -20,6 +20,75 @@ const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(3);
 const IPC_MUTATION_WAIT_TIMEOUT: Duration = Duration::from_secs(38);
 
+fn validate_local_sync_geo_source_dir(raw: &str) -> Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Invalid SyncGeo source directory (empty path)");
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        anyhow::bail!("Invalid SyncGeo source directory (must be a local absolute path)");
+    }
+    if trimmed
+        .split(['\\', '/'])
+        .any(|seg| seg == "." || seg == "..")
+    {
+        anyhow::bail!("Invalid SyncGeo source directory (traversal segments are forbidden)");
+    }
+    let src = PathBuf::from(trimmed);
+    if !src.is_absolute() {
+        anyhow::bail!("Invalid SyncGeo source directory (must be a local absolute path)");
+    }
+    let mut comps = src.components();
+    let Some(Component::Prefix(prefix)) = comps.next() else {
+        anyhow::bail!("Invalid SyncGeo source directory (must start with a local drive letter)");
+    };
+    let drive_letter = match prefix.kind() {
+        Prefix::Disk(letter) => letter,
+        _ => anyhow::bail!("Invalid SyncGeo source directory (non-disk prefix is forbidden)"),
+    };
+    if !matches!(comps.next(), Some(Component::RootDir)) {
+        anyhow::bail!("Invalid SyncGeo source directory (drive-relative paths are forbidden)");
+    }
+    let mut normal_count = 0usize;
+    for comp in comps {
+        match comp {
+            Component::Normal(_) => normal_count += 1,
+            _ => anyhow::bail!("Invalid SyncGeo source directory (traversal segments are forbidden)"),
+        }
+    }
+    if normal_count == 0 {
+        anyhow::bail!("Invalid SyncGeo source directory (drive root is forbidden)");
+    }
+    // Verify the drive is a fixed local volume (reject network/SMB/WebDAV/removable roots).
+    let root_wide: Vec<u16> = format!("{}:\\\0", drive_letter as char)
+        .encode_utf16()
+        .collect();
+    let drive_type = unsafe {
+        windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(
+            root_wide.as_ptr(),
+        ))
+    };
+    const DRIVE_FIXED: u32 = 3;
+    if drive_type != DRIVE_FIXED {
+        anyhow::bail!("Invalid SyncGeo source directory (drive is not a fixed local disk)");
+    }
+    Ok(src)
+}
+
+fn reject_reparse_points_with_ancestors(src: &std::path::Path) -> Result<()> {
+    let mut cur = Some(src);
+    while let Some(dir) = cur {
+        // Stop before the drive root (e.g. `C:\`) which has no parent and cannot be a junction.
+        if dir.parent().is_none() {
+            break;
+        }
+        crate::security::reject_reparse_point(dir)?;
+        cur = dir.parent();
+    }
+    Ok(())
+}
+
 fn create_secured_pipe(
     pipe_name: &str,
     sddl: &str,
@@ -142,6 +211,7 @@ where
 
 async fn handle_pipe_client(
     mut pipe: NamedPipeServer,
+    root: Arc<PathBuf>,
     manager: Arc<Mutex<CoreManager>>,
     logs: Arc<Mutex<VecDeque<String>>>,
     status_snapshot: Arc<RwLock<ServiceStatus>>,
@@ -310,6 +380,77 @@ async fn handle_pipe_client(
             })
             .await
         }
+        ServiceRequest::SyncGeo { source_dir } => {
+            match validate_local_sync_geo_source_dir(&source_dir) {
+                Err(err) => ServiceResponse::Error {
+                    message: format!("{err}"),
+                },
+                Ok(src) => {
+                    let mgr = manager.clone();
+                    let root_dir = root.clone();
+                    run_detached_mutation(Duration::from_secs(15), "sync_geo", move |cancel| async move {
+                        let _guard = mgr.lock().await;
+                        if cancel.is_abandoned() {
+                            return ServiceResponse::Error {
+                                message: "Geo sync cancelled after IPC timeout".to_string(),
+                            };
+                        }
+                        let res = tokio::task::spawn_blocking(move || -> Result<usize> {
+                            reject_reparse_points_with_ancestors(&src)?;
+                            let src_meta = std::fs::symlink_metadata(&src)
+                                .with_context(|| format!("Geo source dir inaccessible: {}", src.display()))?;
+                            if !src_meta.is_dir() {
+                                anyhow::bail!("Geo source path is not a directory: {}", src.display());
+                            }
+                            let run_dir = root_dir.join("run");
+                            crate::security::reject_reparse_point(&run_dir)?;
+                            let mut copied = 0usize;
+                            for name in qzyrium_core::geo::GEO_FILES {
+                                let (src_candidate, dst_name) = if name.eq_ignore_ascii_case("country.mmdb") {
+                                    let upper = src.join("Country.mmdb");
+                                    let lower = src.join("country.mmdb");
+                                    let picked = if std::fs::symlink_metadata(&upper)
+                                        .is_ok_and(|m| m.file_type().is_file())
+                                    {
+                                        upper
+                                    } else {
+                                        lower
+                                    };
+                                    (picked, "Country.mmdb")
+                                } else {
+                                    (src.join(name), *name)
+                                };
+                                if !std::fs::symlink_metadata(&src_candidate)
+                                    .is_ok_and(|m| m.file_type().is_file())
+                                {
+                                    continue;
+                                }
+                                let d = run_dir.join(dst_name);
+                                if qzyrium_core::geo::sync_geo_file(&src_candidate, &d)? {
+                                    copied += 1;
+                                }
+                            }
+                            if copied > 0 {
+                                crate::security::lock_admin_only_dir(&run_dir)?;
+                            }
+                            Ok(copied)
+                        })
+                        .await;
+                        let _ = cancel.try_complete();
+                        match res {
+                            Ok(Ok(copied)) => ServiceResponse::GeoSynced { copied },
+                            Ok(Err(e)) => ServiceResponse::Error {
+                                message: format!("Failed to sync geo resources: {e:#}"),
+                            },
+                            Err(e) => ServiceResponse::Error {
+                                message: format!("Geo sync task panicked: {e}"),
+                            },
+                        }
+                    })
+                    .await
+                }
+            }
+        }
     };
 
     let write_res: Result<()> = tokio::time::timeout(Duration::from_secs(5), async {
@@ -349,6 +490,7 @@ pub(super) async fn run_ipc_server_with_ready(
         mixed_port: None,
         mihomo_version: None,
     }));
+    let root_arc = Arc::new(root.clone());
     let manager = Arc::new(Mutex::new(CoreManager::new(
         root,
         manifest.mihomo_sha256,
@@ -413,6 +555,7 @@ pub(super) async fn run_ipc_server_with_ready(
                     };
                     match permits.clone().try_acquire_owned() {
                         Ok(permit) => {
+                            let root_ref = root_arc.clone();
                             let mgr = manager.clone();
                             let logs_ref = logs.clone();
                             let snap_ref = status_snapshot.clone();
@@ -421,6 +564,7 @@ pub(super) async fn run_ipc_server_with_ready(
                                 let _permit = permit;
                                 handle_pipe_client(
                                     connected,
+                                    root_ref,
                                     mgr,
                                     logs_ref,
                                     snap_ref,
@@ -512,5 +656,35 @@ mod tests {
         .await;
 
         assert!(matches!(resp, ServiceResponse::Stopped));
+    }
+
+    #[test]
+    fn sync_geo_source_dir_rejects_mixed_slash_unc_device_and_traversal() {
+        for bad in [
+            "",
+            "   ",
+            r"\\attacker\share",
+            "//attacker/share",
+            r"\/attacker\share",
+            r"/\attacker\share",
+            r"\/?\C:\foo",
+            r"\\?\C:\foo",
+            r"\\.\pipe\foo",
+            "C:relative",
+            r"C:\",
+            r"C:\a\..\b",
+            r"C:\a\.\b",
+        ] {
+            assert!(
+                validate_local_sync_geo_source_dir(bad).is_err(),
+                "expected SyncGeo source path {bad:?} to be rejected"
+            );
+        }
+        let temp = std::env::temp_dir();
+        assert!(
+            validate_local_sync_geo_source_dir(temp.to_str().unwrap()).is_ok(),
+            "expected local temp dir {:?} to be accepted",
+            temp
+        );
     }
 }

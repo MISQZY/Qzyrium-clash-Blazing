@@ -211,14 +211,23 @@ pub fn find_unix_bin(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
-/// Resolve an absolute executable path inside `%SystemRoot%\System32` (prevents PATH hijacking).
+/// Resolve an absolute executable path inside the Windows System32 directory
+/// via `GetSystemDirectoryW` (never trusting `SystemRoot`/`WINDIR` env vars or `PATH`).
 #[cfg(windows)]
 pub fn system32_binary(name: &str) -> std::path::PathBuf {
-    let root = std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("WINDIR"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-    root.join("System32").join(name)
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+    }
+
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let sys_dir = if len > 0 && len < buf.len() {
+        std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+    } else {
+        std::path::PathBuf::from(r"C:\Windows\System32")
+    };
+    sys_dir.join(name)
 }
 
 /// Execute `mihomo -t -d <run_dir> -f <config_path>` with a timeout and captured output.
