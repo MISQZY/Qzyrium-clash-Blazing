@@ -169,6 +169,8 @@ pub fn render_toasts(
                     .font_medium()
                     .text_color(p.warning)
                     .cursor_pointer()
+                    .hover(move |st| st.bg(p.warning.opacity(0.28)))
+                    .active(move |st| st.bg(p.warning.opacity(0.36)))
                     .on_click(move |_, _, cx| {
                         entity_admin.update(cx, |s, cx| s.restart_as_admin(cx));
                     })

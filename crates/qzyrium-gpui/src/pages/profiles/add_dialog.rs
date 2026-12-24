@@ -12,7 +12,7 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Styled, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Editor, Input};
+use gpui_component::input::Editor;
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::AddProfileDto;
 
@@ -88,11 +88,6 @@ impl ProfilesPageView {
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .pr(px(if local {
-                            crate::components::SCROLLBAR_GUTTER
-                        } else {
-                            8.0
-                        }))
                         .flex()
                         .flex_col()
                         .gap(px(14.0))
@@ -167,7 +162,9 @@ impl ProfilesPageView {
                                                     cx.t("profiles", "clashUrlSupportHint"),
                                                 )),
                                         )
-                                        .child(Input::new(&self.add_url_input)),
+                                        .child(crate::components::form::settings_input(
+                                            &self.add_url_input,
+                                        )),
                                 )
                                 // Collapsible Advanced
                                 .child(

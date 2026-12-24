@@ -65,7 +65,7 @@ pub fn toggle_pill_disabled(
             .flex_shrink_0()
             .opacity(0.45)
             .cursor_default()
-            .child(render_switch_visual(false, p))
+            .child(render_switch_visual(on, p))
     } else {
         div()
             .id(id)

@@ -189,7 +189,7 @@ impl ProfilesPageView {
     }
 
     fn find_filtered_rule_pos(&self, rule_id: &str, cx: &App) -> Option<usize> {
-        let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
+        let search_q = self.rule_search_input.read(cx).value().trim().to_lowercase();
         let s = self.state.read(cx);
         if let Some((v, q, indices, _, _)) = self.rule_filter_cache.as_ref() {
             if *v == s.visual_rules_version && q == &search_q {
@@ -202,9 +202,7 @@ impl ProfilesPageView {
             .iter()
             .filter(|item| {
                 search_q.is_empty()
-                    || convert_visual_rule_to_string(item)
-                        .to_ascii_lowercase()
-                        .contains(&search_q)
+                    || crate::format::contains_ci(&convert_visual_rule_to_string(item), &search_q)
             })
             .position(|item| item.id == rule_id)
     }

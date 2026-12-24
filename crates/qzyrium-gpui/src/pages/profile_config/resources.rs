@@ -278,6 +278,7 @@ impl ProfileConfigPageView {
                         let size_txt = cached_size
                             .map(|len| crate::format::format_bytes_locale(len, &locale))
                             .unwrap_or_else(|| "—".to_string());
+                        let is_downloading = st.read(cx).geodata_downloading.contains(kind);
                         let p_h = p.clone();
                         div()
                             .id(id)
@@ -294,12 +295,19 @@ impl ProfileConfigPageView {
                             .font_medium()
                             .whitespace_nowrap()
                             .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(p_h.muted))
-                            .on_click(move |_, _, cx| {
-                                st.update(cx, |s, cx| s.download_geodata(kind, cx));
+                            .when(is_downloading, |el| el.opacity(0.6).cursor_default())
+                            .when(!is_downloading, |el| {
+                                el.cursor_pointer()
+                                    .hover(move |s| s.bg(p_h.muted))
+                                    .on_click(move |_, _, cx| {
+                                        st.update(cx, |s, cx| s.download_geodata(kind, cx));
+                                    })
                             })
-                            .child(lucide_icon("download", px(13.0), p.primary))
+                            .child(lucide_icon(
+                                if is_downloading { "loader" } else { "download" },
+                                px(13.0),
+                                p.primary,
+                            ))
                             .child(file)
                             .child(
                                 div()

@@ -10,6 +10,7 @@ use qzyrium_core::geo::parse_profile_header_fast;
 use qzyrium_core::{ActiveConfigBuilder, AddProfileDto, ProfileFetchOptions, ProfileItem};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 impl AppState {
     pub fn active_profile(&self) -> Option<&ProfileItem> {
@@ -26,6 +27,7 @@ impl AppState {
         } else {
             self.profiles_ui.items.push(item);
         }
+        self.profiles_version = self.profiles_version.wrapping_add(1);
     }
 
     pub(super) fn insert_logo_path(&mut self, url: String, path: PathBuf) {
@@ -95,6 +97,7 @@ impl AppState {
         let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel::<(String, Option<PathBuf>)>(32);
 
         let pending_cleanup = pending.clone();
+        let pending_guard = pending.clone();
         tokio.spawn(async move {
             use futures_util::stream::{self, StreamExt};
             let (cached_hits, to_download, failed_lookup) = match tokio::task::spawn_blocking({
@@ -183,6 +186,11 @@ impl AppState {
                     return;
                 }
             }
+            let _ = this.update(cx, |s, _| {
+                for url in pending_guard {
+                    s.logo_cache_inflight.remove(&url);
+                }
+            });
         })
         .detach();
     }
@@ -197,7 +205,7 @@ impl AppState {
 
     pub fn set_active_profile_yaml(&mut self, yaml: &str) {
         self.profile_yaml_gen = self.profile_yaml_gen.wrapping_add(1);
-        self.cached_profile_header = parse_profile_header_fast(yaml);
+        self.cached_profile_header = Arc::new(parse_profile_header_fast(yaml));
         self.refresh_effective_core();
     }
 
@@ -245,7 +253,7 @@ impl AppState {
                     return;
                 }
                 if let Ok((header, offline)) = res {
-                    s.cached_profile_header = header;
+                    s.cached_profile_header = Arc::new(header);
                     s.refresh_effective_core();
                     if s.core_status != CoreState::Running {
                         if let Some((groups, nodes)) = offline {
@@ -340,6 +348,7 @@ impl AppState {
             |(profs, active), s, cx| {
                 s.profiles_ui.items = profs;
                 s.profiles_ui.active_id = active;
+                s.profiles_version = s.profiles_version.wrapping_add(1);
                 cx.notify();
             },
         );
@@ -662,9 +671,9 @@ impl AppState {
         let write_tx = self.settings_write_tx.clone();
         enum ActivateProfileOutcome {
             Activated(String, String, u64, serde_json::Value),
-            Failed(anyhow::Error),
+            Failed(anyhow::Error, Option<(u64, serde_json::Value)>),
             ProfileRollbackFailed(anyhow::Error, anyhow::Error),
-            CoreRollbackFailed(anyhow::Error, anyhow::Error),
+            CoreRollbackFailed(anyhow::Error, anyhow::Error, Option<(u64, serde_json::Value)>),
         }
         self.spawn_tokio(
             cx,
@@ -681,18 +690,27 @@ impl AppState {
                 if running {
                     if let Err(err) = services.hooks.reload_core().await {
                         services.profiles.set_active_profile_id(previous).await;
-                        if let Err(rollback) = super::settings::write_settings_via_queue(
+                        let rb_settings = match super::settings::write_settings_via_queue(
                             &write_tx,
                             json!({ "activeProfileId": old_setting }),
                         )
                         .await
                         {
-                            return Ok(ActivateProfileOutcome::ProfileRollbackFailed(err, rollback));
-                        }
+                            Ok(pair) => pair,
+                            Err(rollback) => {
+                                return Ok(ActivateProfileOutcome::ProfileRollbackFailed(
+                                    err, rollback,
+                                ));
+                            }
+                        };
                         if let Err(rollback) = services.hooks.reload_core().await {
-                            return Ok(ActivateProfileOutcome::CoreRollbackFailed(err, rollback));
+                            return Ok(ActivateProfileOutcome::CoreRollbackFailed(
+                                err,
+                                rollback,
+                                Some(rb_settings),
+                            ));
                         }
-                        return Ok(ActivateProfileOutcome::Failed(err));
+                        return Ok(ActivateProfileOutcome::Failed(err, Some(rb_settings)));
                     }
                 }
                 Ok(ActivateProfileOutcome::Activated(id, yaml, seq, updated))
@@ -723,7 +741,10 @@ impl AppState {
                         );
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
-                    Ok(ActivateProfileOutcome::CoreRollbackFailed(err, rollback)) => {
+                    Ok(ActivateProfileOutcome::CoreRollbackFailed(err, rollback, rb_settings)) => {
+                        if let Some((seq, v)) = rb_settings {
+                            s.apply_persisted_settings(seq, v);
+                        }
                         let err_s = Self::localize_error(&err, cx);
                         let rb_s = Self::localize_error(&rollback, cx);
                         let msg = cx.t_args(
@@ -733,7 +754,13 @@ impl AppState {
                         );
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
-                    Ok(ActivateProfileOutcome::Failed(err)) | Err(err) => {
+                    Ok(ActivateProfileOutcome::Failed(err, rb_settings)) => {
+                        if let Some((seq, v)) = rb_settings {
+                            s.apply_persisted_settings(seq, v);
+                        }
+                        s.push_toast(err.to_string(), ToastKind::Error, cx);
+                    }
+                    Err(err) => {
                         s.push_toast(err.to_string(), ToastKind::Error, cx);
                     }
                 }
@@ -744,7 +771,9 @@ impl AppState {
     }
 
     pub fn update_profile(&mut self, id: String, cx: &mut Context<Self>) {
-        self.profiles_ui.updating_ids.insert(id.clone());
+        if !self.profiles_ui.updating_ids.insert(id.clone()) {
+            return;
+        }
         cx.notify();
 
         let opts = self.build_fetch_options();
@@ -820,6 +849,7 @@ impl AppState {
                     };
                     s.profiles_ui.items.retain(|p| p.id != id);
                     s.profiles_ui.active_id = active;
+                    s.profiles_version = s.profiles_version.wrapping_add(1);
                     s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
                     if s.profiles_ui.info_dialog_id.as_deref() == Some(id.as_str()) {
                         s.profiles_ui.info_dialog_id = None;
@@ -838,10 +868,12 @@ impl AppState {
                     }
                     s.ensure_backgrounds_cached(cx);
                     if was_active {
-                        if s.core_status == CoreState::Running && s.profiles_ui.active_id.is_none()
+                        if matches!(s.core_status, CoreState::Running | CoreState::Starting)
+                            && s.profiles_ui.active_id.is_none()
                         {
                             s.set_active_profile_yaml(&active_yaml);
-                            s.toggle_kernel(cx);
+                            s.load_offline_proxies_from_yaml(&active_yaml);
+                            s.stop_core_or_queue(cx);
                         } else {
                             s.apply_active_profile_yaml(active_yaml, cx);
                         }

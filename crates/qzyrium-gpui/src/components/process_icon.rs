@@ -20,7 +20,7 @@ pub fn process_icon(path: &str, name: &str, size: f32, tint: Hsla) -> impl IntoE
 impl RenderOnce for ProcessIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         #[cfg(windows)]
-        if let Some(Some(image)) = window.use_asset::<native::Executable>(&self.path, cx) {
+        if let Some(image) = native::get_or_load(&self.path, window, cx) {
             return gpui::img(image)
                 .size(px(self.size))
                 .flex_shrink_0()
@@ -34,9 +34,10 @@ impl RenderOnce for ProcessIcon {
 
 #[cfg(windows)]
 mod native {
-    use gpui::{App, Asset, RenderImage};
+    use gpui::{App, RenderImage, Window};
     use std::{
-        future::Future,
+        cell::RefCell,
+        collections::{HashMap, HashSet},
         path::{Path, PathBuf},
         sync::Arc,
     };
@@ -45,14 +46,85 @@ mod native {
     use windows::Win32::UI::Shell::ExtractIconExW;
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL, HICON};
 
-    pub struct Executable;
-    impl Asset for Executable {
-        type Source = String;
-        type Output = Option<Arc<RenderImage>>;
-        fn load(path: String, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-            cx.background_executor()
-                .spawn(async move { extract(&path).map(Arc::new) })
+    const MAX_ENTRIES: usize = 64;
+
+    struct IconCache {
+        entries: HashMap<String, (Option<Arc<RenderImage>>, u64)>,
+        in_flight: HashSet<String>,
+        pending_drop: Vec<Arc<RenderImage>>,
+        tick: u64,
+    }
+
+    impl IconCache {
+        fn new() -> Self {
+            Self {
+                entries: HashMap::new(),
+                in_flight: HashSet::new(),
+                pending_drop: Vec::new(),
+                tick: 0,
+            }
         }
+
+        fn insert(&mut self, key: String, image: Option<Arc<RenderImage>>) {
+            self.in_flight.remove(&key);
+            self.tick = self.tick.wrapping_add(1);
+            if let Some((Some(old), _)) = self.entries.insert(key, (image, self.tick)) {
+                self.pending_drop.push(old);
+            }
+            while self.entries.len() > MAX_ENTRIES {
+                let oldest = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, (_, t))| *t)
+                    .map(|(k, _)| k.clone());
+                let Some(evict_key) = oldest else {
+                    break;
+                };
+                if let Some((Some(old), _)) = self.entries.remove(&evict_key) {
+                    self.pending_drop.push(old);
+                }
+            }
+        }
+    }
+
+    thread_local! {
+        static CACHE: RefCell<IconCache> = RefCell::new(IconCache::new());
+    }
+
+    pub fn get_or_load(path: &str, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+        let to_drop = CACHE.with(|c| std::mem::take(&mut c.borrow_mut().pending_drop));
+        for img in to_drop {
+            let _ = window.drop_image(img);
+        }
+
+        let (hit, should_spawn) = CACHE.with(|c| {
+            let mut cache = c.borrow_mut();
+            if cache.entries.contains_key(path) {
+                cache.tick = cache.tick.wrapping_add(1);
+                let next_tick = cache.tick;
+                if let Some((img, last_tick)) = cache.entries.get_mut(path) {
+                    *last_tick = next_tick;
+                    return (img.clone(), false);
+                }
+            }
+            let spawn = cache.in_flight.insert(path.to_owned());
+            (None, spawn)
+        });
+
+        if should_spawn {
+            let key = path.to_owned();
+            let key_bg = key.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { extract(&key_bg).map(Arc::new) });
+            cx.spawn(async move |cx| {
+                let image = task.await;
+                CACHE.with(|c| c.borrow_mut().insert(key, image));
+                cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
+        }
+        hit
     }
 
     fn resolve_name(name: &str) -> Option<PathBuf> {

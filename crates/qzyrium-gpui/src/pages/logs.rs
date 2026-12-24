@@ -33,15 +33,7 @@ use qzyrium_core::{LogMessage, LogSource};
 use serde_json::json;
 use std::rc::Rc;
 
-fn contains_ascii_ci(hay: &str, needle_lower: &str) -> bool {
-    let n = needle_lower.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    hay.as_bytes()
-        .windows(n.len())
-        .any(|w| w.eq_ignore_ascii_case(n))
-}
+use crate::format::contains_ci;
 
 fn entry_matches_log_filter(
     entry: &LogMessage,
@@ -53,8 +45,8 @@ fn entry_matches_log_filter(
         return false;
     }
     query.is_empty()
-        || contains_ascii_ci(&entry.payload, query)
-        || contains_ascii_ci(&entry.time, query)
+        || contains_ci(&entry.payload, query)
+        || contains_ci(&entry.time, query)
 }
 
 pub struct LogsPageView {
@@ -106,7 +98,7 @@ impl Render for LogsPageView {
         let level_filter = s.log_level_filter.clone();
         let auto_scroll = s.log_auto_scroll;
         let logs_version = s.logs_version;
-        let query = self.search_input.read(cx).value().trim().to_ascii_lowercase();
+        let query = self.search_input.read(cx).value().trim().to_lowercase();
 
         let (raw_logs, cur_seq, cur_clear_gen) = match source {
             LogSource::Mihomo => (&s.logs, s.logs_seq, s.logs_clear_gen),
@@ -532,7 +524,14 @@ impl Render for LogsPageView {
                                             .map_or(entry.time.as_str(), |(_, time)| time);
                                         let is_mihomo = entry.source == LogSource::Mihomo;
                                         let st_cp = st_row_copy.clone();
-                                        let row_copy_key = format!("log-row:{}:{}", entry.time, idx);
+                                        let row_copy_key = {
+                                            use std::hash::{Hash, Hasher};
+                                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                                            entry.timestamp_ms.hash(&mut h);
+                                            entry.time.hash(&mut h);
+                                            entry.payload.hash(&mut h);
+                                            format!("log-row:{:x}", h.finish())
+                                        };
                                         let row_copied = st_row_copy.read(cx).is_copied(&row_copy_key);
                                         let raw_copy = entry.payload.clone();
                                         let copied_lbl = copied_msg.clone();

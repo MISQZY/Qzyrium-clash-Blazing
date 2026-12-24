@@ -226,7 +226,7 @@ impl ProfilesPageView {
                     .whitespace_normal()
                     .child(meta_line),
             )
-            .pr(px(8.0))
+            .pr(px(crate::components::SCROLLBAR_GUTTER))
             .overflow_y_scrollbar()
     }
 

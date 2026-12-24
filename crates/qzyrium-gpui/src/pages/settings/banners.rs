@@ -343,19 +343,58 @@ pub(crate) fn subpage_header(
     subpage_header_inner(p, title, None, back_label, on_back)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn subpage_header_with_reset(
     p: &QzyriumPalette,
     title: String,
     reset_id: &'static str,
     reset_label: String,
-    on_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    confirming: bool,
+    cancel_label: String,
+    on_request_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_cancel_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_confirm_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     back_label: String,
     on_back: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
-    let reset_btn = toolbar_btn(p, reset_id, Some("rotate-ccw"), reset_label)
-        .on_click(on_reset)
-        .into_any_element();
-    subpage_header_inner(p, title, Some(reset_btn), back_label, on_back)
+    let reset_el = if confirming {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                toolbar_btn(p, SharedString::from(format!("{reset_id}-cancel")), None, cancel_label)
+                    .on_click(on_cancel_reset),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{reset_id}-confirm")))
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(px(10.0))
+                    .bg(crate::theme::mix_hsla(p.destructive, 0.14, p.card))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_xs()
+                    .font_medium()
+                    .text_color(p.destructive)
+                    .cursor_pointer()
+                    .hover({
+                        let hover_bg = crate::theme::mix_hsla(p.destructive, 0.22, p.card);
+                        move |st| st.bg(hover_bg)
+                    })
+                    .on_click(on_confirm_reset)
+                    .child(lucide_icon("triangle-alert", px(13.0), p.destructive))
+                    .child(reset_label),
+            )
+            .into_any_element()
+    } else {
+        toolbar_btn(p, reset_id, Some("rotate-ccw"), reset_label)
+            .on_click(on_request_reset)
+            .into_any_element()
+    };
+    subpage_header_inner(p, title, Some(reset_el), back_label, on_back)
 }
 
 #[allow(clippy::too_many_arguments)]

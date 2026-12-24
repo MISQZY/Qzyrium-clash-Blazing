@@ -15,7 +15,7 @@ use gpui_component::StyledExt as _;
 
 /// Clean modal dialog card matching Android `QzyriumModalDialog`.
 pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, gap: Pixels) -> Div {
-    let r = if radius <= 12.0 { 18.0 } else { radius };
+    let r = radius.max(14.0);
     div()
         .w(width)
         .max_w_full()

@@ -253,7 +253,19 @@ pub(super) fn render_service_check_dialog(
                                     .child(checking_lbl),
                             )
                     })
-                    .when(!running, |col| {
+                    .when(!running && results.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .py(px(28.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child(cx.t("proxies", "serviceStatus_unknown")),
+                        )
+                    })
+                    .when(!running && !results.is_empty(), |col| {
                         col.children(results.into_iter().enumerate().map(|(idx, res)| {
                             let badge_tone = match res.status.as_str() {
                                 "available" => BadgeTone::Success,

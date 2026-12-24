@@ -5,6 +5,7 @@ use crate::assets::EmbeddedAssets;
 use gpui::{App, Global};
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const NAMESPACES: &[&str] = &[
     "app",
@@ -22,9 +23,9 @@ const NAMESPACES: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct I18n {
     pub locale: String,
-    en: HashMap<String, HashMap<String, String>>,
-    ru: HashMap<String, HashMap<String, String>>,
-    custom: HashMap<String, HashMap<String, String>>,
+    en: Arc<HashMap<String, HashMap<String, String>>>,
+    ru: Arc<HashMap<String, HashMap<String, String>>>,
+    custom: Arc<HashMap<String, HashMap<String, String>>>,
 }
 
 impl Global for I18n {}
@@ -93,9 +94,9 @@ impl I18n {
     pub fn new(locale: &str) -> Self {
         Self {
             locale: locale.to_string(),
-            en: flatten(catalog_with_shared("en")),
-            ru: flatten(catalog_with_shared("ru")),
-            custom: HashMap::new(),
+            en: Arc::new(flatten(catalog_with_shared("en"))),
+            ru: Arc::new(flatten(catalog_with_shared("ru"))),
+            custom: Arc::new(HashMap::new()),
         }
     }
 
@@ -104,7 +105,7 @@ impl I18n {
     }
 
     pub fn set_custom_overrides(&mut self, overrides: Catalog) {
-        self.custom = flatten(overrides);
+        self.custom = Arc::new(flatten(overrides));
     }
 
     pub fn has_key(&self, ns: &str, key: &str) -> bool {
@@ -170,7 +171,8 @@ impl I18n {
         if custom.is_some_and(|m| m.contains_key(key) && !m.contains_key(&specific_key)) {
             return self.t_args(ns, key, &[("count", &count_s)]);
         }
-        if custom.is_some_and(|m| m.contains_key(&specific_key)) || self.has_key(ns, &specific_key)
+        if custom.is_some_and(|m| m.contains_key(&specific_key))
+            || self.has_key_in_locale(&self.locale, ns, &specific_key)
         {
             self.t_args(ns, &specific_key, &[("count", &count_s)])
         } else {
@@ -225,11 +227,11 @@ mod tests {
     #[test]
     fn has_key_in_locale_checks_each_catalog_independently() {
         let mut i18n = I18n::new("en");
-        i18n.en
+        Arc::make_mut(&mut i18n.en)
             .entry("test_ns".to_string())
             .or_default()
             .insert("only_en".to_string(), "Hello".to_string());
-        i18n.ru
+        Arc::make_mut(&mut i18n.ru)
             .entry("test_ns".to_string())
             .or_default()
             .insert("only_ru".to_string(), "Привет".to_string());

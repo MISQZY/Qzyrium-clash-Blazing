@@ -229,6 +229,7 @@ impl SettingsPageView {
             recording_shortcut: None,
             shortcut_focus,
             reset_confirm: false,
+            subpage_reset_confirm: None,
             crop_session_preview: None,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_aspect: None,

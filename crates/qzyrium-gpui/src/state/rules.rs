@@ -41,7 +41,7 @@ impl AppState {
     }
 
     pub fn fetch_rules(&mut self, cx: &mut Context<Self>) {
-        if self.view_suspended
+        if self.is_view_inactive()
             || self.active_tab != NavTab::Rules
             || self.core_status != CoreState::Running
         {

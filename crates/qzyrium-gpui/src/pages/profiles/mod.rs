@@ -15,7 +15,8 @@ mod rule_editor_ops;
 mod rule_editor_rows;
 
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_footer,
+    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
+    dialog_footer, dialog_header, dialog_title_block,
 };
 use crate::components::diff_viewer::DiffCache;
 use crate::components::toolbar::icon_btn;
@@ -336,6 +337,10 @@ impl ProfilesPageView {
             }
             return true;
         }
+        if self.open_menu_id.take().is_some() {
+            cx.notify();
+            return true;
+        }
         false
     }
 }
@@ -577,6 +582,8 @@ impl Render for ProfilesPageView {
                                     .font_medium()
                                     .text_color(p.primary_foreground)
                                     .cursor_pointer()
+                                    .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                                    .active(move |st| st.bg(p.primary.opacity(0.8)))
                                     .on_click(move |_, _, cx| {
                                         st_add_open.update(cx, |s, cx| {
                                             s.profiles_ui.add_error = None;
@@ -592,6 +599,33 @@ impl Render for ProfilesPageView {
             )
             // Profiles List (vertical scrollbar) or Cards (horizontal scrollbar carousel matching Electron)
             .child(if items.is_empty() {
+                let st_empty_add = self.state.clone();
+                let empty_add_lbl = cx.t("profiles", "addSubscription");
+                let empty_cta = div()
+                    .id("profiles-empty-add-btn")
+                    .h(px(32.0))
+                    .px(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(p.primary)
+                    .text_color(p.primary_foreground)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_xs()
+                    .font_medium()
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                    .active(move |st| st.bg(p.primary.opacity(0.8)))
+                    .on_click(move |_, _, cx| {
+                        st_empty_add.update(cx, |s, cx| {
+                            s.profiles_ui.add_error = None;
+                            s.profiles_ui.add_dialog_open = true;
+                            cx.notify();
+                        });
+                    })
+                    .child(lucide_icon("plus", px(14.0), p.primary_foreground))
+                    .child(empty_add_lbl)
+                    .into_any_element();
                 card_frame(&p)
                     .id(if is_cards {
                         "profiles-scroll-cards"
@@ -610,7 +644,7 @@ impl Render for ProfilesPageView {
                             "profiles",
                             "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML",
                         )),
-                        None,
+                        Some(empty_cta),
                     ))
                     .into_any_element()
             } else {
@@ -714,17 +748,17 @@ fn render_delete_dialog(
     let st_cancel = state_entity.clone();
     let st_confirm = state_entity.clone();
 
+    let st_close = state_entity.clone();
     modal_backdrop(
         "del-prof-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(448.0), 12.0, px(24.0), px(16.0))
-            .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(p.foreground)
-                    .child(cx.t("profiles", "deleteProfile")),
-            )
+            .child(dialog_header(
+                dialog_title_block(&p, cx.t("profiles", "deleteProfile"), None),
+                dialog_close_btn(&p, "del-prof-x", move |cx| {
+                    st_close.update(cx, |s, cx| s.close_active_modal(cx));
+                }),
+            ))
             .child(
                 div()
                     .text_xs()

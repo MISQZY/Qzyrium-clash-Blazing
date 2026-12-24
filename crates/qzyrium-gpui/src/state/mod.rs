@@ -117,7 +117,7 @@ pub struct AppState {
     globe_chains: HashMap<Vec<String>, usize>,
     pub globe_hovered_route: Option<String>,
     pub globe_pinned_route: Option<String>,
-    pub cached_profile_header: CachedProfileHeader,
+    pub cached_profile_header: Arc<CachedProfileHeader>,
     pub(crate) profile_yaml_gen: u64,
     pub cached_service_check_targets: Vec<ServiceCheckTarget>,
 
@@ -131,6 +131,7 @@ pub struct AppState {
     proxies_request: u64,
     pub(crate) proxy_select_inflight: HashMap<String, ProxySelectFlight>,
     pub profiles_ui: ProfilesUiState,
+    pub profiles_version: u64,
     pub initial_profiles_loaded: bool,
     pub connections_ui: ConnectionsUiState,
     pub connections_version: u64,
@@ -138,6 +139,7 @@ pub struct AppState {
     connections_pending: bool,
     connections_consecutive_errors: u32,
     pub view_suspended: bool,
+    pub window_minimized: bool,
     pub rules: Arc<Vec<RuleItem>>,
     rules_request: u64,
     pub rules_version: u64,
@@ -188,6 +190,7 @@ pub struct AppState {
     pub whats_new_open: bool,
     pub sysproxy_tun_warning_open: bool,
     pub sysproxy_tun_warning_dont_show: bool,
+    pub pending_delete_pack: Option<(bool, String, String)>,
     pub(crate) closing_dialog: Option<&'static str>,
     pub whats_new_loading: bool,
     pub whats_new_releases: Vec<WhatsNewRelease>,
@@ -220,6 +223,11 @@ pub struct AppState {
 impl EventEmitter<StateChanged> for AppState {}
 
 impl AppState {
+    /// Returns `true` when the main window is hidden in tray/headless mode or minimized to taskbar.
+    pub fn is_view_inactive(&self) -> bool {
+        self.view_suspended || self.window_minimized
+    }
+
     pub fn new(services: Arc<CoreServices>, _cx: &mut Context<Self>) -> Self {
         let is_elevated = services.hooks.is_elevated();
         let can_use_tun = services.hooks.can_use_tun();
@@ -310,7 +318,7 @@ impl AppState {
             globe_chains: HashMap::new(),
             globe_hovered_route: None,
             globe_pinned_route: None,
-            cached_profile_header: CachedProfileHeader::default(),
+            cached_profile_header: Arc::new(CachedProfileHeader::default()),
             profile_yaml_gen: 0,
             cached_service_check_targets: default_service_check_targets(),
             settings: Value::Object(Default::default()),
@@ -325,6 +333,7 @@ impl AppState {
                 view_mode: "list".to_string(),
                 ..Default::default()
             },
+            profiles_version: 0,
             initial_profiles_loaded: false,
             connections_ui: ConnectionsUiState::default(),
             connections_version: 0,
@@ -332,6 +341,7 @@ impl AppState {
             connections_pending: false,
             connections_consecutive_errors: 0,
             view_suspended: false,
+            window_minimized: false,
             rules: Arc::default(),
             rules_request: 0,
             rules_version: 0,
@@ -380,6 +390,7 @@ impl AppState {
             whats_new_open: false,
             sysproxy_tun_warning_open: false,
             sysproxy_tun_warning_dont_show: false,
+            pending_delete_pack: None,
             closing_dialog: None,
             whats_new_loading: false,
             whats_new_releases: Vec::new(),
@@ -412,5 +423,10 @@ impl AppState {
     /// Monotonic generation pair that advances whenever `settings` is loaded, persisted, or rolled back.
     pub fn settings_version(&self) -> (u64, u64) {
         (self.settings_applied_gen, self.settings_snapshot_gen)
+    }
+
+    /// Monotonic core session generation that advances whenever the core starts or stops.
+    pub fn session_gen(&self) -> u64 {
+        self.session_gen
     }
 }

@@ -208,7 +208,7 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
         let state = cx.new(|cx| {
             let mut s = AppState::new(services.clone(), cx);
             s.connections_ui.items = Arc::new(sample_connections());
-            s.proxies_ui.groups = sample_proxy_groups();
+            s.proxies_ui.groups = Arc::new(sample_proxy_groups());
             s
         });
         *state_holder_init.lock().unwrap() = Some(state.clone());

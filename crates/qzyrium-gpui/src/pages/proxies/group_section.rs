@@ -384,6 +384,7 @@ pub(super) fn render_proxy_list_row(
                                                 p_c.muted_foreground
                                             })
                                             .when(grp_busy, |b| b.opacity(0.65 + 0.35 * border_pulse))
+                                            .when(disabled && !grp_busy, |b| b.opacity(0.45))
                                             .when(!disabled, |b| {
                                                 b.cursor_pointer().hover(move |st| {
                                                     st.bg(p_h.primary.opacity(0.16))

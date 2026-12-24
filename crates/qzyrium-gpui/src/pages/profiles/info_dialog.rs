@@ -121,11 +121,6 @@ impl ProfilesPageView {
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .pr(px(if adv {
-                            crate::components::SCROLLBAR_GUTTER
-                        } else {
-                            8.0
-                        }))
                         .flex()
                         .flex_col()
                         .gap(px(12.0))

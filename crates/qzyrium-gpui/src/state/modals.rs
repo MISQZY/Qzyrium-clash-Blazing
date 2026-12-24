@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 const PAGE_DIALOG_IDS: &[&str] = &[
     "bg-crop-backdrop",
+    "pack-delete-backdrop",
     "cfg-prev-backdrop",
     "split-tunnel-backdrop",
     "rule-matcher-backdrop",
@@ -58,13 +59,16 @@ impl AppState {
             if self.active_tab == NavTab::Rules {
                 self.release_rules();
             }
+            if self.active_tab == NavTab::Settings {
+                qzyrium_core::background::clear_background_memory_cache();
+            }
             self.active_tab = tab;
             if tab != NavTab::Dashboard {
                 self.globe_chains = HashMap::new();
-                if self.settings["general"]["lowMemoryMode"]
-                    .as_bool()
-                    .unwrap_or(false)
-                {
+                #[cfg(windows)]
+                LocalGeoIp::clear_cache();
+                #[cfg(not(windows))]
+                if self.is_low_memory_mode() {
                     LocalGeoIp::clear_cache();
                 }
             }
@@ -284,10 +288,12 @@ impl AppState {
             if self.logs.len() > SUSPENDED_LOG_RETAIN {
                 let drop_count = self.logs.len() - SUSPENDED_LOG_RETAIN;
                 self.logs.drain(..drop_count);
+                self.logs_version = self.logs_version.wrapping_add(1);
             }
             if self.app_logs.len() > SUSPENDED_LOG_RETAIN {
                 let drop_count = self.app_logs.len() - SUSPENDED_LOG_RETAIN;
                 self.app_logs.drain(..drop_count);
+                self.logs_version = self.logs_version.wrapping_add(1);
             }
             self.logs.shrink_to_fit();
             self.app_logs.shrink_to_fit();
@@ -302,7 +308,31 @@ impl AppState {
                 self.connections_version = self.connections_version.wrapping_add(1);
             }
         } else {
+            self.window_minimized = false;
             self.ensure_background_blur_ready(0, cx);
+            if self.active_tab == NavTab::Dashboard {
+                self.ensure_globe_origin(cx);
+                self.recompute_globe_locations(cx);
+            }
+            if self.core_status == CoreState::Running {
+                match self.active_tab {
+                    NavTab::Rules => self.fetch_rules(cx),
+                    NavTab::Dashboard | NavTab::Connections => self.fetch_connections(cx),
+                    _ => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Pause live timers and polling while the window is minimized to the taskbar
+    /// without tearing down view trees or evicting background blur caches.
+    pub fn set_window_minimized(&mut self, minimized: bool, cx: &mut Context<Self>) {
+        if self.window_minimized == minimized {
+            return;
+        }
+        self.window_minimized = minimized;
+        if !minimized && !self.view_suspended {
             if self.active_tab == NavTab::Dashboard {
                 self.ensure_globe_origin(cx);
                 self.recompute_globe_locations(cx);
@@ -325,6 +355,7 @@ impl AppState {
 
     fn page_dialog(&self) -> Option<&'static str> {
         if self.bg_crop_session.is_some() { return Some("bg-crop-backdrop"); }
+        if self.pending_delete_pack.is_some() { return Some("pack-delete-backdrop"); }
         if self.config_preview_open { return Some("cfg-prev-backdrop"); }
         if self.split_tunnel_open { return Some("split-tunnel-backdrop"); }
         if self.rule_matcher_open { return Some("rule-matcher-backdrop"); }
@@ -352,34 +383,41 @@ impl AppState {
         }
     }
 
-    pub fn close_active_modal(&mut self, cx: &mut Context<Self>) {
+    pub fn open_delete_pack_dialog(&mut self, themes: bool, id: String, name: String, cx: &mut Context<Self>) {
+        self.pending_delete_pack = Some((themes, id, name));
+        self.closing_dialog = None;
         self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn close_active_modal(&mut self, cx: &mut Context<Self>) {
         if self.tour_open {
+            self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
             self.tour_open = false;
             self.save_settings_patch(json!({ "general": { "tourCompleted": true } }), cx);
             cx.notify();
             return;
         }
         let Some(id) = self.active_dialog() else { return };
-        if self.closing_dialog.is_some() { return; }
-        if crate::components::reduced_motion() {
-            self.finish_close(id);
-        } else {
-            let close_gen = self.modal_open_gen;
-            self.closing_dialog = Some(id);
-            self.spawn_after(cx, crate::components::DIALOG_DURATION, move |s, cx| {
-                if s.modal_open_gen != close_gen || s.closing_dialog != Some(id) {
-                    return;
-                }
-                s.closing_dialog = None;
-                // A different dialog may have been opened by an asynchronous action.
-                if s.active_dialog() == Some(id) {
-                    s.finish_close(id);
-                }
-                cx.notify();
-            });
+        if let Some(close_gen) = begin_modal_close_gen(&mut self.modal_open_gen, self.closing_dialog) {
+            if crate::components::reduced_motion() {
+                self.finish_close(id);
+            } else {
+                self.closing_dialog = Some(id);
+                self.spawn_after(cx, crate::components::DIALOG_DURATION, move |s, cx| {
+                    if s.modal_open_gen != close_gen || s.closing_dialog != Some(id) {
+                        return;
+                    }
+                    s.closing_dialog = None;
+                    // A different dialog may have been opened by an asynchronous action.
+                    if s.active_dialog() == Some(id) {
+                        s.finish_close(id);
+                    }
+                    cx.notify();
+                });
+            }
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub(super) fn finish_close(&mut self, id: &str) {
@@ -391,6 +429,7 @@ impl AppState {
                     let _ = std::fs::remove_file(session.preview_path);
                 }
             }
+            "pack-delete-backdrop" => self.pending_delete_pack = None,
             "cfg-prev-backdrop" => {
                 self.config_preview_open = false;
                 self.config_preview_raw = Default::default();
@@ -451,6 +490,54 @@ impl AppState {
                 self.profiles_ui.add_error = None;
             }
             _ => {}
+        }
+    }
+}
+
+/// Advance `modal_open_gen` only when no modal close animation is already in flight.
+/// Advancing while `closing_dialog.is_some()` invalidates the active close timer and
+/// permanently soft-locks the modal overlay.
+fn begin_modal_close_gen(modal_open_gen: &mut u64, closing_dialog: Option<&str>) -> Option<u64> {
+    if closing_dialog.is_some() {
+        return None;
+    }
+    *modal_open_gen = modal_open_gen.wrapping_add(1);
+    Some(*modal_open_gen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_modal_close_gen_does_not_invalidate_in_flight_close() {
+        let mut gen = 10u64;
+        let first = begin_modal_close_gen(&mut gen, None);
+        assert_eq!(first, Some(11));
+        assert_eq!(gen, 11);
+        // Second rapid Escape while closing_dialog is active must NOT bump gen.
+        let second = begin_modal_close_gen(&mut gen, Some("add-prof-backdrop"));
+        assert_eq!(second, None);
+        assert_eq!(gen, 11);
+    }
+
+    #[test]
+    fn page_dialog_ids_includes_pack_delete_and_has_no_duplicates() {
+        let mut seen = std::collections::HashSet::new();
+        for &id in PAGE_DIALOG_IDS {
+            assert!(seen.insert(id), "duplicate PAGE_DIALOG_IDS entry: {id}");
+        }
+        assert!(seen.contains("pack-delete-backdrop"));
+        // Verify source parity against page_dialog() return literals so future modals cannot drift.
+        let src = include_str!("modals.rs");
+        let start = src.find("fn page_dialog(&self)").expect("page_dialog fn");
+        let end = src[start..].find("fn active_dialog(&self)").expect("active_dialog fn") + start;
+        for chunk in src[start..end].split("return Some(\"").skip(1) {
+            let id = chunk.split('"').next().unwrap();
+            assert!(
+                seen.contains(id),
+                "page_dialog() returns {id:?} which is missing from PAGE_DIALOG_IDS"
+            );
         }
     }
 }

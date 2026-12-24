@@ -1,6 +1,6 @@
 use super::SettingsPageView;
 use crate::components::toolbar::outline_btn;
-use crate::components::{BadgeTone, badge_pill, lucide_icon, maybe_scroll_box};
+use crate::components::{BadgeTone, badge_pill, lucide_icon, maybe_scroll_box, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
@@ -185,6 +185,7 @@ impl SettingsPageView {
             .flex()
             .flex_col()
             .gap(px(5.));
+        let page_e = cx.entity();
         let row = |id: &str,
                    name: &str,
                    active: bool,
@@ -192,10 +193,10 @@ impl SettingsPageView {
                    leading_icon: Option<&'static str>,
                    detail: gpui::Div| {
             let state_sel = self.state.clone();
-            let state_del = self.state.clone();
+            let page_del = page_e.clone();
             let id_sel = id.to_owned();
             let id_del = id.to_owned();
-            let prompt = cx.t_args("networksettings", "deleteConfirm", &[("name", name)]);
+            let name_del = name.to_owned();
             let p_row = p.clone();
             div()
                 .id(SharedString::from(format!("select-{key}-{id}")))
@@ -264,30 +265,16 @@ impl SettingsPageView {
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let id_for_del = id_del.clone();
-                            let prompt_c = prompt.clone();
-                            state_del.update(cx, |s, cx| {
-                                s.spawn_dialog_task(
-                                    cx,
-                                    move |_| async move {
-                                        Ok(rfd::AsyncMessageDialog::new()
-                                            .set_description(&prompt_c)
-                                            .set_buttons(rfd::MessageButtons::OkCancel)
-                                            .show()
-                                            .await
-                                            == rfd::MessageDialogResult::Ok)
-                                    },
-                                    move |confirmed, s, cx| {
-                                        if confirmed == Some(true) {
-                                            if themes {
-                                                s.delete_custom_theme(id_for_del, appearance, cx);
-                                            } else {
-                                                s.delete_custom_localization(
-                                                    id_for_del, appearance, cx,
-                                                );
-                                            }
-                                        }
-                                    },
-                                );
+                            let name_for_del = name_del.clone();
+                            page_del.update(cx, |this, cx| {
+                                this.state.update(cx, |s, cx| {
+                                    s.open_delete_pack_dialog(
+                                        themes,
+                                        id_for_del,
+                                        name_for_del,
+                                        cx,
+                                    );
+                                });
                             });
                         })
                         .child(lucide_icon("trash", px(13.), p.destructive)),
@@ -417,5 +404,92 @@ impl SettingsPageView {
             ));
         }
         container.child(body)
+    }
+
+    pub(super) fn render_delete_pack_dialog(
+        &self,
+        is_theme: bool,
+        id: String,
+        name: String,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::components::dialog::{
+            DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer,
+            dialog_header, dialog_title_block,
+        };
+        let p = cx.palette().clone();
+        let appearance = window.appearance();
+        let title_key = if is_theme {
+            "customThemesTitle"
+        } else {
+            "customLocalizationTitle"
+        };
+        let title = cx.t("networksettings", title_key);
+        let prompt = cx.t_args("networksettings", "deleteConfirm", &[("name", &name)]);
+        let cancel_label = cx.t("networksettings", "cancel");
+        let delete_label = cx.t("profiles", "delete");
+        let state_close = self.state.clone();
+        let state_cancel = self.state.clone();
+        let state_confirm = self.state.clone();
+        let closing_dialog = self.state.read(cx).closing_dialog;
+
+        modal_backdrop(
+            "pack-delete-backdrop",
+            closing_dialog,
+            dialog_card(&p, px(400.0), 14.0, px(20.0), px(14.0))
+                .id("pack-delete-card")
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(dialog_header(
+                    dialog_title_block(&p, title, None),
+                    dialog_close_btn(&p, "pack-delete-close", move |cx| {
+                        state_close.update(cx, |s, cx| {
+                            s.close_active_modal(cx);
+                        });
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(px(18.0))
+                        .text_color(p.muted_foreground)
+                        .child(prompt),
+                )
+                .child(dialog_footer(
+                    None,
+                    [
+                        dialog_action_btn(
+                            &p,
+                            "pack-delete-cancel",
+                            cancel_label,
+                            DialogBtnTone::Secondary,
+                            move |_, _, cx| {
+                                state_cancel.update(cx, |s, cx| {
+                                    s.close_active_modal(cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                        dialog_action_btn(
+                            &p,
+                            "pack-delete-confirm",
+                            delete_label,
+                            DialogBtnTone::Destructive,
+                            move |_, _, cx| {
+                                let id_c = id.clone();
+                                state_confirm.update(cx, |s, cx| {
+                                    s.pending_delete_pack = None;
+                                    if is_theme {
+                                        s.delete_custom_theme(id_c, appearance, cx);
+                                    } else {
+                                        s.delete_custom_localization(id_c, appearance, cx);
+                                    }
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    ],
+                )),
+        )
     }
 }

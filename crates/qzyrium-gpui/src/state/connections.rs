@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 impl AppState {
     pub(super) fn needs_connection_rows(&self) -> bool {
-        !self.view_suspended
+        !self.is_view_inactive()
             && (self.active_tab == NavTab::Connections
                 || (self.active_tab == NavTab::Rules && self.split_tunnel_open))
     }
@@ -63,7 +63,7 @@ impl AppState {
                         let rows = snap.connections.unwrap_or_default();
                         s.connections_ui.download_total = snap.download_total;
                         s.connections_ui.upload_total = snap.upload_total;
-                        if !s.view_suspended && s.active_tab == NavTab::Dashboard {
+                        if !s.is_view_inactive() && s.active_tab == NavTab::Dashboard {
                             if !s.lite_dashboard {
                                 let mut next_chains: std::collections::HashMap<Vec<String>, usize> =
                                     std::collections::HashMap::with_capacity(rows.len());

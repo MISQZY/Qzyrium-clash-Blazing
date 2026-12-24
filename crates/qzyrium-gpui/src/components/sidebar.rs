@@ -459,19 +459,21 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
             .w(px(32.0))
             .h(px(28.0))
             .rounded(px(6.0))
-            .cursor_pointer()
+            .when(!busy, |m| m.cursor_pointer())
             .tooltip(app_tooltip(tip))
             .text_color(fg)
             .when(!busy && !active, |m| m.hover(move |s| s.bg(hover_bg)))
             .on_click(move |_, _, cx| {
-                mode_entity.update(cx, |s, cx| s.update_mode(target_mode, cx));
+                if !busy {
+                    mode_entity.update(cx, |s, cx| s.update_mode(target_mode, cx));
+                }
             })
             .child(lucide_icon(icon, px(16.0), fg))
     };
 
     let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
-    // Low-FPS timer-paced canvas ripple with 0-FPS rest pause; stops fully when idle/unfocused/low-memory.
-    let animate_ripple = frame.animate && (has_halo || busy);
+    // Run the ripple animation only during transitional/busy states so idle connected mode stays at 0 FPS.
+    let animate_ripple = frame.animate && busy;
     let ripple_dot = render_vpn_status_dot(
         dot_color,
         has_halo,

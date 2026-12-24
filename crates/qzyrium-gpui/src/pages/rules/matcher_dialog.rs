@@ -446,7 +446,6 @@ impl RulesPageView {
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .pr(px(6.0))
                         .flex()
                         .flex_col()
                         .gap(px(12.0))

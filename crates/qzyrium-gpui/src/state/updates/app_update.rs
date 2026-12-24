@@ -125,7 +125,11 @@ fn is_windows_self_replacing_installer(path: &std::path::Path) -> bool {
 /// Spawn the downloaded platform installer off the UI thread.
 /// Returns `Ok(true)` when the current app should exit cleanly so the installer can
 /// overwrite the running binary silently (Windows NSIS setup or portable self-update).
-async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Result<bool> {
+async fn launch_downloaded_installer(
+    path: PathBuf,
+    relaunch_silent: bool,
+    expected_sha256: Option<String>,
+) -> Result<bool> {
     tokio::task::spawn_blocking(move || -> Result<bool> {
         #[cfg(windows)]
         {
@@ -169,6 +173,9 @@ async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Re
                         cmd.arg("--apply-portable-update")
                             .arg(&target_exe)
                             .arg(std::process::id().to_string());
+                        if let Some(ref sha) = expected_sha256 {
+                            cmd.arg("--expected-sha256").arg(sha);
+                        }
                         if relaunch_silent {
                             cmd.arg("--silent");
                         }
@@ -179,7 +186,13 @@ async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Re
                 // Legacy portable build without `--portable-exe`: reveal downloaded exe in Explorer.
                 let mut select_arg = std::ffi::OsString::from("/select,");
                 select_arg.push(&path);
-                if std::process::Command::new("explorer.exe")
+                let explorer = qzyrium_core::process::system32_binary("explorer.exe")
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|win_dir| win_dir.join("explorer.exe"))
+                    .filter(|p| p.is_file())
+                    .unwrap_or_else(|| PathBuf::from("explorer.exe"));
+                if std::process::Command::new(explorer)
                     .arg(select_arg)
                     .spawn()
                     .is_ok()
@@ -209,6 +222,9 @@ async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Re
                         cmd.arg("--apply-appimage-update")
                             .arg(&target_appimage)
                             .arg(std::process::id().to_string());
+                        if let Some(ref sha) = expected_sha256 {
+                            cmd.arg("--expected-sha256").arg(sha);
+                        }
                         if relaunch_silent {
                             cmd.arg("--silent");
                         }
@@ -402,8 +418,8 @@ impl AppState {
                     _ => None,
                 };
 
-                let path = if let Some(ready) = verified_preloaded {
-                    ready
+                let (path, active_expected_sha) = if let Some(ready) = verified_preloaded {
+                    (ready, initial_expected_sha.clone())
                 } else {
                     // Always resolve a real installer URL + SHA-256 instead of opening the browser releases page.
                     let (installer_url, expected_sha) =
@@ -426,7 +442,7 @@ impl AppState {
                             (url, fresh.installer_sha256)
                         };
 
-                    download_app_installer_with_progress(
+                    let downloaded = download_app_installer_with_progress(
                         AppReleaseTarget::Desktop,
                         &installer_url,
                         expected_sha.as_deref(),
@@ -434,7 +450,8 @@ impl AppState {
                         fallback_proxy.as_deref(),
                         Some(progress_cb),
                     )
-                    .await?
+                    .await?;
+                    (downloaded, expected_sha)
                 };
 
                 // On Windows setup/portable upgrades and Linux AppImage self-updates, stop
@@ -456,7 +473,9 @@ impl AppState {
                         false
                     };
 
-                    let launch_res = launch_downloaded_installer(path, relaunch_silent).await;
+                    let launch_res =
+                        launch_downloaded_installer(path, relaunch_silent, active_expected_sha)
+                            .await;
                     if prepared_exit && !matches!(launch_res, Ok(true)) {
                         services.hooks.cancel_app_update_exit();
                         let still_running = services.hooks.is_core_running().await;
@@ -466,7 +485,11 @@ impl AppState {
                 }
                 #[cfg(not(any(windows, target_os = "linux")))]
                 {
-                    Ok((launch_downloaded_installer(path, relaunch_silent).await, None))
+                    Ok((
+                        launch_downloaded_installer(path, relaunch_silent, active_expected_sha)
+                            .await,
+                        None,
+                    ))
                 }
             },
             |outer, s, cx| {

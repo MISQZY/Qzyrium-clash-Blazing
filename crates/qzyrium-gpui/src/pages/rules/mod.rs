@@ -153,7 +153,7 @@ impl Render for RulesPageView {
             .read(cx)
             .value()
             .trim()
-            .to_ascii_lowercase();
+            .to_lowercase();
         let providers_open = s.proxies_ui.providers_open && !s.proxies_ui.providers_is_proxy;
         let split_open = s.split_tunnel_open;
 
@@ -393,7 +393,7 @@ impl Render for RulesPageView {
                                     .flex_shrink_0()
                                     .px(px(10.0))
                                     .whitespace_nowrap()
-                                    .child("№"),
+                                    .child(if cx.locale().starts_with("ru") { "№" } else { "#" }),
                             )
                             .child(
                                 div()
@@ -445,7 +445,7 @@ impl Render for RulesPageView {
                                         .cursor_pointer()
                                         .hover(move |st| st.bg(p.primary.opacity(0.9)))
                                         .on_click(move |_, _, cx| {
-                                            st_start.update(cx, |s, cx| s.toggle_kernel(cx));
+                                            st_start.update(cx, |s, cx| s.request_toggle_kernel(cx));
                                         })
                                         .child(lucide_icon(
                                             "power",
@@ -716,6 +716,8 @@ impl Render for RulesPageView {
 }
 
 fn filtered_indices(rules: &[qzyrium_core::RuleItem], kind: &str, query: &str) -> Vec<usize> {
+    let has_ws = query.contains(char::is_whitespace);
+    let mut scratch = String::new();
     rules
         .iter()
         .enumerate()
@@ -724,8 +726,20 @@ fn filtered_indices(rules: &[qzyrium_core::RuleItem], kind: &str, query: &str) -
                 return None;
             }
             if !query.is_empty() {
-                let text = format!("{} {} {}", r.rule_type, r.payload, r.proxy);
-                if !text.to_ascii_lowercase().contains(query) {
+                let matched = if has_ws {
+                    scratch.clear();
+                    scratch.push_str(&r.rule_type);
+                    scratch.push(' ');
+                    scratch.push_str(&r.payload);
+                    scratch.push(' ');
+                    scratch.push_str(&r.proxy);
+                    crate::format::contains_ci(&scratch, query)
+                } else {
+                    crate::format::contains_ci(&r.rule_type, query)
+                        || crate::format::contains_ci(&r.payload, query)
+                        || crate::format::contains_ci(&r.proxy, query)
+                };
+                if !matched {
                     return None;
                 }
             }
@@ -740,14 +754,17 @@ fn rule_filters_preserve_snapshot_indices() {
         ("DOMAIN", "a.example", "DIRECT"),
         ("DOMAIN", "B.example", "Group"),
         ("PROCESS-NAME", "browser", "Group"),
+        ("DOMAIN", "ru.example", "Прокси"),
     ]
     .map(|(kind, payload, proxy)| qzyrium_core::RuleItem {
         rule_type: kind.into(),
         payload: payload.into(),
         proxy: proxy.into(),
     });
-    assert_eq!(filtered_indices(&rules, "all", ""), [0, 1, 2]);
+    assert_eq!(filtered_indices(&rules, "all", ""), [0, 1, 2, 3]);
     assert_eq!(filtered_indices(&rules, "all", "group"), [1, 2]);
     assert_eq!(filtered_indices(&rules, "DOMAIN", "b.example group"), [1]);
+    assert_eq!(filtered_indices(&rules, "all", "прокси"), [3]);
+    assert_eq!(filtered_indices(&rules, "DOMAIN", "ru.example прокси"), [3]);
     assert!(filtered_indices(&rules, "PROCESS-NAME", "example").is_empty());
 }

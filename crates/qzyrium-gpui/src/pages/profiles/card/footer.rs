@@ -64,11 +64,14 @@ impl ProfilesPageView {
                 .text_xs()
                 .font_medium()
                 .text_color(p.foreground)
-                .cursor_pointer()
-                .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                .active(move |st| st.bg(active_bg).text_color(hover_fg))
+                .when(is_activating, |b| b.opacity(0.6))
+                .when(!is_activating, |b| {
+                    b.cursor_pointer()
+                        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                        .active(move |st| st.bg(active_bg).text_color(hover_fg))
+                })
                 .on_click(move |_, _, cx| {
-                    if !is_active {
+                    if !is_active && !is_activating {
                         st_sel.update(cx, |s, cx| s.activate_profile(id_sel.clone(), cx));
                     }
                 })

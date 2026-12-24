@@ -171,7 +171,18 @@ impl SettingsPageView {
                 cx.t("networksettings", "tUNInterface"),
                 "tun-reset-btn",
                 cx.t("networksettings", "resetSection"),
+                self.subpage_reset_confirm == Some("tun"),
+                cx.t("networksettings", "cancel"),
+                cx.listener(|this, _, _, cx| {
+                    this.subpage_reset_confirm = Some("tun");
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.subpage_reset_confirm = None;
+                    cx.notify();
+                }),
                 cx.listener(move |this, _, _, cx| {
+                    this.subpage_reset_confirm = None;
                     let def_tun = qzyrium_core::settings::default_app_config_json()["kernel"]["tun"].clone();
                     this.reset_settings_section(json!({ "kernel": { "tun": def_tun } }), appearance, cx, |s, cx| {
                         s.reload_core_if_running(cx);

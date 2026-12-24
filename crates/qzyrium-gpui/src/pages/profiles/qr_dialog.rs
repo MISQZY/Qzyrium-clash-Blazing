@@ -12,6 +12,7 @@ use gpui::{
     ParentElement, Pixels, StatefulInteractiveElement, Styled, canvas, div, point,
     prelude::FluentBuilder as _, px, quad, size,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ProfileItem;
 use qzyrium_core::qr::{QrMatrix, build_clash_install_uri, encode_str};
 
@@ -123,7 +124,16 @@ impl ProfilesPageView {
                         st_close.update(cx, |s, cx| s.close_active_modal(cx));
                     }),
                 ))
-                .child(segmented_tabs_full(
+                .child(
+                    div()
+                        .id("prof-qr-scroll")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.0))
+                        .overflow_y_scrollbar()
+                        .child(segmented_tabs_full(
                     &p,
                     [
                         mode_card(
@@ -229,6 +239,7 @@ impl ProfilesPageView {
                             },
                         )),
                 ),
+            ),
         )
     }
 }

@@ -9,8 +9,8 @@ use crate::components::lucide_icon;
 use crate::format::format_bytes_locale;
 use crate::theme::{QzyriumPalette, mix_hsla};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, Pixels, SharedString,
-    Styled, div, prelude::FluentBuilder as _, px,
+    AnyElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt as _;
 use std::collections::HashMap;
@@ -24,6 +24,7 @@ pub(super) enum TrafficDirection {
     Upload,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TrafficPulse {
     pub gen: u64,
@@ -197,25 +198,26 @@ pub(super) fn render_traffic_value(
             })
     };
 
-    if animate && !crate::components::reduced_motion() {
+    // Use a poll-driven highlight tint instead of per-row 60-144Hz `with_animation` so active
+    // connections never lock GPUI into a continuous animation frame loop.
+    let color = if animate && !crate::components::reduced_motion() {
         if let Some(pulse) = pulse {
             let elapsed = pulse.started_at.elapsed();
             if elapsed < TRAFFIC_PULSE_DURATION {
-                let remaining = TRAFFIC_PULSE_DURATION.saturating_sub(elapsed);
-                let anim_id = SharedString::from(format!("traffic-pulse-{anim_key}-{}", pulse.gen));
-                return div()
-                    .with_animation(anim_id, Animation::new(remaining), move |el, _| {
-                        let progress =
-                            (pulse.started_at.elapsed().as_secs_f32() / 2.0).clamp(0.0, 1.0);
-                        let color = mix_hsla(primary, pulse_primary_weight(progress), base_color);
-                        style_el(el, color)
-                    })
-                    .into_any_element();
+                let progress = (elapsed.as_secs_f32() / 2.0).clamp(0.0, 1.0);
+                mix_hsla(primary, pulse_primary_weight(progress), base_color)
+            } else {
+                base_color
             }
+        } else {
+            base_color
         }
-    }
+    } else {
+        base_color
+    };
+    let _ = anim_key;
 
-    style_el(div(), base_color).into_any_element()
+    style_el(div(), color).into_any_element()
 }
 
 #[cfg(test)]

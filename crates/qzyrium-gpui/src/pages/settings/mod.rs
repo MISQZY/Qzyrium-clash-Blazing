@@ -130,6 +130,7 @@ pub struct SettingsPageView {
     recording_shortcut: Option<&'static str>,
     shortcut_focus: FocusHandle,
     reset_confirm: bool,
+    subpage_reset_confirm: Option<&'static str>,
     // Interactive local background crop modal state (normalized [x, y, w, h] in 0..=1)
     crop_session_preview: Option<PathBuf>,
     crop_rect: [f32; 4],
@@ -185,6 +186,8 @@ impl Render for SettingsPageView {
         if self.loaded_tab != Some(tab) || self.last_snapshot_gen != snap_gen {
             if self.loaded_tab != Some(tab) {
                 self.recording_shortcut = None;
+                self.subpage_reset_confirm = None;
+                self.reset_confirm = false;
             }
             self.loaded_tab = Some(tab);
             self.last_snapshot_gen = snap_gen;
@@ -196,9 +199,13 @@ impl Render for SettingsPageView {
             self.sync_localized_placeholders(window, cx);
         }
 
-        let (preview_open, crop_session) = {
+        let (preview_open, crop_session, pending_delete) = {
             let s = self.state.read(cx);
-            (s.config_preview_open, s.bg_crop_session.clone())
+            (
+                s.config_preview_open,
+                s.bg_crop_session.clone(),
+                s.pending_delete_pack.clone(),
+            )
         };
         if !preview_open
             && (!self.preview_diff_cache.is_empty() || !self.preview_yaml_cache.is_empty())
@@ -227,6 +234,9 @@ impl Render for SettingsPageView {
             .when_some(crop_session, |el, session| {
                 el.child(self.render_background_crop_dialog(session, window, cx))
             })
+            .when_some(pending_delete, |el, (is_theme, id, name)| {
+                el.child(self.render_delete_pack_dialog(is_theme, id, name, window, cx))
+            })
     }
 }
 
@@ -248,9 +258,66 @@ pub(super) fn format_core_channel_label(channel: &str, cx: &App) -> String {
     }
 }
 
+/// Recursively snapshot the existing value (or `None`) at every leaf path present in `patch`.
+fn snapshot_patch_leaves(
+    settings: &Value,
+    patch: &Value,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, Option<Value>)>,
+) {
+    let Some(patch_obj) = patch.as_object() else {
+        return;
+    };
+    for (k, v) in patch_obj {
+        prefix.push(k.clone());
+        if v.is_object() {
+            let cur = settings.get(k).unwrap_or(&Value::Null);
+            snapshot_patch_leaves(cur, v, prefix, out);
+        } else {
+            out.push((prefix.clone(), settings.get(k).cloned()));
+        }
+        prefix.pop();
+    }
+}
+
+fn restore_leaf(cur: &mut Value, path: &[String], prev_val: Option<Value>) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    let Some(obj) = cur.as_object_mut() else {
+        return;
+    };
+    if rest.is_empty() {
+        match prev_val {
+            Some(v) => {
+                obj.insert(first.clone(), v);
+            }
+            None => {
+                obj.remove(first);
+            }
+        }
+        return;
+    }
+    if !obj.contains_key(first) && prev_val.is_none() {
+        return;
+    }
+    let next = obj
+        .entry(first.clone())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    restore_leaf(next, rest, prev_val);
+}
+
+/// Restore only the exact leaf paths captured by `snapshot_patch_leaves`, leaving sibling keys intact.
+fn restore_patch_leaves(settings: &mut Value, leaves: Vec<(Vec<String>, Option<Value>)>) {
+    for (path, prev_val) in leaves {
+        restore_leaf(settings, &path, prev_val);
+    }
+}
+
 /// Optimistically update `s.settings`, notify immediately, and persist `patch`.
-/// On persistence failure, rolls back `s.settings` and bumps `settings_snapshot_gen`
-/// so inputs resync cleanly; on success, invokes `on_saved`.
+/// On persistence failure, rolls back only the exact leaf paths in `patch` (if no newer
+/// external snapshot superseded them) and bumps `settings_snapshot_gen` so inputs resync cleanly;
+/// on success, invokes `on_saved`.
 pub(super) fn apply_optimistic_settings_patch(
     s: &mut AppState,
     patch: Value,
@@ -258,14 +325,17 @@ pub(super) fn apply_optimistic_settings_patch(
     apply_optimistic: impl FnOnce(&mut Value),
     on_saved: impl FnOnce(&mut AppState, &mut Context<AppState>) + 'static,
 ) {
-    let prev = s.settings.clone();
+    let mut touched_leaves = Vec::new();
+    let mut prefix = Vec::new();
+    snapshot_patch_leaves(&s.settings, &patch, &mut prefix, &mut touched_leaves);
+    let snap_gen_before = s.settings_snapshot_gen;
     apply_optimistic(&mut s.settings);
     cx.notify();
     s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
         if saved {
             on_saved(s, cx);
-        } else {
-            s.settings = prev;
+        } else if s.settings_snapshot_gen == snap_gen_before {
+            restore_patch_leaves(&mut s.settings, touched_leaves);
             s.settings_snapshot_gen = s.settings_snapshot_gen.wrapping_add(1);
         }
     });
@@ -286,4 +356,39 @@ fn persist_proxy_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppSt
             s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn optimistic_leaf_rollback_preserves_sibling_keys() {
+        let mut settings = json!({
+            "kernel": {
+                "mode": "rule",
+                "logLevel": "info",
+                "tun": { "enable": false, "mtu": 9000 }
+            },
+            "sysProxy": { "enable": true, "mode": "global" }
+        });
+        let patch = json!({
+            "kernel": { "tun": { "mtu": 1400 } }
+        });
+        let mut leaves = Vec::new();
+        let mut prefix = Vec::new();
+        snapshot_patch_leaves(&settings, &patch, &mut prefix, &mut leaves);
+
+        // Apply optimistic change AND simulate a concurrent sibling update committed while in flight.
+        settings["kernel"]["tun"]["mtu"] = json!(1400);
+        settings["kernel"]["mode"] = json!("global");
+        settings["kernel"]["tun"]["enable"] = json!(true);
+
+        restore_patch_leaves(&mut settings, leaves);
+        assert_eq!(settings["kernel"]["tun"]["mtu"], 9000);
+        assert_eq!(settings["kernel"]["mode"], "global");
+        assert_eq!(settings["kernel"]["tun"]["enable"], true);
+        assert_eq!(settings["sysProxy"]["mode"], "global");
+    }
 }

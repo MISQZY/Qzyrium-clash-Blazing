@@ -144,12 +144,6 @@ impl QzyriumRootView {
     pub fn new(services: Arc<CoreServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| AppState::new(services, cx));
 
-        cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.state.update(cx, |s, cx| s.check_clipboard(cx));
-            }
-        })
-        .detach();
         state.update(cx, |s, cx| {
             s.load_initial(window, cx);
             s.check_clipboard(cx);
@@ -160,6 +154,12 @@ impl QzyriumRootView {
     /// Build the page tree with a preloaded state; only the active tab is kept in memory.
     pub fn from_state(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.state.update(cx, |s, cx| s.check_clipboard(cx));
+            }
+        })
+        .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
             this.state
                 .update(cx, |s, cx| s.on_system_appearance_changed(window, cx));

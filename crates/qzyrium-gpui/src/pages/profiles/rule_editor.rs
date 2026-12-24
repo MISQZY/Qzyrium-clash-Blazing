@@ -44,7 +44,7 @@ impl ProfilesPageView {
         let rule_editor_error = s.rule_editor_error.clone();
         let discard_confirm = self.rule_discard_confirm;
         let yaml_mode = self.rule_yaml_mode;
-        let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
+        let search_q = self.rule_search_input.read(cx).value().trim().to_lowercase();
 
         let (filtered_indices, custom_count, deleted_count) = match self.rule_filter_cache.as_ref() {
             Some((v, q, idx, cc, dc)) if *v == rules_version && q == &search_q => {
@@ -61,9 +61,7 @@ impl ProfilesPageView {
                         custom_count += 1;
                     }
                     if search_q.is_empty()
-                        || convert_visual_rule_to_string(r)
-                            .to_ascii_lowercase()
-                            .contains(&search_q)
+                        || crate::format::contains_ci(&convert_visual_rule_to_string(r), &search_q)
                     {
                         indices.push(orig_idx);
                     }
@@ -466,11 +464,26 @@ impl ProfilesPageView {
                         div()
                             .text_xs()
                             .text_color(p.muted_foreground)
-                            .child(format!(
-                                "{} {}",
-                                rules.iter().filter(|r| !r.is_deleted).count(),
-                                cx.t("common", "rules").to_lowercase()
-                            ))
+                            .child({
+                                let count = rules.iter().filter(|r| !r.is_deleted).count();
+                                let noun = if cx.locale().starts_with("ru") {
+                                    let mod100 = count % 100;
+                                    let mod10 = count % 10;
+                                    if mod10 == 1 && mod100 != 11 {
+                                        "правило"
+                                    } else if (2..=4).contains(&mod10) && !(12..=14).contains(&mod100)
+                                    {
+                                        "правила"
+                                    } else {
+                                        "правил"
+                                    }
+                                } else if count == 1 {
+                                    "rule"
+                                } else {
+                                    "rules"
+                                };
+                                format!("{count} {noun}")
+                            })
                             .into_any_element(),
                     ),
                     footer_right,

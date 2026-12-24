@@ -10,6 +10,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ProfileItem;
 
 impl ProfilesPageView {
@@ -228,6 +229,8 @@ impl ProfilesPageView {
             .when(!open_menu_up, |m| m.top(px(34.0)))
             .right_0()
             .min_w(px(236.0))
+            .max_h(px(320.0))
+            .overflow_y_scrollbar()
             .p(px(5.0))
             .rounded(px(14.0))
             .bg(p.popover)

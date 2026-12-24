@@ -54,7 +54,18 @@ impl SettingsPageView {
                     cx.t("networksettings", "mihomoCore"),
                     "core-reset-btn",
                     cx.t("networksettings", "resetSection"),
+                    self.subpage_reset_confirm == Some("core"),
+                    cx.t("networksettings", "cancel"),
+                    cx.listener(|this, _, _, cx| {
+                        this.subpage_reset_confirm = Some("core");
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.subpage_reset_confirm = None;
+                        cx.notify();
+                    }),
                     cx.listener(move |this, _, _, cx| {
+                        this.subpage_reset_confirm = None;
                         this.reset_mihomo_section(appearance, cx);
                     }),
                     cx.t("networksettings", "backToSettings"),

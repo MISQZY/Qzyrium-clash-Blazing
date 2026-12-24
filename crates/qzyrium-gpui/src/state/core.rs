@@ -120,6 +120,7 @@ impl AppState {
                 }
                 state.profiles_ui.items = profiles.0;
                 state.profiles_ui.active_id = profiles.1;
+                state.profiles_version = state.profiles_version.wrapping_add(1);
                 state.initial_profiles_loaded = true;
                 state.apply_active_profile_yaml_opts(active_yaml, false, cx);
                 state.core_status = if running {
@@ -130,7 +131,7 @@ impl AppState {
                 if running {
                     state.session_started_at = Some(std::time::Instant::now());
                     state.fetch_proxies(cx);
-                    if !state.view_suspended {
+                    if !state.is_view_inactive() {
                         state.fetch_rules(cx);
                         state.fetch_connections(cx);
                     }
@@ -242,7 +243,7 @@ impl AppState {
         );
     }
 
-    fn clear_session(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_session(&mut self, cx: &mut Context<Self>) {
         self.reset_session_state(true, cx);
     }
 
@@ -472,26 +473,33 @@ impl AppState {
                 )
                 .await?;
                 if let Err(err) = services.hooks.start_core().await {
-                    let _ = super::settings::write_settings_via_queue(
+                    let rollback = super::settings::write_settings_via_queue(
                         &write_tx,
                         json!({
                             "kernel": { "tun": { "enable": prev.0 } },
                             "sysProxy": { "enable": prev.1 }
                         }),
                     )
-                    .await;
-                    return Err(err);
+                    .await
+                    .ok();
+                    return Ok(Err((err, rollback)));
                 }
-                Ok(persisted)
+                Ok(Ok(persisted))
             },
             move |res, s, cx| {
                 s.busy = false;
                 match res {
-                    Ok((seq, val)) => {
+                    Ok(Ok((seq, val))) => {
                         s.apply_persisted_settings(seq, val);
                         s.tun_enabled = true;
                         s.sys_proxy_enabled = false;
                         s.on_core_started(cx);
+                    }
+                    Ok(Err((err, rollback))) => {
+                        if let Some((seq, val)) = rollback {
+                            s.apply_persisted_settings(seq, val);
+                        }
+                        s.handle_core_error(err, cx);
                     }
                     Err(err) => s.handle_core_error(err, cx),
                 }
@@ -542,22 +550,34 @@ impl AppState {
                 }
                 if starting {
                     let start_res = services.hooks.start_core().await;
-                    if start_res.is_err() && auto_enable_proxy && persisted.is_some() {
-                        let _ = super::settings::write_settings_via_queue(
-                            &write_tx,
-                            json!({ "sysProxy": { "enable": false } }),
-                        )
-                        .await;
+                    match start_res {
+                        Ok(()) => Ok(Ok((persisted, persist_err))),
+                        Err(err) => {
+                            let rollback = if auto_enable_proxy && persisted.is_some() {
+                                super::settings::write_settings_via_queue(
+                                    &write_tx,
+                                    json!({ "sysProxy": { "enable": false } }),
+                                )
+                                .await
+                                .ok()
+                            } else {
+                                None
+                            };
+                            Ok(Err((err, rollback)))
+                        }
                     }
-                    start_res.map(|()| (persisted, persist_err))
                 } else {
-                    services.hooks.stop_core().await.map(|()| (None, None))
+                    services
+                        .hooks
+                        .stop_core()
+                        .await
+                        .map(|()| Ok((None, None)))
                 }
             },
             move |res, s, cx| {
                 s.busy = false;
                 match res {
-                    Ok((persisted, persist_err)) => {
+                    Ok(Ok((persisted, persist_err))) => {
                         if starting {
                             if let Some((seq, val)) = persisted {
                                 s.apply_persisted_settings(seq, val);
@@ -573,6 +593,12 @@ impl AppState {
                             s.core_status = CoreState::Stopped;
                             s.clear_session(cx);
                         }
+                    }
+                    Ok(Err((err, rollback))) => {
+                        if let Some((seq, val)) = rollback {
+                            s.apply_persisted_settings(seq, val);
+                        }
+                        s.handle_core_error(err, cx);
                     }
                     Err(err) => s.handle_core_error(err, cx),
                 }
@@ -674,9 +700,22 @@ impl AppState {
         cx.notify();
         self.spawn_tokio(
             cx,
-            |services| async move { services.hooks.reload_core().await },
-            move |res, s, cx| {
+            |services| async move {
+                let res = services.hooks.reload_core().await;
+                let still_running = if res.is_err() {
+                    services.hooks.is_core_running().await
+                } else {
+                    true
+                };
+                Ok::<_, anyhow::Error>((res, still_running))
+            },
+            move |outer, s, cx| {
                 s.busy = false;
+                let Ok((res, still_running)) = outer else {
+                    s.drain_pending_reload(cx);
+                    cx.notify();
+                    return;
+                };
                 match res {
                     Ok(()) => {
                         if confirm {
@@ -691,6 +730,10 @@ impl AppState {
                         s.recompute_globe_locations(cx);
                     }
                     Err(e) => {
+                        if !still_running {
+                            s.core_status = CoreState::Error;
+                            s.clear_session(cx);
+                        }
                         let localized = Self::localize_error(&e, cx);
                         let msg = cx.t_args("app", "reloadFailed", &[("error", &localized)]);
                         s.push_toast(msg, ToastKind::Error, cx);
@@ -742,9 +785,9 @@ impl AppState {
         let write_tx = self.settings_write_tx.clone();
         enum RoutingUpdateOutcome {
             Applied(u64, Value),
-            Failed(anyhow::Error),
+            Failed(anyhow::Error, Option<(u64, Value)>),
             SettingsRollbackFailed(anyhow::Error, anyhow::Error),
-            RoutingRollbackFailed(anyhow::Error, anyhow::Error),
+            RoutingRollbackFailed(anyhow::Error, anyhow::Error, Option<(u64, Value)>),
         }
         self.spawn_tokio(
             cx,
@@ -766,16 +809,27 @@ impl AppState {
                         }
                     };
                     if let Err(err) = apply(proxy).await {
-                        if let Err(rollback) =
-                            super::settings::write_settings_via_queue(&write_tx, patch(old.0, old.1))
-                                .await
+                        let rb_settings = match super::settings::write_settings_via_queue(
+                            &write_tx,
+                            patch(old.0, old.1),
+                        )
+                        .await
                         {
-                            return Ok(RoutingUpdateOutcome::SettingsRollbackFailed(err, rollback));
-                        }
+                            Ok(pair) => pair,
+                            Err(rollback) => {
+                                return Ok(RoutingUpdateOutcome::SettingsRollbackFailed(
+                                    err, rollback,
+                                ));
+                            }
+                        };
                         if let Err(rollback) = apply(old.1).await {
-                            return Ok(RoutingUpdateOutcome::RoutingRollbackFailed(err, rollback));
+                            return Ok(RoutingUpdateOutcome::RoutingRollbackFailed(
+                                err,
+                                rollback,
+                                Some(rb_settings),
+                            ));
                         }
-                        return Ok(RoutingUpdateOutcome::Failed(err));
+                        return Ok(RoutingUpdateOutcome::Failed(err, Some(rb_settings)));
                     }
                 }
                 Ok(RoutingUpdateOutcome::Applied(seq, updated))
@@ -804,7 +858,10 @@ impl AppState {
                         );
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
-                    Ok(RoutingUpdateOutcome::RoutingRollbackFailed(err, rollback)) => {
+                    Ok(RoutingUpdateOutcome::RoutingRollbackFailed(err, rollback, rb_settings)) => {
+                        if let Some((seq, v)) = rb_settings {
+                            s.apply_persisted_settings(seq, v);
+                        }
                         let err_s = Self::localize_error(&err, cx);
                         let rb_s = Self::localize_error(&rollback, cx);
                         let msg = cx.t_args(
@@ -814,7 +871,13 @@ impl AppState {
                         );
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
-                    Ok(RoutingUpdateOutcome::Failed(err)) | Err(err) => {
+                    Ok(RoutingUpdateOutcome::Failed(err, rb_settings)) => {
+                        if let Some((seq, v)) = rb_settings {
+                            s.apply_persisted_settings(seq, v);
+                        }
+                        s.push_toast(err.to_string(), ToastKind::Error, cx);
+                    }
+                    Err(err) => {
                         s.push_toast(err.to_string(), ToastKind::Error, cx);
                     }
                 }
@@ -837,7 +900,7 @@ impl AppState {
             .as_bool()
             .unwrap_or(false);
         let write_tx = self.settings_write_tx.clone();
-        self.spawn_tokio_ok(
+        self.spawn_tokio(
             cx,
             move |services| async move {
                 let (seq, updated) = super::settings::write_settings_via_queue(
@@ -851,25 +914,39 @@ impl AppState {
                         .patch_configs(json!({ "mode": mode.as_str() }))
                         .await
                     {
-                        super::settings::write_settings_via_queue(
+                        let rollback = super::settings::write_settings_via_queue(
                             &write_tx,
                             json!({ "kernel": { "mode": old.as_str() } }),
                         )
-                        .await?;
-                        return Err(err);
+                        .await
+                        .ok();
+                        return Ok(Err((err, rollback)));
                     }
                     if auto_close {
                         let _ = services.api_client.close_all_connections().await;
                     }
                 }
-                Ok((seq, updated))
+                Ok(Ok((seq, updated)))
             },
             move |res, s, cx| {
                 s.busy = false;
-                if let Some((seq, v)) = res {
-                    s.apply_persisted_settings(seq, v);
-                    s.mode = mode;
-                    s.recompute_globe_locations(cx);
+                match res {
+                    Ok(Ok((seq, v))) => {
+                        s.apply_persisted_settings(seq, v);
+                        s.mode = mode;
+                        s.recompute_globe_locations(cx);
+                    }
+                    Ok(Err((err, rollback))) => {
+                        if let Some((seq, v)) = rollback {
+                            s.apply_persisted_settings(seq, v);
+                        }
+                        let localized = Self::localize_error(&err, cx);
+                        s.push_toast(localized, ToastKind::Error, cx);
+                    }
+                    Err(err) => {
+                        let localized = Self::localize_error(&err, cx);
+                        s.push_toast(localized, ToastKind::Error, cx);
+                    }
                 }
                 s.drain_pending_reload(cx);
                 cx.notify();
@@ -910,7 +987,7 @@ impl AppState {
         self.session_upload += sample.up;
         self.session_download += sample.down;
         self.traffic = sample.clone();
-        if self.traffic_chart_allowed() && !self.view_suspended {
+        if self.traffic_chart_allowed() && !self.is_view_inactive() {
             while self.traffic_history.len() >= super::TRAFFIC_HISTORY_CAPACITY {
                 self.traffic_history.pop_front();
             }
@@ -918,7 +995,7 @@ impl AppState {
         } else if !self.traffic_history.is_empty() {
             self.clear_traffic_history();
         }
-        if !self.view_suspended && self.active_tab == super::NavTab::Dashboard {
+        if !self.is_view_inactive() && self.active_tab == super::NavTab::Dashboard {
             cx.notify();
         }
     }
@@ -937,7 +1014,7 @@ impl AppState {
             .as_u64()
             .unwrap_or(500)
             .clamp(100, 5000) as usize;
-        let max_logs = if self.view_suspended {
+        let max_logs = if self.is_view_inactive() {
             configured_max.min(150)
         } else {
             configured_max
@@ -954,7 +1031,7 @@ impl AppState {
             }
         }
         self.logs_version = self.logs_version.wrapping_add(1);
-        if !self.view_suspended && self.active_tab == super::NavTab::Logs {
+        if !self.is_view_inactive() && self.active_tab == super::NavTab::Logs {
             cx.notify();
         }
     }
@@ -963,10 +1040,12 @@ impl AppState {
         match self.log_source {
             LogSource::Mihomo => {
                 self.logs.clear();
+                self.logs.shrink_to_fit();
                 self.logs_clear_gen = self.logs_clear_gen.wrapping_add(1);
             }
             LogSource::App => {
                 self.app_logs.clear();
+                self.app_logs.shrink_to_fit();
                 self.app_logs_clear_gen = self.app_logs_clear_gen.wrapping_add(1);
             }
         }

@@ -81,8 +81,9 @@ fn attach_select_menu<T: Clone + 'static>(
     let on_select = Rc::new(on_select);
     btn.dropdown_menu(move |mut menu, window, cx| {
         crate::register_open_select_menu(cx);
-        let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
-            .clamp(160.0, f32::from(menu_max_h).max(160.0)));
+        let vp_h = f32::from(window.viewport_size().height);
+        let max_h = f32::from(menu_max_h).min((vp_h * 0.6).max(64.0));
+        let clamped_h = px((vp_h * 0.45).clamp(64.0_f32.min(max_h), max_h.max(64.0)));
         menu = menu.min_w(menu_min_w).max_h(clamped_h);
         if let Some(mw) = menu_max_w {
             menu = menu.max_w(mw);
@@ -450,8 +451,9 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
             }
             btn.dropdown_menu(move |mut menu, window, cx| {
         crate::register_open_select_menu(cx);
-                let clamped_h = px((f32::from(window.viewport_size().height) * 0.45)
-                    .clamp(160.0, f32::from(cfg.menu_max_h).max(160.0)));
+                let vp_h = f32::from(window.viewport_size().height);
+                let max_h = f32::from(cfg.menu_max_h).min((vp_h * 0.6).max(64.0));
+                let clamped_h = px((vp_h * 0.45).clamp(64.0_f32.min(max_h), max_h.max(64.0)));
                 menu = menu.min_w(cfg.menu_min_w).max_h(clamped_h);
                 if let Some(mw) = cfg.menu_max_w {
                     menu = menu.max_w(mw);

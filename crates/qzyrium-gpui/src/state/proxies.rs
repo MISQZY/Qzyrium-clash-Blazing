@@ -29,7 +29,7 @@ impl AppState {
     }
 
     pub fn ensure_globe_origin(&mut self, cx: &mut Context<Self>) {
-        if self.view_suspended
+        if self.is_view_inactive()
             || self.active_tab != NavTab::Dashboard
             || self.lite_dashboard
             || self.globe_origin.is_some()
@@ -71,8 +71,8 @@ impl AppState {
         groups: Vec<ProxyGroup>,
         nodes: Vec<qzyrium_core::ProxyNode>,
     ) {
-        self.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
-        self.proxies_ui.groups = groups;
+        self.proxies_ui.nodes = Arc::new(nodes.into_iter().map(|n| (n.name.clone(), n)).collect());
+        self.proxies_ui.groups = Arc::new(groups);
         if self.proxies_ui.expanded_groups.is_empty() {
             let first = self.selectable_proxy_groups().next().map(|g| g.name.clone());
             if let Some(name) = first {
@@ -168,7 +168,17 @@ impl AppState {
         let pending_icons = self.collect_pending_logo_urls(&icon_urls);
 
         let mut pending_emojis: Vec<String> = Vec::new();
+        let mut seen_texts: HashSet<u64> = HashSet::new();
         let mut collect_emojis = |text: &str| {
+            if text.is_empty() {
+                return;
+            }
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            if !seen_texts.insert(h.finish()) {
+                return;
+            }
             for (is_emoji, seg) in split_emoji_segments(text) {
                 if !is_emoji
                     || crate::assets::bundled_flag(&seg).is_some()
@@ -182,7 +192,7 @@ impl AppState {
             }
         };
 
-        for g in &self.proxies_ui.groups {
+        for g in self.proxies_ui.groups.iter() {
             collect_emojis(&g.name);
             collect_emojis(&g.now);
             for m in &g.all {
@@ -213,6 +223,8 @@ impl AppState {
 
         let pending_icons_cleanup = pending_icons.clone();
         let pending_emojis_cleanup = pending_emojis.clone();
+        let pending_icons_guard = pending_icons.clone();
+        let pending_emojis_guard = pending_emojis.clone();
         tokio.spawn(async move {
             use futures_util::stream::{self, StreamExt};
             let (cached_icons, icons_to_dl, cached_emojis, emojis_to_dl, failed_icons, failed_emojis) =
@@ -358,6 +370,15 @@ impl AppState {
                     return;
                 }
             }
+            // Ensure no inflight keys stay stranded if the Tokio task panicked or exited early.
+            let _ = this.update(cx, |s, _| {
+                for u in pending_icons_guard {
+                    s.logo_cache_inflight.remove(&u);
+                }
+                for e in pending_emojis_guard {
+                    s.emoji_cache_inflight.remove(&e);
+                }
+            });
         })
         .detach();
     }
@@ -371,16 +392,16 @@ impl AppState {
     }
 
     pub fn recompute_globe_locations(&mut self, cx: &mut Context<Self>) {
-        if self.view_suspended || self.active_tab != NavTab::Dashboard || self.lite_dashboard {
+        if self.is_view_inactive() || self.active_tab != NavTab::Dashboard || self.lite_dashboard {
             return;
         }
         self.globe_compute_gen = self.globe_compute_gen.wrapping_add(1);
         let gen = self.globe_compute_gen;
         let data_dir = self.services.data_dir.clone();
         let origin = self.globe_origin.clone();
-        let server_map = self.cached_profile_header.server_map.clone();
-        let groups = self.proxies_ui.groups.clone();
-        let nodes = self.proxies_ui.nodes.clone();
+        let header = Arc::clone(&self.cached_profile_header);
+        let groups = Arc::clone(&self.proxies_ui.groups);
+        let nodes = Arc::clone(&self.proxies_ui.nodes);
         let chains: Vec<(Vec<String>, usize)> = self
             .globe_chains
             .iter()
@@ -406,7 +427,7 @@ impl AppState {
                 Ok(resolve_globe_chains(
                     origin,
                     geoip.as_deref(),
-                    &server_map,
+                    &header.server_map,
                     &groups,
                     &nodes,
                     chains.iter().map(|(path, count)| (path.as_slice(), *count)),
@@ -415,7 +436,7 @@ impl AppState {
             },
             move |res, s, cx| {
                 if s.globe_compute_gen != gen
-                    || s.view_suspended
+                    || s.is_view_inactive()
                     || s.active_tab != NavTab::Dashboard
                     || s.lite_dashboard
                 {
@@ -452,8 +473,14 @@ impl AppState {
                             s.proxies_ui.delays.insert(node.name.clone(), d as i64);
                         }
                     }
-                    s.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
-                    s.proxies_ui.groups = groups;
+                    s.proxies_ui.nodes =
+                        Arc::new(nodes.into_iter().map(|n| (n.name.clone(), n)).collect());
+                    s.proxies_ui.groups = Arc::new(groups);
+                    prune_proxy_delays(
+                        &mut s.proxies_ui.delays,
+                        &s.proxies_ui.nodes,
+                        &s.proxies_ui.groups,
+                    );
                     if s.proxies_ui.expanded_groups.is_empty() {
                         let first = s.selectable_proxy_groups().next().map(|g| g.name.clone());
                         if let Some(name) = first {
@@ -510,18 +537,22 @@ impl AppState {
     }
 
     pub fn select_proxy(&mut self, group: String, proxy: String, cx: &mut Context<Self>) {
+        let Some(target_group) = self.proxies_ui.groups.iter().find(|g| g.name == group) else {
+            return;
+        };
+        if !target_group.group_type.eq_ignore_ascii_case("selector") {
+            return;
+        }
         let already_inflight = self.proxy_select_inflight.contains_key(&group);
-        let current_now = self
-            .proxies_ui
-            .groups
-            .iter()
-            .find(|g| g.name == group)
-            .map(|g| g.now.clone());
-        if !already_inflight && current_now.as_deref() == Some(proxy.as_str()) {
+        let current_now = target_group.now.clone();
+        if !already_inflight && current_now == proxy {
             return;
         }
         let prev_setting = self.settings["selectedGroupProxies"].get(&group).cloned();
-        if let Some(g) = self.proxies_ui.groups.iter_mut().find(|g| g.name == group) {
+        if let Some(g) = Arc::make_mut(&mut self.proxies_ui.groups)
+            .iter_mut()
+            .find(|g| g.name == group)
+        {
             g.now = proxy.clone();
             self.proxies_version = self.proxies_version.wrapping_add(1);
         }
@@ -540,7 +571,7 @@ impl AppState {
         self.proxy_select_inflight.insert(
             group.clone(),
             super::ProxySelectFlight {
-                confirmed_now: current_now.unwrap_or_default(),
+                confirmed_now: current_now,
                 confirmed_setting: prev_setting,
                 pending_proxy: None,
             },
@@ -637,9 +668,7 @@ impl AppState {
                     }
                     SelectOutcome::PutFailed(e) => {
                         if let Some(flight) = flight {
-                            if let Some(g) = s
-                                .proxies_ui
-                                .groups
+                            if let Some(g) = Arc::make_mut(&mut s.proxies_ui.groups)
                                 .iter_mut()
                                 .find(|g| g.name == group_cb)
                             {
@@ -1054,7 +1083,9 @@ impl AppState {
     pub fn update_provider(&mut self, name: String, is_proxy: bool, cx: &mut Context<Self>) {
         let session_gen = self.session_gen;
         let key = (is_proxy, name.clone());
-        self.proxies_ui.updating_providers.insert(key.clone());
+        if !self.proxies_ui.updating_providers.insert(key.clone()) {
+            return;
+        }
         cx.notify();
         let n = name.clone();
         self.spawn_tokio(
@@ -1187,11 +1218,58 @@ impl AppState {
                             Some((node.clone(), results.clone()));
                     }
                 }
-                if s.proxies_ui.service_check_tab == tab {
+                    if s.proxies_ui.service_check_tab == tab {
                     s.proxies_ui.service_check_results = results;
                 }
                 cx.notify();
             },
         );
+    }
+}
+
+/// Retain delay measurements belonging to any live proxy node OR proxy group.
+/// Rust `get_proxies()` places groups only in `groups` (not `nodes`), so checking
+/// only `nodes` would wipe latency badges for nested URLTest/Fallback/Smart/Relay groups.
+fn prune_proxy_delays(
+    delays: &mut std::collections::HashMap<String, i64>,
+    nodes: &std::collections::HashMap<String, qzyrium_core::ProxyNode>,
+    groups: &[qzyrium_core::ProxyGroup],
+) {
+    delays.retain(|k, _| nodes.contains_key(k) || groups.iter().any(|g| g.name == *k));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_proxy_delays_preserves_nested_group_delays_and_drops_stale() {
+        let mut delays = std::collections::HashMap::new();
+        delays.insert("Node-A".to_string(), 42);
+        delays.insert("Auto-Best".to_string(), 55);
+        delays.insert("Removed-Node".to_string(), 100);
+
+        let mut nodes = std::collections::HashMap::new();
+        nodes.insert(
+            "Node-A".to_string(),
+            qzyrium_core::ProxyNode {
+                name: "Node-A".to_string(),
+                node_type: "ss".to_string(),
+                delay: Some(42),
+                ..Default::default()
+            },
+        );
+        let groups = vec![qzyrium_core::ProxyGroup {
+            name: "Auto-Best".to_string(),
+            group_type: "URLTest".to_string(),
+            now: "Node-A".to_string(),
+            all: vec!["Node-A".to_string()],
+            ..Default::default()
+        }];
+
+        prune_proxy_delays(&mut delays, &nodes, &groups);
+        assert_eq!(delays.get("Node-A"), Some(&42));
+        assert_eq!(delays.get("Auto-Best"), Some(&55));
+        assert!(!delays.contains_key("Removed-Node"));
     }
 }

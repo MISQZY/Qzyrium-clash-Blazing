@@ -43,6 +43,22 @@ pub fn format_speed(bytes_per_sec: u64) -> String {
     format_speed_locale(bytes_per_sec, "en")
 }
 
+/// Unicode-aware case-insensitive substring check (`needle_lower` must already be lowercased).
+/// Uses a zero-allocation ASCII fast path and falls back to Unicode lowercase for Cyrillic/non-ASCII.
+pub fn contains_ci(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let n = needle_lower.as_bytes();
+        return hay
+            .as_bytes()
+            .windows(n.len())
+            .any(|w| w.eq_ignore_ascii_case(n));
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
 pub fn format_duration(ms: u64) -> String {
     let total_secs = ms / 1000;
     let h = total_secs / 3600;

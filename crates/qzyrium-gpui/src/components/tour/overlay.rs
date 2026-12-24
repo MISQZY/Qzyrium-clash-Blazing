@@ -393,6 +393,8 @@ fn render_tour_card(
                         .whitespace_nowrap()
                         .text_color(p.primary_foreground)
                         .cursor_pointer()
+                        .hover(move |s| s.bg(p.primary.opacity(0.9)))
+                        .active(move |s| s.bg(p.primary.opacity(0.8)))
                         .on_click(move |_, _, cx| {
                             st_next.update(cx, |s, cx| {
                                 if s.tour_step + 1 < total {

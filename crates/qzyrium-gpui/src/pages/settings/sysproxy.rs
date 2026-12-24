@@ -97,7 +97,18 @@ impl SettingsPageView {
                         cx.t("networksettings", "systemProxy"),
                         "sp-reset-btn",
                         cx.t("networksettings", "resetSection"),
+                        self.subpage_reset_confirm == Some("sp"),
+                        cx.t("networksettings", "cancel"),
+                        cx.listener(|this, _, _, cx| {
+                            this.subpage_reset_confirm = Some("sp");
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.subpage_reset_confirm = None;
+                            cx.notify();
+                        }),
                         cx.listener(move |this, _, _, cx| {
+                            this.subpage_reset_confirm = None;
                             let was_sp = this.state.read(cx).sys_proxy_enabled;
                             let def_sp = qzyrium_core::settings::default_app_config_json()["sysProxy"].clone();
                             this.reset_settings_section(json!({ "sysProxy": def_sp }), appearance, cx, move |s, cx| {

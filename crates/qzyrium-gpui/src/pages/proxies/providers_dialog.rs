@@ -3,7 +3,7 @@
 use crate::components::dialog::{
     dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
 };
-use crate::components::{BadgeTone, badge_pill, modal_backdrop};
+use crate::components::{BadgeTone, badge_pill, lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::ActiveQzyriumPalette;
@@ -67,10 +67,14 @@ pub fn render_providers_dialog(
                             .text_xs()
                             .whitespace_nowrap()
                             .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(hover_bg))
+                            .when(is_loading, |b| b.opacity(0.5))
+                            .when(!is_loading, |b| {
+                                b.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                            })
                             .on_click(move |_, _, cx| {
-                                st_refresh.update(cx, |s, cx| s.fetch_providers(cx));
+                                if !is_loading {
+                                    st_refresh.update(cx, |s, cx| s.fetch_providers(cx));
+                                }
                             })
                             .child(refresh_lbl)
                     })
@@ -92,6 +96,7 @@ pub fn render_providers_dialog(
                     .gap(px(8.0))
                     .overflow_y_scrollbar()
                     .when(list.is_empty(), |col| {
+                        let is_err = !is_loading && load_error.is_some();
                         let empty_msg = if is_loading {
                             cx.t("common", "loading")
                         } else if let Some(err) = load_error {
@@ -101,11 +106,19 @@ pub fn render_providers_dialog(
                         };
                         col.items_center()
                             .justify_center()
+                            .gap(px(8.0))
                             .py(px(36.0))
+                            .when(is_err, |c| {
+                                c.child(lucide_icon("circle-alert", px(20.0), p.destructive))
+                            })
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(p.muted_foreground)
+                                    .text_color(if is_err {
+                                        p.destructive
+                                    } else {
+                                        p.muted_foreground
+                                    })
                                     .child(empty_msg),
                             )
                     })
@@ -192,7 +205,10 @@ pub fn render_providers_dialog(
                                         .text_color(p.primary_foreground)
                                         .when(is_upd, |b| b.opacity(0.6).cursor_default())
                                         .when(!is_upd, |b| {
-                                            b.cursor_pointer().on_click(move |_, _, cx| {
+                                            b.cursor_pointer()
+                                                .hover(move |s| s.bg(p.primary.opacity(0.9)))
+                                                .active(move |s| s.bg(p.primary.opacity(0.8)))
+                                                .on_click(move |_, _, cx| {
                                                 st_u.update(cx, |s, cx| {
                                                     s.update_provider(
                                                         pname.clone(),

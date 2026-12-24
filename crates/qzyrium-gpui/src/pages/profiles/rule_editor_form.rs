@@ -109,6 +109,7 @@ impl ProfilesPageView {
                     div()
                         .id("re-create-form-scroll")
                         .w_full()
+                        .pr(px(crate::components::SCROLLBAR_GUTTER))
                         .when(is_narrow, |d| d.max_h(px(226.0)))
                         .flex()
                         .flex_col()

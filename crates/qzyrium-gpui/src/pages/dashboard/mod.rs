@@ -17,6 +17,7 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use traffic::render_announce_box;
 
 struct DashboardLayout {
@@ -294,7 +295,7 @@ pub fn render_dashboard(
                             div()
                                 .id("overview-lite-scroll")
                                 .size_full()
-                                .overflow_y_scroll()
+                                .overflow_y_scrollbar()
                                 .flex()
                                 .flex_col()
                                 .items_center()

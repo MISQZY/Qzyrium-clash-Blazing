@@ -16,11 +16,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub fn normalized_core_channel(settings: &Value) -> String {
-    settings["kernel"]["channel"]
+    let raw = settings["kernel"]["channel"].as_str().unwrap_or("stable");
+    qzyrium_core::updater::CoreChannel::parse_lossy(raw)
         .as_str()
-        .unwrap_or("stable")
-        .trim()
-        .to_ascii_lowercase()
+        .to_string()
 }
 
 /// Spawn a foreground GPUI task listening on a `tokio::sync::watch` progress channel
@@ -79,8 +78,12 @@ impl AppState {
         LocalGeoIp::clear_cache();
         self.spawn_tokio(
             cx,
-            move |_| async move {
-                download_geo_file_with_proxy(url, &mirror, &dest, fallback_proxy.as_deref()).await
+            move |services| async move {
+                let bytes =
+                    download_geo_file_with_proxy(url, &mirror, &dest, fallback_proxy.as_deref())
+                        .await?;
+                let _ = services.hooks.sync_geodata_to_service().await;
+                Ok(bytes)
             },
             move |res, s, cx| {
                 s.geodata_downloading.remove(kind);
@@ -196,13 +199,26 @@ impl AppState {
                 s.busy = true;
                 s.core_installing = true;
                 s.invalidate_core_update_check();
-                s.spawn_tokio_ok(
+                s.spawn_tokio(
                     cx,
                     move |services| async move {
-                        services.hooks.import_local_core_binary(path).await
+                        let res = services.hooks.import_local_core_binary(path).await;
+                        let still_running = if res.is_err() {
+                            services.hooks.is_core_running().await
+                        } else {
+                            true
+                        };
+                        Ok::<_, anyhow::Error>((res, still_running))
                     },
-                    |res, s, cx| {
-                        if let Some(new_ver) = res {
+                    |outer, s, cx| {
+                        let Ok((res, still_running)) = outer else {
+                            s.busy = false;
+                            s.core_installing = false;
+                            s.drain_pending_reload(cx);
+                            cx.notify();
+                            return;
+                        };
+                        if let Ok(new_ver) = res {
                             s.core_version_gen = s.core_version_gen.wrapping_add(1);
                             s.core_version = new_ver.clone();
                             s.core_update_info = None;
@@ -237,6 +253,14 @@ impl AppState {
                                 },
                             );
                         } else {
+                            if let Err(err) = res {
+                                let localized = AppState::localize_error(&err, cx);
+                                s.push_toast(localized, ToastKind::Error, cx);
+                            }
+                            if !still_running && s.core_status == crate::state::CoreState::Running {
+                                s.core_status = crate::state::CoreState::Error;
+                                s.clear_session(cx);
+                            }
                             s.busy = false;
                             s.core_installing = false;
                             s.drain_pending_reload(cx);
@@ -272,23 +296,46 @@ impl AppState {
         self.cancel_core_update_check();
         cx.notify();
 
-        self.spawn_tokio_ok(
+        self.spawn_tokio(
             cx,
             move |services| async move {
-                services
+                let res = services
                     .hooks
                     .install_core_binary_for_channel(url, channel)
-                    .await
+                    .await;
+                let still_running = if res.is_err() {
+                    services.hooks.is_core_running().await
+                } else {
+                    true
+                };
+                Ok::<_, anyhow::Error>((res, still_running))
             },
-            |res, s, cx| {
+            |outer, s, cx| {
                 s.busy = false;
                 s.core_installing = false;
-                if let Some(new_ver) = res {
-                    s.core_version = new_ver.clone();
-                    s.invalidate_core_update_check();
-                    s.refresh_running_core_state(cx);
-                    let msg = cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
-                    s.push_toast(msg, ToastKind::Success, cx);
+                let Ok((res, still_running)) = outer else {
+                    s.drain_pending_reload(cx);
+                    cx.notify();
+                    return;
+                };
+                match res {
+                    Ok(new_ver) => {
+                        s.core_version_gen = s.core_version_gen.wrapping_add(1);
+                        s.core_version = new_ver.clone();
+                        s.invalidate_core_update_check();
+                        s.refresh_running_core_state(cx);
+                        let msg =
+                            cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(err) => {
+                        let localized = AppState::localize_error(&err, cx);
+                        s.push_toast(localized, ToastKind::Error, cx);
+                        if !still_running && s.core_status == crate::state::CoreState::Running {
+                            s.core_status = crate::state::CoreState::Error;
+                            s.clear_session(cx);
+                        }
+                    }
                 }
                 s.drain_pending_reload(cx);
                 cx.notify();
@@ -300,14 +347,9 @@ impl AppState {
         if self.busy || self.core_installing {
             return;
         }
-        let normalized = match channel.trim().to_ascii_lowercase().as_str() {
-            "alpha" => "alpha",
-            "prizrak" => "prizrak",
-            "custom" => "custom",
-            "local" => "local",
-            _ => "stable",
-        }
-        .to_string();
+        let normalized = qzyrium_core::updater::CoreChannel::parse_lossy(&channel)
+            .as_str()
+            .to_string();
         let current_ch = normalized_core_channel(&self.settings);
         if current_ch == normalized && self.core_version != "not installed" {
             return;

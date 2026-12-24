@@ -212,6 +212,10 @@ pub trait DesktopHooks: Send + Sync {
         Box::pin(async { Ok(()) })
     }
     fn enter_core_only(&self) {}
+    /// Sync downloaded GeoDB files into an already-installed privileged TUN service on Windows.
+    fn sync_geodata_to_service(&self) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Stop core, restore system proxy, stop watchdogs, and mark the app as shutting down
     /// before spawning a self-update installer so no file locks or open windows conflict.
     fn prepare_app_update_exit(&self) -> BoxFuture<Result<()>> {
@@ -310,8 +314,8 @@ pub struct ProviderItem {
 
 #[derive(Debug, Clone)]
 pub struct ProxiesUiState {
-    pub groups: Vec<ProxyGroup>,
-    pub nodes: HashMap<String, ProxyNode>,
+    pub groups: Arc<Vec<ProxyGroup>>,
+    pub nodes: Arc<HashMap<String, ProxyNode>>,
     pub delays: HashMap<String, i64>,
     pub expanded_groups: HashSet<String>,
     pub testing_groups: HashSet<String>,
@@ -343,8 +347,8 @@ pub struct ProxiesUiState {
 impl Default for ProxiesUiState {
     fn default() -> Self {
         Self {
-            groups: Vec::new(),
-            nodes: HashMap::new(),
+            groups: Arc::new(Vec::new()),
+            nodes: Arc::new(HashMap::new()),
             delays: HashMap::new(),
             expanded_groups: HashSet::new(),
             testing_groups: HashSet::new(),

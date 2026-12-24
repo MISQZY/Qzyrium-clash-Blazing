@@ -482,6 +482,8 @@ impl AppState {
                         s.settings["general"]["silentStart"].as_bool().unwrap_or(false),
                     );
                     let prev_channel = crate::state::normalized_core_channel(&s.settings);
+                    let next_channel = crate::state::normalized_core_channel(&settings);
+                    let channel_changed = next_channel != prev_channel;
 
                     s.close_all_page_modals();
                     s.reload_custom_themes();
@@ -490,12 +492,18 @@ impl AppState {
                     s.settings_snapshot_gen = s.settings_snapshot_gen.wrapping_add(1);
                     s.profiles_ui.items = profs;
                     s.profiles_ui.active_id = active;
+                    s.profiles_version = s.profiles_version.wrapping_add(1);
                     if s.profiles_ui.active_id.is_none()
                         && matches!(s.core_status, CoreState::Running | CoreState::Starting)
                     {
                         s.set_active_profile_yaml(&active_yaml);
                         s.load_offline_proxies_from_yaml(&active_yaml);
                         s.stop_core_or_queue(cx);
+                    } else if channel_changed {
+                        // Do not fire a competing reload_core() with the old channel binary;
+                        // switch_core_channel below handles the transition cleanly.
+                        s.set_active_profile_yaml(&active_yaml);
+                        s.load_offline_proxies_from_yaml(&active_yaml);
                     } else {
                         s.apply_active_profile_yaml(active_yaml, cx);
                     }
@@ -514,19 +522,65 @@ impl AppState {
                         s.sync_auto_start(next_auto.0, next_auto.1, next_auto.2, cx);
                     }
 
-                    let next_channel = crate::state::normalized_core_channel(&settings);
-                    if next_channel != prev_channel {
+                    if channel_changed {
+                        s.busy = true;
+                        s.core_installing = true;
                         s.invalidate_core_update_check();
                         s.core_version_gen = s.core_version_gen.wrapping_add(1);
                         let version_gen = s.core_version_gen;
-                        s.spawn_tokio_default(
+                        let ch_for_switch = next_channel.clone();
+                        let prev_ch_restore = prev_channel.clone();
+                        s.spawn_tokio(
                             cx,
-                            |services| async move { services.hooks.get_core_binary_version().await },
-                            move |ver, s, cx| {
-                                if s.core_version_gen == version_gen {
-                                    s.core_version = ver;
-                                    cx.notify();
+                            move |services| async move {
+                                match services.hooks.switch_core_channel(ch_for_switch).await {
+                                    Ok(ver) => Ok((Ok(ver), true)),
+                                    Err(err) => {
+                                        let fallback_ver =
+                                            services.hooks.get_core_binary_version().await;
+                                        let still_running = services.hooks.is_core_running().await;
+                                        Ok((Err((err, fallback_ver)), still_running))
+                                    }
                                 }
+                            },
+                            move |outer, s, cx| {
+                                s.busy = false;
+                                s.core_installing = false;
+                                let Ok((res, still_running)) = outer else {
+                                    s.drain_pending_reload(cx);
+                                    cx.notify();
+                                    return;
+                                };
+                                match res {
+                                    Ok(ver) => {
+                                        if s.core_version_gen == version_gen && !ver.is_empty() {
+                                            s.core_version = ver;
+                                        }
+                                        s.refresh_running_core_state(cx);
+                                    }
+                                    Err((err, fallback_ver)) => {
+                                        if s.core_version_gen == version_gen
+                                            && !fallback_ver.is_empty()
+                                        {
+                                            s.core_version = fallback_ver;
+                                        }
+                                        if !still_running
+                                            && s.core_status == CoreState::Running
+                                        {
+                                            s.core_status = CoreState::Stopped;
+                                            s.reset_session_state(true, cx);
+                                        }
+                                        // Roll back persisted channel pointer so UI matches actual binary.
+                                        s.settings["kernel"]["channel"] = json!(prev_ch_restore);
+                                        s.save_settings_patch(
+                                            json!({ "kernel": { "channel": prev_ch_restore } }),
+                                            cx,
+                                        );
+                                        s.push_toast(err.to_string(), ToastKind::Warning, cx);
+                                    }
+                                }
+                                s.drain_pending_reload(cx);
+                                cx.notify();
                             },
                         );
                     }

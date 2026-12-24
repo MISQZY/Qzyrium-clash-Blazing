@@ -344,7 +344,9 @@ pub(super) fn render_control_panel(
             )
         });
     if !layout.stacked && !layout.lite_mode {
-        panel.pr(px(4.0)).overflow_y_scrollbar().into_any_element()
+        panel
+            .overflow_y_scrollbar()
+            .into_any_element()
     } else {
         panel.into_any_element()
     }

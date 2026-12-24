@@ -184,7 +184,6 @@ pub fn render_smart_clipboard_banner(
         .id("smart-clipboard-banner")
         .absolute()
         .bottom(px(20.0))
-        .left(px(20.0))
         .right(px(20.0))
         .max_w(px(360.0))
         .occlude()
@@ -236,6 +235,8 @@ pub fn render_smart_clipboard_banner(
                 .whitespace_nowrap()
                 .text_color(p.primary_foreground)
                 .cursor_pointer()
+                .hover(move |s| s.bg(p.primary.opacity(0.9)))
+                .active(move |s| s.bg(p.primary.opacity(0.8)))
                 .on_click(move |_, _, cx| {
                     st_import.update(cx, |s, cx| s.import_from_clipboard_banner(cx));
                 })

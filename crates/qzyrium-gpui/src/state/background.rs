@@ -125,6 +125,9 @@ impl AppState {
             && self.active_background_image.is_some()
             && blur == 0
         {
+            if write_disk_cache {
+                clear_background_memory_cache();
+            }
             return;
         }
 

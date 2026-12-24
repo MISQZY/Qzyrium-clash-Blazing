@@ -48,15 +48,7 @@ struct ConnectionsCacheKey {
     selected_process: Option<String>,
 }
 
-fn contains_ascii_ci(hay: &str, needle_lower: &str) -> bool {
-    let n = needle_lower.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    hay.as_bytes()
-        .windows(n.len())
-        .any(|w| w.eq_ignore_ascii_case(n))
-}
+use crate::format::contains_ci;
 
 #[derive(PartialEq, Eq)]
 struct PulseSyncKey {
@@ -168,7 +160,7 @@ impl Render for ConnectionsPageView {
             .unwrap_or(false);
         let animate_pulse =
             !low_memory && window.is_window_active() && !crate::components::reduced_motion();
-        let query = s.connections_ui.search_query.trim().to_ascii_lowercase();
+        let query = s.connections_ui.search_query.trim().to_lowercase();
         let proto = s.connections_ui.protocol_filter.clone();
         let sort_mode = s.connections_ui.sort_mode;
         let group_by_process = s.connections_ui.group_by_process;
@@ -253,13 +245,13 @@ impl Render for ConnectionsPageView {
                     }
                     if !query.is_empty() {
                         let matched = query.split_whitespace().all(|tok| {
-                            contains_ascii_ci(&c.host, tok)
-                                || contains_ascii_ci(&c.sniff_host, tok)
-                                || contains_ascii_ci(&c.destination, tok)
-                                || contains_ascii_ci(&c.process, tok)
-                                || contains_ascii_ci(&c.process_path, tok)
-                                || contains_ascii_ci(&c.rule, tok)
-                                || c.chains.iter().any(|ch| contains_ascii_ci(ch, tok))
+                            contains_ci(&c.host, tok)
+                                || contains_ci(&c.sniff_host, tok)
+                                || contains_ci(&c.destination, tok)
+                                || contains_ci(&c.process, tok)
+                                || contains_ci(&c.process_path, tok)
+                                || contains_ci(&c.rule, tok)
+                                || c.chains.iter().any(|ch| contains_ci(ch, tok))
                         });
                         if !matched {
                             return false;
@@ -289,25 +281,41 @@ impl Render for ConnectionsPageView {
             // Build process groups when in top-level grouped mode
             let mut proc_groups: Vec<list::ProcGroupSummary> = Vec::new();
             if group_by_process && selected_process.is_none() {
-                let mut map: BTreeMap<String, (String, usize, u64, u64)> = BTreeMap::new();
+                let mut map: BTreeMap<String, (String, usize, u64, u64, &str)> = BTreeMap::new();
                 for &i in &filtered {
                     let c = &all_items[i];
                     let pname = c.display_process().to_string();
                     let entry = map
                         .entry(pname)
-                        .or_insert_with(|| (c.process_path.clone(), 0, 0, 0));
+                        .or_insert_with(|| (c.process_path.clone(), 0, 0, 0, c.start.as_str()));
                     if entry.0.is_empty() && !c.process_path.is_empty() {
                         entry.0 = c.process_path.clone();
                     }
                     entry.1 += 1;
                     entry.2 += c.download;
                     entry.3 += c.upload;
+                    if c.start.as_str() > entry.4 {
+                        entry.4 = c.start.as_str();
+                    }
                 }
-                proc_groups = map
+                let mut keyed: Vec<(list::ProcGroupSummary, &str)> = map
                     .into_iter()
-                    .map(|(name, (path, cnt, dl, ul))| (name, path, cnt, dl, ul))
+                    .map(|(name, (path, cnt, dl, ul, newest))| ((name, path, cnt, dl, ul), newest))
                     .collect();
-                proc_groups.sort_by_key(|g| std::cmp::Reverse(g.3 + g.4));
+                match sort_mode {
+                    ConnectionSortMode::Traffic => {
+                        keyed.sort_by_key(|(g, _)| std::cmp::Reverse(g.3 + g.4));
+                    }
+                    ConnectionSortMode::Time => {
+                        keyed.sort_by(|(a, a_t), (b, b_t)| {
+                            b_t.cmp(a_t).then_with(|| (b.3 + b.4).cmp(&(a.3 + a.4)))
+                        });
+                    }
+                    ConnectionSortMode::Process => {
+                        keyed.sort_by_cached_key(|(g, _)| g.0.to_lowercase());
+                    }
+                }
+                proc_groups = keyed.into_iter().map(|(g, _)| g).collect();
             }
 
             self.cached_filtered = Rc::new(filtered);

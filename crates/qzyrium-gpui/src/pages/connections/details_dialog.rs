@@ -65,6 +65,7 @@ pub(super) fn render_connection_details_dialog(
                     value.clone()
                 };
                 let tip_val = (display_val.chars().count() > 24).then(|| display_val.clone());
+                let is_copyable = !copy_val.is_empty() && copy_val != "-";
                 div()
                     .id(SharedString::from(format!("kv-copy-{}", key_id)))
                     .flex_1()
@@ -81,8 +82,10 @@ pub(super) fn render_connection_details_dialog(
                     } else {
                         p.foreground
                     })
-                    .cursor_pointer()
-                    .hover(move |st| st.text_color(p.primary))
+                    .when(is_copyable, |el| {
+                        el.cursor_pointer()
+                            .hover(move |st| st.text_color(p.primary))
+                    })
                     .when_some(tip_val, |el, t| {
                         el.tooltip(crate::components::app_tooltip(t))
                     })

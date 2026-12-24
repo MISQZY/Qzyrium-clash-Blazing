@@ -65,7 +65,14 @@ pub(super) fn render_proxy_node_card(
                 | "loadbalance"
                 | "load-balance"
                 | "relay"
+                | "smart"
         );
+    let is_selector = st_read
+        .proxies_ui
+        .groups
+        .iter()
+        .find(|g| g.name == group_name)
+        .is_some_and(|g| g.group_type.eq_ignore_ascii_case("selector"));
     let delay = st_read.proxies_ui.delays.get(node_name).copied();
     let is_testing = st_read.proxies_ui.testing_nodes.contains(node_name);
 
@@ -121,14 +128,21 @@ pub(super) fn render_proxy_node_card(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .cursor_pointer()
-        .when(is_selected, |card| {
-            card.hover(move |st| st.bg(selected_hover_bg))
-                .active(move |st| st.bg(selected_active_bg))
-        })
-        .when(!is_selected, |card| {
-            card.hover(move |st| st.bg(unselected_hover_bg))
-                .active(move |st| st.bg(unselected_active_bg))
+        .when(is_selector, |card| {
+            card.cursor_pointer()
+                .when(is_selected, |card| {
+                    card.hover(move |st| st.bg(selected_hover_bg))
+                        .active(move |st| st.bg(selected_active_bg))
+                })
+                .when(!is_selected, |card| {
+                    card.hover(move |st| st.bg(unselected_hover_bg))
+                        .active(move |st| st.bg(unselected_active_bg))
+                })
+                .on_click(move |_, _, cx| {
+                    st_sel.update(cx, |s, cx| {
+                        s.select_proxy(gname_sel.clone(), nname_sel.clone(), cx);
+                    });
+                })
         })
         .when(show_services || show_pin, |card| {
             card.on_hover(move |hovered, _, cx| {
@@ -136,11 +150,6 @@ pub(super) fn render_proxy_node_card(
                     this.set_node_hover(key_h.clone(), *hovered, cx);
                 });
             })
-        })
-        .on_click(move |_, _, cx| {
-            st_sel.update(cx, |s, cx| {
-                s.select_proxy(gname_sel.clone(), nname_sel.clone(), cx);
-            });
         })
         .child(
             div()
