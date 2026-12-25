@@ -1,4 +1,13 @@
 pub mod palette;
+pub mod seasonal;
+
+pub use seasonal::{
+    active_seasonal_theme_on, active_seasonal_theme_today, is_seasonal_theme_id,
+    seasonal_theme_by_id, MonthDay, SeasonalEffect, SeasonalThemeSpec, AUTUMN_THEME,
+    AUTUMN_THEME_ID, HALLOWEEN_THEME, HALLOWEEN_THEME_ID, NEW_YEAR_THEME, NEW_YEAR_THEME_ID,
+    SEASONAL_THEMES, SPRING_BLOSSOM_THEME, SPRING_BLOSSOM_THEME_ID, SUMMER_SOLSTICE_THEME,
+    SUMMER_SOLSTICE_THEME_ID, VALENTINES_THEME, VALENTINES_THEME_ID,
+};
 
 use crate::atomic::{ensure_safe_identifier, write_atomic};
 use crate::models::CustomLocalizationPack;
@@ -149,7 +158,8 @@ impl JsonPack for CustomThemePack {
         if matches!(
             self.id.to_ascii_lowercase().as_str(),
             "system" | "dark" | "light"
-        ) {
+        ) || is_seasonal_theme_id(&self.id)
+        {
             bail!("Theme ID conflicts with a built-in theme");
         }
         if !matches!(self.base.as_str(), "dark" | "light") {

@@ -402,6 +402,9 @@ fn parse_desktop_settings(
     let globe_twinkle = general
         .and_then(|g| obj_bool(g, "globeTwinkle"))
         .unwrap_or(true);
+    let seasonal_themes = general
+        .and_then(|g| obj_bool(g, "seasonalThemes"))
+        .unwrap_or(true);
 
     let mut selected_group_proxies = Map::new();
     if let Some(sel) = settings
@@ -443,6 +446,7 @@ fn parse_desktop_settings(
         "backgroundEnabled": background_enabled,
         "backgroundBlur": background_blur,
         "globeTwinkle": globe_twinkle,
+        "seasonalThemes": seasonal_themes,
     });
     (mapped, active_id)
 }

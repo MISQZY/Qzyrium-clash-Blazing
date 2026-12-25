@@ -13,6 +13,10 @@ pub use color_space::{
 };
 pub use css::{hex_color, parse_css_color, parse_hex_color, rgba_to_hex};
 
+use super::seasonal::{
+    active_seasonal_theme_on, active_seasonal_theme_today, seasonal_theme_by_id, MonthDay,
+    SeasonalEffect, SeasonalThemeSpec,
+};
 use super::CustomThemePack;
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +126,7 @@ pub struct SemanticPalette {
     pub mascot_eye_white: RgbaF32,
     pub mascot_glitch: RgbaF32,
     pub radius: f32,
+    pub seasonal_effect: Option<SeasonalEffect>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +136,8 @@ pub struct ResolvedPaletteArgb {
     pub name: String,
     pub mode: ThemeModeKind,
     pub radius: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seasonal_effect: Option<SeasonalEffect>,
     pub globe_routes: Vec<u32>,
     pub background: u32,
     pub foreground: u32,
@@ -277,6 +284,7 @@ impl SemanticPalette {
             mascot_eye_white: mix_rgba(primary, 0.07, hex_color("#ffffff")),
             mascot_glitch: mix_rgba(primary, 0.45, hex_color("#547bb8")),
             radius: 10.0,
+            seasonal_effect: None,
         }
     }
 
@@ -359,6 +367,7 @@ impl SemanticPalette {
             mascot_eye_white: mix_rgba(primary, 0.20, hex_color("#f0e6ff")),
             mascot_glitch: mix_rgba(primary, 0.45, hex_color("#8cddf8")),
             radius: 10.0,
+            seasonal_effect: None,
         }
     }
 
@@ -551,6 +560,12 @@ impl SemanticPalette {
         base
     }
 
+    pub fn from_seasonal(spec: &SeasonalThemeSpec) -> Self {
+        let mut palette = Self::from_pack(&spec.to_pack());
+        palette.seasonal_effect = spec.effect;
+        palette
+    }
+
     pub fn resolve(
         preference: &str,
         is_system_dark: bool,
@@ -566,12 +581,49 @@ impl SemanticPalette {
             }
             "light" => Self::light(),
             "dark" => Self::dark(),
-            other => custom_packs
-                .iter()
-                .find(|p| p.id == other)
-                .map(Self::from_pack)
-                .unwrap_or_else(Self::dark),
+            other => {
+                if let Some(spec) = seasonal_theme_by_id(other) {
+                    Self::from_seasonal(spec)
+                } else {
+                    custom_packs
+                        .iter()
+                        .find(|p| p.id == other)
+                        .map(Self::from_pack)
+                        .unwrap_or_else(Self::dark)
+                }
+            }
         }
+    }
+
+    /// Resolves the effective palette applying optional seasonal themes with highest priority.
+    pub fn resolve_with_seasonal(
+        preference: &str,
+        is_system_dark: bool,
+        custom_packs: &[CustomThemePack],
+        seasonal_enabled: bool,
+    ) -> Self {
+        if seasonal_enabled {
+            if let Some(spec) = active_seasonal_theme_today() {
+                return Self::from_seasonal(spec);
+            }
+        }
+        Self::resolve(preference, is_system_dark, custom_packs)
+    }
+
+    /// Deterministic variant of [`Self::resolve_with_seasonal`] for tests and previews.
+    pub fn resolve_with_seasonal_on(
+        preference: &str,
+        is_system_dark: bool,
+        custom_packs: &[CustomThemePack],
+        seasonal_enabled: bool,
+        date: MonthDay,
+    ) -> Self {
+        if seasonal_enabled {
+            if let Some(spec) = active_seasonal_theme_on(date) {
+                return Self::from_seasonal(spec);
+            }
+        }
+        Self::resolve(preference, is_system_dark, custom_packs)
     }
 
     pub fn globe_route_color(&self, index: usize) -> RgbaF32 {
@@ -594,6 +646,7 @@ impl SemanticPalette {
             name: self.name.clone(),
             mode: self.mode,
             radius: self.radius,
+            seasonal_effect: self.seasonal_effect,
             globe_routes,
             background: self.background.to_argb_u32(),
             foreground: self.foreground.to_argb_u32(),

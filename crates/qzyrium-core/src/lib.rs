@@ -45,7 +45,14 @@ pub use settings::{
     SettingService, DEFAULT_CONTROLLER_PORT, DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT,
     DEFAULT_SUBSCRIPTION_USER_AGENT, DEFAULT_SYSPROXY_BYPASS,
 };
-pub use themes::{CustomLocalizationStore, CustomThemePack, ThemeStore};
+pub use themes::{
+    active_seasonal_theme_on, active_seasonal_theme_today, is_seasonal_theme_id,
+    seasonal_theme_by_id, CustomLocalizationStore, CustomThemePack, MonthDay, SeasonalEffect,
+    SeasonalThemeSpec, ThemeStore, AUTUMN_THEME, AUTUMN_THEME_ID, HALLOWEEN_THEME,
+    HALLOWEEN_THEME_ID, NEW_YEAR_THEME, NEW_YEAR_THEME_ID, SEASONAL_THEMES, SPRING_BLOSSOM_THEME,
+    SPRING_BLOSSOM_THEME_ID, SUMMER_SOLSTICE_THEME, SUMMER_SOLSTICE_THEME_ID, VALENTINES_THEME,
+    VALENTINES_THEME_ID,
+};
 pub use updater::AppReleaseTarget;
 
 pub fn core_version() -> &'static str {

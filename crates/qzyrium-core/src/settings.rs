@@ -65,6 +65,7 @@ pub fn default_app_config_json() -> Value {
             "autoReleaseWindowMinutes": 5,
             "trayHoverMode": "window",
             "theme": "dark",
+            "seasonalThemes": true,
             "customBackgroundPath": "",
             "backgroundEnabled": true,
             "backgroundBlur": 0,
