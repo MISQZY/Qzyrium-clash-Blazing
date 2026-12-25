@@ -120,7 +120,7 @@ pub fn match_error_spec(raw: &str) -> Option<ErrorSpec> {
     }
 }
 
-fn try_localize_with<F>(trimmed: &str, translate: &mut F) -> Option<String>
+fn try_localize_with<F>(trimmed: &str, translate: &mut F, depth: usize) -> Option<String>
 where
     F: FnMut(&'static str, &'static str, &[(&'static str, &str)]) -> String,
 {
@@ -146,8 +146,8 @@ where
             error,
             rollback,
         } => {
-            let err_loc = localize_with_ref(error, translate);
-            let rb_loc = localize_with_ref(rollback, translate);
+            let err_loc = localize_with_ref_depth(error, translate, depth + 1);
+            let rb_loc = localize_with_ref_depth(rollback, translate, depth + 1);
             Some(translate(
                 "networksettings",
                 key,
@@ -157,15 +157,19 @@ where
     }
 }
 
-fn localize_with_ref<F>(raw: &str, translate: &mut F) -> String
+fn localize_with_ref_depth<F>(raw: &str, translate: &mut F, depth: usize) -> String
 where
     F: FnMut(&'static str, &'static str, &[(&'static str, &str)]) -> String,
 {
+    const MAX_ROLLBACK_RECURSION_DEPTH: usize = 4;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    try_localize_with(trimmed, translate).unwrap_or_else(|| raw.to_string())
+    if depth >= MAX_ROLLBACK_RECURSION_DEPTH {
+        return raw.to_string();
+    }
+    try_localize_with(trimmed, translate, depth).unwrap_or_else(|| raw.to_string())
 }
 
 /// Translate known backend, validation, and lifecycle error messages using a caller-supplied
@@ -175,7 +179,7 @@ pub fn localize_with<F>(raw: &str, mut translate: F) -> String
 where
     F: FnMut(&'static str, &'static str, &[(&'static str, &str)]) -> String,
 {
-    localize_with_ref(raw, &mut translate)
+    localize_with_ref_depth(raw, &mut translate, 0)
 }
 
 /// Translate known core/validation/lifecycle error messages into Russian when `locale` starts
@@ -189,7 +193,7 @@ pub fn localize_core_error(raw: &str, locale: &str) -> String {
     if trimmed.is_empty() {
         return raw.to_string();
     }
-    try_localize_with(trimmed, &mut translate_ru_builtin)
+    try_localize_with(trimmed, &mut translate_ru_builtin, 0)
         .or_else(|| try_localize_android_extra_ru(trimmed))
         .unwrap_or_else(|| raw.to_string())
 }

@@ -146,6 +146,13 @@ fn write_macos_bypass_domains(svc: &str, proxy_override: &Option<String>) -> Res
     Ok(())
 }
 
+fn validate_networksetup_arg(val: &str, label: &str) -> Result<()> {
+    if val.starts_with('-') || val.chars().any(char::is_control) {
+        anyhow::bail!("Refusing unsafe networksetup {label} argument");
+    }
+    Ok(())
+}
+
 fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Result<()> {
     let pac_enabled = target
         .auto_config_url
@@ -159,6 +166,7 @@ fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Re
 
     if pac_enabled {
         let pac = target.auto_config_url.as_deref().unwrap_or("");
+        validate_networksetup_arg(pac, "PAC URL")?;
         run_networksetup(&["-setwebproxystate", svc, "off"])?;
         run_networksetup(&["-setsecurewebproxystate", svc, "off"])?;
         run_networksetup(&["-setsocksfirewallproxystate", svc, "off"])?;
@@ -171,12 +179,16 @@ fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Re
             .as_deref()
             .unwrap_or_else(|| super::default_proxy_endpoint());
         let (host_clean, port) = split_proxy_endpoint(server);
+        validate_networksetup_arg(host_clean, "proxy host")?;
+        validate_networksetup_arg(port, "proxy port")?;
         run_networksetup(&["-setautoproxystate", svc, "off"])?;
         run_networksetup(&["-setwebproxy", svc, host_clean, port])?;
         match target.secure_proxy_enable {
             Some(1) => {
                 let sec_server = target.secure_proxy_server.as_deref().unwrap_or(server);
                 let (h, p) = split_proxy_endpoint(sec_server);
+                validate_networksetup_arg(h, "HTTPS proxy host")?;
+                validate_networksetup_arg(p, "HTTPS proxy port")?;
                 run_networksetup(&["-setsecurewebproxy", svc, h, p])?;
             }
             Some(_) => {
@@ -190,6 +202,8 @@ fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Re
             Some(1) => {
                 let socks_server = target.socks_proxy_server.as_deref().unwrap_or(server);
                 let (h, p) = split_proxy_endpoint(socks_server);
+                validate_networksetup_arg(h, "SOCKS proxy host")?;
+                validate_networksetup_arg(p, "SOCKS proxy port")?;
                 run_networksetup(&["-setsocksfirewallproxy", svc, h, p])?;
             }
             Some(_) => {
@@ -241,16 +255,29 @@ fn restore_macos_from_journal(
         }
     }
     let mut restored_any = false;
+    let mut first_err: Option<anyhow::Error> = None;
     for svc in services {
-        let current_svc = read_macos_service_snapshot(svc)?;
-        if is_owned_by_journal(&recovery.applied, &current_svc) {
-            let orig = recovery
-                .service_originals
-                .get(svc)
-                .unwrap_or(&recovery.original);
-            write_macos_service_snapshot(svc, orig)?;
-            restored_any = true;
+        match read_macos_service_snapshot(svc) {
+            Ok(current_svc) => {
+                if is_owned_by_journal(&recovery.applied, &current_svc) {
+                    let orig = recovery
+                        .service_originals
+                        .get(svc)
+                        .unwrap_or(&recovery.original);
+                    if let Err(err) = write_macos_service_snapshot(svc, orig) {
+                        first_err.get_or_insert(err);
+                    } else {
+                        restored_any = true;
+                    }
+                }
+            }
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
         }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
     }
     std::fs::remove_file(journal_path(dir))?;
     Ok(restored_any)

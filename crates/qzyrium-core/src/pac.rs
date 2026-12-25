@@ -24,7 +24,10 @@ pub fn generate_default_pac_script(host: &str, port: u16, bypass: &[String]) -> 
         .iter()
         .filter(|b| !b.is_empty() && b.as_str() != "<local>")
         .map(|pattern| {
-            let escaped = serde_json::to_string(pattern).unwrap_or_else(|_| "\"\"".to_string());
+            let escaped = serde_json::to_string(pattern)
+                .unwrap_or_else(|_| "\"\"".to_string())
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
             format!("shExpMatch(host, {})", escaped)
         })
         .collect();

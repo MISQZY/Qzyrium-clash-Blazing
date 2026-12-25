@@ -306,8 +306,23 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
         ],
     )
     .filter(|u| {
-        let lower = u.to_ascii_lowercase();
-        lower.starts_with("https://") || lower.starts_with("data:image/")
+        let trimmed = u.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("https://") {
+            trimmed.len() <= 2048
+                && reqwest::Url::parse(trimmed).ok().is_some_and(|parsed| {
+                    parsed.username().is_empty()
+                        && parsed.password().is_none()
+                        && crate::net::validate_external_url(&parsed, false).is_ok()
+                })
+        } else if lower.starts_with("data:image/") {
+            trimmed.len() <= 1024 * 1024
+        } else {
+            false
+        }
     });
 
     let profile_background = header_str(

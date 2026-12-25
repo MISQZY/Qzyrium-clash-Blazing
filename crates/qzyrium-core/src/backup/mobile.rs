@@ -365,7 +365,8 @@ fn parse_desktop_settings(
         .to_string();
     let delay_test_timeout_ms = general
         .and_then(|g| obj_i64(g, "delayTestTimeout").or_else(|| obj_i64(g, "delayTestTimeoutMs")))
-        .unwrap_or(5000);
+        .unwrap_or(5000)
+        .clamp(100, 60_000);
     let dns_override_enabled = dns.is_some();
     let dns_fake_ip = dns
         .and_then(|d| obj_str(d, "enhanced-mode"))
@@ -378,7 +379,8 @@ fn parse_desktop_settings(
         .unwrap_or(true);
     let background_blur = general
         .and_then(|g| obj_i64(g, "backgroundBlur"))
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .clamp(0, 24);
     let globe_twinkle = general
         .and_then(|g| obj_bool(g, "globeTwinkle"))
         .unwrap_or(true);

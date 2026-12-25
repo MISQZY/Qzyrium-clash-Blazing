@@ -1685,6 +1685,9 @@ class QzyriumVpnService : VpnService() {
             activeTunExcludeSelf = true
         }
         stopProtectServerLocked()
+        if (::repository.isInitialized) {
+            runCatching { java.io.File(repository.runDir, "config.yaml").delete() }
+        }
         activeTunEngineName = ""
     }
 

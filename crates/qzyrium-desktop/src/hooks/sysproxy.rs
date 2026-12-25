@@ -110,38 +110,32 @@ impl DesktopBridgeHooks {
                 render_custom_pac_script(custom_pac, &host, mixed_port)?
             };
             let mut guard = self.pac_server.lock().await;
-            let pac_url = if let Some(ref srv) = *guard {
+            let (pac_url, created_new) = if let Some(ref srv) = *guard {
                 srv.update_script(script);
-                srv.pac_url()
+                (srv.pac_url(), false)
             } else {
                 let srv = PacServer::start(script).await?;
                 let url = srv.pac_url();
                 *guard = Some(srv);
-                url
+                (url, true)
             };
             let dir = self.data_dir.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                DesktopSysProxy::apply_pac(true, &pac_url, Some(&dir))
+            })
+            .await?;
+            if res.is_err() && created_new {
+                *guard = None;
+            }
             #[cfg(windows)]
-            {
-                let res = tokio::task::spawn_blocking(move || {
-                    DesktopSysProxy::apply_pac(true, &pac_url, Some(&dir))
+            if res.is_ok() {
+                let dir_wd = self.data_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    win_sys::ensure_proxy_watchdog_spawned(&dir_wd);
                 })
-                .await?;
-                if res.is_ok() {
-                    let dir_wd = self.data_dir.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        win_sys::ensure_proxy_watchdog_spawned(&dir_wd);
-                    })
-                    .await;
-                }
-                res
+                .await;
             }
-            #[cfg(not(windows))]
-            {
-                tokio::task::spawn_blocking(move || {
-                    DesktopSysProxy::apply_pac(true, &pac_url, Some(&dir))
-                })
-                .await?
-            }
+            res
         } else {
             let dir = self.data_dir.clone();
             tokio::task::spawn_blocking(move || {

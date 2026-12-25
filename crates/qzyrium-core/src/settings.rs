@@ -402,8 +402,12 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
                 bail!("sysProxy.bypass exceeds 256 entries");
             }
             if !arr.iter().all(|item| {
-                item.as_str()
-                    .is_some_and(|s| s.len() <= 256 && !s.chars().any(char::is_control))
+                item.as_str().is_some_and(|s| {
+                    s.len() <= 256
+                        && !s
+                            .chars()
+                            .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+                })
             }) {
                 bail!("sysProxy.bypass entries must be valid strings");
             }

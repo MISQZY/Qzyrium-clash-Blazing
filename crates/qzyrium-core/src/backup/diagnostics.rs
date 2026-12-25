@@ -236,6 +236,15 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
                 g.insert(key.to_string(), json!("[REDACTED]"));
             }
         }
+        if g.get("delayTestUrl")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| {
+                let t = s.trim();
+                !t.is_empty() && t != crate::DEFAULT_DELAY_TEST_URL
+            })
+        {
+            g.insert("delayTestUrl".to_string(), json!("[REDACTED]"));
+        }
         if let Some(targets) = g
             .get("serviceCheckTargets")
             .and_then(|v| v.as_array())
@@ -276,6 +285,14 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
         if let Some(dns) = k.get("dns").filter(|v| !v.is_null()) {
             k.insert("dns".to_string(), redact_dns_value(dns));
         }
+        if let Some(tun) = k.get_mut("tun").and_then(|v| v.as_object_mut()) {
+            if let Some(fb) = tun.get("fallbackDns").filter(|v| !v.is_null()) {
+                tun.insert("fallbackDns".to_string(), redact_dns_value(fb));
+            }
+            if tun.get("options").is_some_and(|v| !v.is_null()) {
+                tun.insert("options".to_string(), json!("[REDACTED]"));
+            }
+        }
         if let Some(opts) = k.get_mut("options").and_then(|v| v.as_object_mut()) {
             for key in ["authentication", "secret", "tls"] {
                 if opts.contains_key(key) {
@@ -298,6 +315,14 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
             .is_some_and(|s| !s.trim().is_empty())
         {
             sp.insert("pacScript".to_string(), json!("[REDACTED]"));
+        }
+        if let Some(bypass) = sp.get("bypass").and_then(|v| v.as_array()) {
+            if !bypass.is_empty() {
+                sp.insert(
+                    "bypass".to_string(),
+                    json!(format!("[REDACTED: {} entries]", bypass.len())),
+                );
+            }
         }
     }
     redacted

@@ -133,18 +133,25 @@ fn read_gnome_snapshot(gsettings: &Path) -> Result<ProxyRecoverySnapshot> {
     match mode.as_str() {
         "manual" => {
             snap.proxy_enable = Some(1);
-            let host = gsettings_get(gsettings, "org.gnome.system.proxy.http", "host")
-                .unwrap_or_default()
-                .trim_matches('\'')
-                .trim()
-                .to_string();
-            let port_str = gsettings_get(gsettings, "org.gnome.system.proxy.http", "port")
-                .unwrap_or_default();
-            if let Ok(port) = port_str.trim().parse::<u16>() {
-                if !host.is_empty() && port > 0 {
-                    snap.proxy_server = Some(format_host_port(&host, port));
-                }
-            }
+            let read_ep = |schema: &str| -> Option<String> {
+                let host = gsettings_get(gsettings, schema, "host")
+                    .unwrap_or_default()
+                    .trim_matches('\'')
+                    .trim()
+                    .to_string();
+                let port_str = gsettings_get(gsettings, schema, "port").unwrap_or_default();
+                port_str
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&port| !host.is_empty() && port > 0)
+                    .map(|port| format_host_port(&host, port))
+            };
+            snap.proxy_server = read_ep("org.gnome.system.proxy.http");
+            snap.secure_proxy_server = read_ep("org.gnome.system.proxy.https");
+            snap.secure_proxy_enable = Some(u32::from(snap.secure_proxy_server.is_some()));
+            snap.socks_proxy_server = read_ep("org.gnome.system.proxy.socks");
+            snap.socks_proxy_enable = Some(u32::from(snap.socks_proxy_server.is_some()));
         }
         "auto" => {
             snap.proxy_enable = Some(0);
@@ -186,13 +193,31 @@ fn write_gnome_snapshot(gsettings: &Path, target: &ProxyRecoverySnapshot) -> Res
             .as_deref()
             .unwrap_or_else(|| super::default_proxy_endpoint());
         let (host_clean, port) = split_proxy_endpoint(server);
-        for schema in [
-            "org.gnome.system.proxy.http",
-            "org.gnome.system.proxy.https",
-            "org.gnome.system.proxy.socks",
-        ] {
-            gsettings_set(gsettings, schema, "host", host_clean)?;
-            gsettings_set(gsettings, schema, "port", port)?;
+        gsettings_set(gsettings, "org.gnome.system.proxy.http", "host", host_clean)?;
+        gsettings_set(gsettings, "org.gnome.system.proxy.http", "port", port)?;
+        match target.secure_proxy_enable {
+            Some(0) => {
+                gsettings_set(gsettings, "org.gnome.system.proxy.https", "host", "")?;
+                gsettings_set(gsettings, "org.gnome.system.proxy.https", "port", "0")?;
+            }
+            _ => {
+                let sec_srv = target.secure_proxy_server.as_deref().unwrap_or(server);
+                let (h, p) = split_proxy_endpoint(sec_srv);
+                gsettings_set(gsettings, "org.gnome.system.proxy.https", "host", h)?;
+                gsettings_set(gsettings, "org.gnome.system.proxy.https", "port", p)?;
+            }
+        }
+        match target.socks_proxy_enable {
+            Some(0) => {
+                gsettings_set(gsettings, "org.gnome.system.proxy.socks", "host", "")?;
+                gsettings_set(gsettings, "org.gnome.system.proxy.socks", "port", "0")?;
+            }
+            _ => {
+                let socks_srv = target.socks_proxy_server.as_deref().unwrap_or(server);
+                let (h, p) = split_proxy_endpoint(socks_srv);
+                gsettings_set(gsettings, "org.gnome.system.proxy.socks", "host", h)?;
+                gsettings_set(gsettings, "org.gnome.system.proxy.socks", "port", p)?;
+            }
         }
         if let Some(ref ovr) = target.proxy_override {
             let items: Vec<String> = parse_bypass_list(ovr)
@@ -287,6 +312,12 @@ fn read_kde_snapshot(kread: Option<&Path>) -> Result<ProxyRecoverySnapshot> {
             snap.proxy_enable = Some(1);
             let http = kde_read_key(kread, "httpProxy").unwrap_or_default();
             snap.proxy_server = normalize_kde_proxy_endpoint(&http);
+            let https = kde_read_key(kread, "httpsProxy").unwrap_or_default();
+            snap.secure_proxy_server = normalize_kde_proxy_endpoint(&https);
+            snap.secure_proxy_enable = Some(u32::from(snap.secure_proxy_server.is_some()));
+            let socks = kde_read_key(kread, "socksProxy").unwrap_or_default();
+            snap.socks_proxy_server = normalize_kde_proxy_endpoint(&socks);
+            snap.socks_proxy_enable = Some(u32::from(snap.socks_proxy_server.is_some()));
         }
         "2" => {
             snap.proxy_enable = Some(0);
@@ -324,9 +355,22 @@ fn write_kde_snapshot(kwrite: &Path, target: &ProxyRecoverySnapshot) -> Result<(
             .as_deref()
             .unwrap_or_else(|| super::default_proxy_endpoint());
         let http_val = format!("http://{server}");
-        let socks_val = format!("socks://{server}");
+        let https_val = match target.secure_proxy_enable {
+            Some(0) => String::new(),
+            _ => format!(
+                "http://{}",
+                target.secure_proxy_server.as_deref().unwrap_or(server)
+            ),
+        };
+        let socks_val = match target.socks_proxy_enable {
+            Some(0) => String::new(),
+            _ => format!(
+                "socks://{}",
+                target.socks_proxy_server.as_deref().unwrap_or(server)
+            ),
+        };
         kde_write_key(kwrite, "httpProxy", &http_val)?;
-        kde_write_key(kwrite, "httpsProxy", &http_val)?;
+        kde_write_key(kwrite, "httpsProxy", &https_val)?;
         kde_write_key(kwrite, "socksProxy", &socks_val)?;
         if let Some(ref ovr) = target.proxy_override {
             let bypass = parse_bypass_list(ovr).join(",");

@@ -37,15 +37,19 @@ impl MihomoApiClient {
             user_agent: None,
             timeout: Some(Duration::from_secs(10)),
             no_proxy: true,
+            follow_redirects: false,
             ..Default::default()
         })
         .unwrap_or_else(|err| {
-            tracing::warn!("Failed to initialize custom Mihomo HTTP client, using no-proxy fallback: {err}");
+            tracing::warn!(
+                "Failed to initialize custom Mihomo HTTP client, using no-proxy fallback: {err}"
+            );
             Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(10))
                 .build()
-                .unwrap_or_else(|_| Client::new())
+                .expect("reqwest no-proxy fallback client")
         });
 
         Self {
@@ -264,7 +268,7 @@ impl MihomoApiClient {
     ) -> Result<u32> {
         let encoded_name = Self::encode_path_segment(name)?;
         let test_url = url.unwrap_or(DEFAULT_DELAY_TEST_URL);
-        let timeout_ms = timeout.unwrap_or(5000);
+        let timeout_ms = timeout.unwrap_or(5000).clamp(100, 60_000);
         let path = format!(
             "/proxies/{}/delay?url={}&timeout={}",
             encoded_name,

@@ -257,6 +257,7 @@ impl MihomoSupervisor {
         if let Err(error) = crate::process_job::protect_core(&child) {
             tracing::warn!("Job Object assignment failed ({error}); killing child");
             let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
             return Err(anyhow::anyhow!("{error}"));
         }
         let pid = child.id().unwrap_or(0);

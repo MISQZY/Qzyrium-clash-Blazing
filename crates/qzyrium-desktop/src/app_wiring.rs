@@ -435,16 +435,20 @@ pub(crate) fn run_app() -> Result<()> {
         let initial_main_window = if hidden {
             None
         } else {
-            Some(
-                window::open_main_window(
-                    &state_entity,
-                    has_tray,
-                    &shutdown_flag_main,
-                    &ui_cmd_tx,
-                    cx,
-                )
-                .expect("Failed to open Qzyrium GPUI window"),
-            )
+            match window::open_main_window(
+                &state_entity,
+                has_tray,
+                &shutdown_flag_main,
+                &ui_cmd_tx,
+                cx,
+            ) {
+                Some(win) => Some(win),
+                None => {
+                    tracing::error!("Failed to open Qzyrium GPUI window; exiting cleanly");
+                    cx.quit();
+                    return;
+                }
+            }
         };
 
         // Trim initial startup working set once silent headless launch settles

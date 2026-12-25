@@ -121,6 +121,7 @@ class TvWebImportServer(
     private val lastActivityMs = AtomicLong(0L)
     private val invalidTokenAttempts = AtomicInteger(0)
     private val invalidTokenAttemptsByIp = HashMap<String, Int>()
+    private val ipCooldownUntilMs = HashMap<String, Long>()
     private var sessionAccepted: Boolean = false
 
     @Volatile
@@ -143,14 +144,32 @@ class TvWebImportServer(
     internal fun recordInvalidTokenAttempt(): Boolean =
         invalidTokenAttempts.incrementAndGet() >= MAX_INVALID_TOKEN_ATTEMPTS
 
+    private fun isIpRateLimited(remoteIp: String?, nowMs: Long = clockMs()): Boolean {
+        if (remoteIp.isNullOrBlank()) return false
+        return synchronized(sessionLock) {
+            val until = ipCooldownUntilMs[remoteIp] ?: return@synchronized false
+            if (nowMs < until) {
+                true
+            } else {
+                ipCooldownUntilMs.remove(remoteIp)
+                false
+            }
+        }
+    }
+
     private fun recordInvalidTokenAttemptForIp(remoteIp: String?): Pair<Int, Boolean> {
+        val nowMs = clockMs()
         val ipAttempts = synchronized(sessionLock) {
             if (!remoteIp.isNullOrBlank()) {
                 if (invalidTokenAttemptsByIp.size >= 256 && remoteIp !in invalidTokenAttemptsByIp) {
                     invalidTokenAttemptsByIp.clear()
+                    ipCooldownUntilMs.clear()
                 }
                 val next = (invalidTokenAttemptsByIp[remoteIp] ?: 0) + 1
                 invalidTokenAttemptsByIp[remoteIp] = next
+                if (next >= 3) {
+                    ipCooldownUntilMs[remoteIp] = nowMs + minOf(next * 250L, 1500L)
+                }
                 next
             } else {
                 1
@@ -164,6 +183,7 @@ class TvWebImportServer(
         invalidTokenAttempts.set(0)
         synchronized(sessionLock) {
             invalidTokenAttemptsByIp.clear()
+            ipCooldownUntilMs.clear()
         }
     }
 
@@ -188,6 +208,7 @@ class TvWebImportServer(
             lastActivityMs.set(clockMs())
             invalidTokenAttempts.set(0)
             invalidTokenAttemptsByIp.clear()
+            ipCooldownUntilMs.clear()
             boundUrl = "http://$lanIp:${socket.localPort}/?token=$token"
         }
         val url = boundUrl
@@ -229,6 +250,7 @@ class TvWebImportServer(
             lastActivityMs.set(0L)
             invalidTokenAttempts.set(0)
             invalidTokenAttemptsByIp.clear()
+            ipCooldownUntilMs.clear()
             val s = serverSocket
             serverSocket = null
             val p = workerPool
@@ -340,12 +362,24 @@ class TvWebImportServer(
                         return
                     }
 
+                    if (isIpRateLimited(remoteIp)) {
+                        writeHtmlResponse(
+                            sock,
+                            429,
+                            renderFormHtml(
+                                null,
+                                t(
+                                    "Слишком много запросов. Подождите пару секунд и повторите попытку.",
+                                    "Too many requests. Please wait a moment and try again.",
+                                ),
+                            ),
+                        )
+                        return
+                    }
+
                     if (method.equals("POST", ignoreCase = true)) {
                         if (queryToken != null && !constantTimeEquals(queryToken, expectedToken)) {
-                            val (ipAttempts, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
-                            if (ipAttempts >= 3 && !limitReached) {
-                                runCatching { Thread.sleep(minOf(ipAttempts * 250L, 1500L)) }
-                            }
+                            val (_, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
                             writeHtmlResponse(
                                 sock,
                                 403,
@@ -393,10 +427,7 @@ class TvWebImportServer(
                         val form = parseForm(String(bodyBytes, Charsets.UTF_8))
                         val suppliedToken = form["token"] ?: queryToken
                         if (!constantTimeEquals(suppliedToken, expectedToken)) {
-                            val (ipAttempts, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
-                            if (ipAttempts >= 3 && !limitReached) {
-                                runCatching { Thread.sleep(minOf(ipAttempts * 250L, 1500L)) }
-                            }
+                            val (_, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
                             writeHtmlResponse(
                                 sock,
                                 403,
@@ -510,10 +541,7 @@ class TvWebImportServer(
                         }
                     } else if (method.equals("GET", ignoreCase = true)) {
                         if (!constantTimeEquals(queryToken, expectedToken)) {
-                            val (ipAttempts, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
-                            if (ipAttempts >= 3 && !limitReached) {
-                                runCatching { Thread.sleep(minOf(ipAttempts * 250L, 1500L)) }
-                            }
+                            val (_, limitReached) = recordInvalidTokenAttemptForIp(remoteIp)
                             writeHtmlResponse(
                                 sock,
                                 403,

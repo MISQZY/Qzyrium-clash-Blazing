@@ -165,9 +165,11 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
     let trimmed_lower = trimmed.to_ascii_lowercase();
     let bytes: Vec<u8> = if trimmed_lower.starts_with("data:image/") {
         let rest = &trimmed["data:image/".len()..];
-        let Some((_, b64)) = rest.split_once("base64,") else {
+        let rest_lower = rest.to_ascii_lowercase();
+        let Some(pos) = rest_lower.find("base64,") else {
             bail!("Unsupported data:image URI");
         };
+        let b64 = &rest[pos + "base64,".len()..];
         // Reject oversized base64 payloads BEFORE allocating or decoding
         let max_b64_len = (MAX_LOGO_BYTES / 3 + 2) * 4;
         if b64.len() > max_b64_len.saturating_mul(2)
@@ -207,11 +209,16 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
     };
 
     validate_logo_payload(&bytes, is_svg)?;
-    let dest_clone = dest.clone();
+    let final_dest = if !is_svg && payload_looks_like_svg(&bytes) {
+        dest.with_extension("svg")
+    } else {
+        dest
+    };
+    let dest_clone = final_dest.clone();
     tokio::task::spawn_blocking(move || write_atomic(&dest_clone, &bytes, false))
         .await
         .context("Logo write task panicked")??;
-    Ok(dest)
+    Ok(final_dest)
 }
 
 #[cfg(test)]
