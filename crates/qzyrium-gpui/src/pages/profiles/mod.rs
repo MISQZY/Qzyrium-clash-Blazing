@@ -694,6 +694,7 @@ impl Render for ProfilesPageView {
                         .id("profiles-scroll-cards")
                         .flex_1()
                         .min_h(px(0.0))
+                        .h_full()
                         .flex()
                         .flex_row()
                         .items_stretch()

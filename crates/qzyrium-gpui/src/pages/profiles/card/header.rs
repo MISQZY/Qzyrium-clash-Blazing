@@ -38,6 +38,7 @@ impl ProfilesPageView {
 
         // Top Row: Icon + Name + Clean Refresh & `...` Overflow Menu
         div()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()

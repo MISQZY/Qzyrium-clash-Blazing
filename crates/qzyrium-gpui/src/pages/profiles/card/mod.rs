@@ -56,7 +56,6 @@ impl ProfilesPageView {
             .when(is_cards, |c| {
                 c.w(px(if compact { 320.0 } else { 352.0 }))
                     .h_full()
-                    .max_h(px(480.0))
                     .flex_shrink_0()
                     .justify_between()
             })
