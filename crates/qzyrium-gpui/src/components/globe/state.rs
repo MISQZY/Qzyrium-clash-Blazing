@@ -130,12 +130,47 @@ impl StaticOverlayKey {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ProjectedEndpointPulse {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) r_core: f32,
+    pub(super) color: Hsla,
+    pub(super) active: bool,
+}
+
+#[derive(Default)]
+pub(super) struct EndpointPulseSharedState {
+    pub(super) endpoints: Vec<ProjectedEndpointPulse>,
+    pub(super) enabled: bool,
+    pub(super) wave_k: Option<f32>,
+}
+
+pub(super) fn push_dedup_pulse_endpoint(
+    out: &mut Vec<ProjectedEndpointPulse>,
+    ep: ProjectedEndpointPulse,
+) {
+    if let Some(existing) = out
+        .iter_mut()
+        .find(|e| (e.x - ep.x).abs() < 2.0 && (e.y - ep.y).abs() < 2.0)
+    {
+        if ep.active && !existing.active {
+            *existing = ep;
+        } else if ep.r_core > existing.r_core {
+            existing.r_core = ep.r_core;
+        }
+    } else {
+        out.push(ep);
+    }
+}
+
 pub(super) struct StaticOverlayCache {
     pub(super) key: StaticOverlayKey,
     pub(super) origin_dot: Option<(f32, f32)>,
     pub(super) route_paths: Vec<(gpui::Path, Hsla)>,
     pub(super) hop_dots: Vec<(f32, f32, Hsla)>,
     pub(super) dest_dots: Vec<(f32, f32, f32, Hsla)>,
+    pub(super) pulse_endpoints: Vec<ProjectedEndpointPulse>,
     pub(super) labels: Vec<CachedLabel>,
 }
 
@@ -232,6 +267,87 @@ impl Render for GlobeTwinkleLayer {
         .size_full()
         .into_any_element()
     }
+}
+
+pub(super) struct GlobeEndpointPulseLayer {
+    pub(super) shared: Rc<RefCell<EndpointPulseSharedState>>,
+}
+
+impl Render for GlobeEndpointPulseLayer {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let shared = Rc::clone(&self.shared);
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds: Bounds<Pixels>, _, window, _cx| {
+                let s = shared.borrow();
+                if !s.enabled || s.endpoints.is_empty() {
+                    return;
+                }
+                let Some(k) = s.wave_k else {
+                    return;
+                };
+                let transparent = Hsla::transparent_black();
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.paint_layer(|window| {
+                        for ep in &s.endpoints {
+                            let expand = if ep.active { 11.5 } else { 8.5 };
+                            let r = ep.r_core + 0.5 + expand * k;
+                            let base_alpha = if ep.active { 0.85 } else { 0.62 };
+                            let alpha = (base_alpha * (1.0 - k)).clamp(0.0, 1.0);
+                            if alpha <= 0.01 {
+                                continue;
+                            }
+                            let d = r * 2.0;
+                            let stroke = if ep.active { 1.5 } else { 1.2 };
+                            window.paint_quad(quad(
+                                Bounds::new(point(px(ep.x - r), px(ep.y - r)), size(px(d), px(d))),
+                                Corners::all(px(r)),
+                                transparent,
+                                Edges::all(px(stroke)),
+                                ep.color.opacity(alpha),
+                                BorderStyle::Solid,
+                            ));
+                        }
+                    });
+                });
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+}
+
+pub(super) const fn endpoint_pulse_timings(power_saver: bool) -> (u64, u64, u64) {
+    if power_saver {
+        // (active_ms, pause_ms, frame_ms): ~15 FPS wave, 2.7s 0-FPS rest pause
+        (1500, 2700, 66)
+    } else {
+        // ~28 FPS gentle wave, 1.7s 0-FPS rest pause
+        (1500, 1700, 36)
+    }
+}
+
+pub(super) fn endpoint_pulse_eased(t: f32) -> f32 {
+    cubic_bezier(t.clamp(0.0, 1.0), 0.0, 0.0, 0.58, 1.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn should_run_endpoint_pulse_ticker(
+    active: bool,
+    running: bool,
+    has_routes: bool,
+    lite_dashboard: bool,
+    low_memory: bool,
+    reduced_motion: bool,
+    modal_covered: bool,
+) -> bool {
+    active
+        && running
+        && has_routes
+        && !lite_dashboard
+        && !low_memory
+        && !reduced_motion
+        && !modal_covered
 }
 
 #[inline(always)]

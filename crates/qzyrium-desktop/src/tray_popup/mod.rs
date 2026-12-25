@@ -253,7 +253,9 @@ impl Render for TrayPopupView {
 
         let animate = !reduced_motion() && !low_memory;
         let stopping = busy && !matches!(status, VpnStatusKind::Starting);
-        let animate_ripple = animate && busy && window.is_window_active();
+        // Hidden warm popups replace their root with `EmptyView` (dropping the dot entity),
+        // while visible hover popups use `SWP_NOACTIVATE` so `is_window_active()` can be false.
+        let animate_ripple = animate && (has_halo || busy);
         let status_dot_el = render_vpn_status_dot(
             dot_color,
             has_halo,

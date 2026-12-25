@@ -82,13 +82,13 @@ fn ripple_eased(t: f32, stopping: bool) -> f32 {
     super::cubic_bezier(u, 0.0, 0.0, 0.58, 1.0)
 }
 
-const fn ripple_timings(busy: bool) -> (u64, u64, u64) {
-    if busy {
-        // (active_ms, pause_ms, frame_ms): ~30 FPS wave, 0 FPS pause
-        (900, 350, 33)
-    } else {
-        // ~28 FPS gentle pulse, 0 FPS rest pause
-        (1400, 1600, 36)
+const fn ripple_timings(busy: bool, power_saver: bool) -> (u64, u64, u64) {
+    match (busy, power_saver) {
+        // (active_ms, pause_ms, frame_ms): wave phase at low FPS, then 0 FPS rest pause
+        (true, false) => (900, 350, 33),
+        (true, true) => (900, 550, 50),
+        (false, false) => (1400, 1600, 36),
+        (false, true) => (1400, 2600, 66),
     }
 }
 
@@ -136,40 +136,39 @@ impl VpnRippleDotView {
             self.wave_k = None;
         } else if restart_ticker {
             self.wave_k = None;
-            self.ticker = Some(cx.spawn(async move |this, cx| {
-                let (active_ms, pause_ms, frame_ms) = ripple_timings(busy);
+            self.ticker = Some(cx.spawn(async move |this, cx| loop {
+                let (active_ms, pause_ms, frame_ms) =
+                    ripple_timings(busy, super::power_saver_active());
                 let frame_dur = std::time::Duration::from_millis(frame_ms);
                 let pause_dur = std::time::Duration::from_millis(pause_ms);
+                let started = std::time::Instant::now();
                 loop {
-                    let started = std::time::Instant::now();
-                    loop {
-                        let elapsed = started.elapsed().as_millis() as u64;
-                        if elapsed >= active_ms {
-                            break;
-                        }
-                        let k = ripple_eased(elapsed as f32 / active_ms as f32, stopping);
-                        if this
-                            .update(cx, |v, cx| {
-                                v.wave_k = Some(k);
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                        cx.background_executor().timer(frame_dur).await;
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    if elapsed >= active_ms {
+                        break;
                     }
+                    let k = ripple_eased(elapsed as f32 / active_ms as f32, stopping);
                     if this
                         .update(cx, |v, cx| {
-                            v.wave_k = None;
+                            v.wave_k = Some(k);
                             cx.notify();
                         })
                         .is_err()
                     {
                         return;
                     }
-                    cx.background_executor().timer(pause_dur).await;
+                    cx.background_executor().timer(frame_dur).await;
                 }
+                if this
+                    .update(cx, |v, cx| {
+                        v.wave_k = None;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor().timer(pause_dur).await;
             }));
         }
 
@@ -495,8 +494,8 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
         };
 
     let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
-    // Run the ripple animation only during transitional/busy states so idle connected mode stays at 0 FPS.
-    let animate_ripple = frame.animate && busy;
+    // Low-FPS isolated canvas ripple with 0-FPS rest pause; stops when unfocused/minimized/modal/low-memory.
+    let animate_ripple = frame.animate && (has_halo || busy);
     let ripple_dot = render_vpn_status_dot(
         dot_color,
         has_halo,
@@ -626,6 +625,7 @@ pub fn render_sidebar(
     let tour_open = s.tour_open;
 
     let animate = window.is_window_active()
+        && !s.is_view_inactive()
         && !s.has_page_modal_open()
         && !super::reduced_motion()
         && !low_memory;
@@ -860,13 +860,17 @@ mod tests {
 
     #[test]
     fn ripple_timings_pace_low_fps_and_pause() {
-        let (busy_active, busy_pause, busy_frame) = ripple_timings(true);
+        let (busy_active, busy_pause, busy_frame) = ripple_timings(true, false);
         assert!(busy_frame >= 30);
         assert!(busy_active > 0 && busy_pause > 0);
 
-        let (idle_active, idle_pause, idle_frame) = ripple_timings(false);
+        let (idle_active, idle_pause, idle_frame) = ripple_timings(false, false);
         assert!(idle_frame >= 33);
         assert!(idle_pause > busy_pause);
         assert!(idle_active > busy_active);
+
+        let (_, ps_pause, ps_frame) = ripple_timings(false, true);
+        assert!(ps_frame > idle_frame);
+        assert!(ps_pause > idle_pause);
     }
 }

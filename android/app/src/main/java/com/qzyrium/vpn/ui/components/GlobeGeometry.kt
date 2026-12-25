@@ -383,6 +383,100 @@ internal fun shouldRunAndroidTwinkleLoop(
     windowFocused: Boolean,
 ): Boolean = connected && twinkleEnabled && animatorsEnabled && windowFocused
 
+internal data class PulseTimings(
+    val activeMs: Long,
+    val pauseMs: Long,
+    val frameMs: Long,
+)
+
+internal fun androidVpnDotRippleTimings(
+    connecting: Boolean,
+    powerSaveMode: Boolean,
+): PulseTimings = when {
+    connecting && !powerSaveMode -> PulseTimings(activeMs = 900L, pauseMs = 350L, frameMs = 33L)
+    connecting && powerSaveMode -> PulseTimings(activeMs = 900L, pauseMs = 550L, frameMs = 50L)
+    !powerSaveMode -> PulseTimings(activeMs = 1400L, pauseMs = 1800L, frameMs = 36L)
+    else -> PulseTimings(activeMs = 1400L, pauseMs = 2800L, frameMs = 66L)
+}
+
+internal fun androidEndpointPulseTimings(powerSaveMode: Boolean): PulseTimings =
+    if (powerSaveMode) {
+        PulseTimings(activeMs = 1500L, pauseMs = 2700L, frameMs = 66L)
+    } else {
+        PulseTimings(activeMs = 1500L, pauseMs = 1700L, frameMs = 36L)
+    }
+
+internal fun shouldRunAndroidEndpointPulseLoop(
+    connected: Boolean,
+    hasRoutes: Boolean,
+    animatorsEnabled: Boolean,
+    windowFocused: Boolean,
+): Boolean = connected && hasRoutes && animatorsEnabled && windowFocused
+
+internal class ProjectedPulseEndpoint {
+    var x: Float = 0f
+    var y: Float = 0f
+    var coreR: Float = 0f
+    var rgb: Int = 0
+    var alphaMul: Float = 1f
+    var active: Boolean = false
+}
+
+/**
+ * Zero-allocation reusable pool of deduplicated projected destination endpoints
+ * for the isolated tunnel endpoint pulse RenderNode layer.
+ */
+internal class ProjectedEndpointPulsePool(initialCapacity: Int = 12) {
+    private val items = ArrayList<ProjectedPulseEndpoint>(initialCapacity)
+    var count: Int = 0
+        private set
+
+    fun clear() {
+        count = 0
+    }
+
+    fun get(index: Int): ProjectedPulseEndpoint = items[index]
+
+    fun addOrMerge(
+        x: Float,
+        y: Float,
+        coreR: Float,
+        rgb: Int,
+        alphaMul: Float,
+        active: Boolean,
+    ) {
+        for (i in 0 until count) {
+            val ep = items[i]
+            if (abs(ep.x - x) < 2f && abs(ep.y - y) < 2f) {
+                if (active && !ep.active) {
+                    ep.x = x
+                    ep.y = y
+                    ep.coreR = coreR
+                    ep.rgb = rgb
+                    ep.alphaMul = alphaMul
+                    ep.active = true
+                } else {
+                    if (coreR > ep.coreR) ep.coreR = coreR
+                    if (alphaMul > ep.alphaMul) ep.alphaMul = alphaMul
+                }
+                return
+            }
+        }
+        val ep = if (count < items.size) {
+            items[count]
+        } else {
+            ProjectedPulseEndpoint().also { items.add(it) }
+        }
+        ep.x = x
+        ep.y = y
+        ep.coreR = coreR
+        ep.rgb = rgb
+        ep.alphaMul = alphaMul
+        ep.active = active
+        count++
+    }
+}
+
 private fun scaleChannel(ch: Int, target: Int, t: Float): Int =
     (ch + ((target - ch) * t)).toInt().coerceIn(0, 255)
 

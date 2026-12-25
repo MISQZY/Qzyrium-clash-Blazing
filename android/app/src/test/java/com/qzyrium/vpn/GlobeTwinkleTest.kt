@@ -1,11 +1,15 @@
 package com.qzyrium.vpn
 
 import com.qzyrium.vpn.ui.components.ProjectedAndroidDotsCache
+import com.qzyrium.vpn.ui.components.ProjectedEndpointPulsePool
 import com.qzyrium.vpn.ui.components.TWINKLE_IDLE_DELAY_MS
 import com.qzyrium.vpn.ui.components.TWINKLE_POWER_SAVER_DELAY_MS
+import com.qzyrium.vpn.ui.components.androidEndpointPulseTimings
 import com.qzyrium.vpn.ui.components.androidTwinkleDelayMs
+import com.qzyrium.vpn.ui.components.androidVpnDotRippleTimings
 import com.qzyrium.vpn.ui.components.buildGlobeDotLayers
 import com.qzyrium.vpn.ui.components.quietBaseDotArgb
+import com.qzyrium.vpn.ui.components.shouldRunAndroidEndpointPulseLoop
 import com.qzyrium.vpn.ui.components.shouldRunAndroidTwinkleLoop
 import com.qzyrium.vpn.ui.components.twinkleBucketArgb
 import com.qzyrium.vpn.ui.components.twinkleBucketIndex
@@ -94,6 +98,38 @@ class GlobeTwinkleTest {
 
         assertEquals(TWINKLE_IDLE_DELAY_MS, androidTwinkleDelayMs(false))
         assertEquals(TWINKLE_POWER_SAVER_DELAY_MS, androidTwinkleDelayMs(true))
+    }
+
+    @Test
+    fun endpointPulseAndVpnDotTimingsGuardsAndPoolBehaveProperly() {
+        assertTrue(shouldRunAndroidEndpointPulseLoop(true, true, true, true))
+        assertFalse(shouldRunAndroidEndpointPulseLoop(false, true, true, true))
+        assertFalse(shouldRunAndroidEndpointPulseLoop(true, false, true, true))
+        assertFalse(shouldRunAndroidEndpointPulseLoop(true, true, false, true))
+        assertFalse(shouldRunAndroidEndpointPulseLoop(true, true, true, false))
+
+        val normalEp = androidEndpointPulseTimings(powerSaveMode = false)
+        val psEp = androidEndpointPulseTimings(powerSaveMode = true)
+        assertTrue(normalEp.frameMs >= 33L)
+        assertTrue(normalEp.pauseMs > normalEp.activeMs)
+        assertTrue(psEp.frameMs > normalEp.frameMs)
+        assertTrue(psEp.pauseMs > normalEp.pauseMs)
+
+        val busyDot = androidVpnDotRippleTimings(connecting = true, powerSaveMode = false)
+        val idleDot = androidVpnDotRippleTimings(connecting = false, powerSaveMode = false)
+        val psIdleDot = androidVpnDotRippleTimings(connecting = false, powerSaveMode = true)
+        assertTrue(idleDot.pauseMs > busyDot.pauseMs)
+        assertTrue(psIdleDot.pauseMs > idleDot.pauseMs)
+        assertTrue(psIdleDot.frameMs > idleDot.frameMs)
+
+        val pool = ProjectedEndpointPulsePool()
+        pool.addOrMerge(100f, 200f, 3.8f, 0x001122, 1f, active = false)
+        pool.addOrMerge(100.5f, 200.5f, 5.0f, 0x334455, 1f, active = true)
+        assertEquals(1, pool.count)
+        assertTrue(pool.get(0).active)
+        assertEquals(0x334455, pool.get(0).rgb)
+        pool.clear()
+        assertEquals(0, pool.count)
     }
 
     @Test

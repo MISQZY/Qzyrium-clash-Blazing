@@ -54,6 +54,7 @@ import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.normalizeGlobeRouteColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
@@ -155,6 +156,7 @@ fun QzyriumGlobe(
     val dashPhaseState = remember { mutableFloatStateOf(0f) }
     val highlightTickState = remember { mutableFloatStateOf(0f) }
     val twinkleTimeState = remember { mutableFloatStateOf(0f) }
+    val endpointPulseProgressState = remember { mutableFloatStateOf(-1f) }
 
     val connectedRef = remember { booleanArrayOf(connected) }
     val wasConnectedRef = remember { booleanArrayOf(connected) }
@@ -257,6 +259,50 @@ fun QzyriumGlobe(
         wakeChannel.trySend(Unit)
     }
 
+    // Isolated low-FPS tunnel endpoint pulse loop with 0-FPS rest pauses.
+    // Drives only the lightweight top RenderNode layer (never redraws land dots, arcs, or labels).
+    LaunchedEffect(lifecycleOwner, connected, geom.routes.isNotEmpty(), windowFocused) {
+        if (!connected || geom.routes.isEmpty() || !windowFocused) {
+            endpointPulseProgressState.floatValue = -1f
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            animatorsEnabledRef[0] = areSystemAnimatorsEnabled(context.applicationContext)
+            try {
+                while (true) {
+                    if (!shouldRunAndroidEndpointPulseLoop(
+                            connected = connectedRef[0],
+                            hasRoutes = hasRoutesRef[0],
+                            animatorsEnabled = animatorsEnabledRef[0],
+                            windowFocused = windowFocusedRef[0],
+                        )
+                    ) {
+                        endpointPulseProgressState.floatValue = -1f
+                        return@repeatOnLifecycle
+                    }
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - powerSaveCache[0] >= 10_000L || powerSaveCache[0] == 0L) {
+                        powerSaveCache[0] = nowMs
+                        powerSaveCache[1] = if (powerManager?.isPowerSaveMode == true) 1L else 0L
+                    }
+                    val timings = androidEndpointPulseTimings(powerSaveCache[1] != 0L)
+                    val startedMs = SystemClock.elapsedRealtime()
+                    while (true) {
+                        val elapsed = SystemClock.elapsedRealtime() - startedMs
+                        if (elapsed >= timings.activeMs) break
+                        endpointPulseProgressState.floatValue =
+                            easeOutCubic(elapsed.toFloat() / timings.activeMs.toFloat())
+                        delay(timings.frameMs)
+                    }
+                    endpointPulseProgressState.floatValue = -1f
+                    delay(timings.pauseMs)
+                }
+            } finally {
+                endpointPulseProgressState.floatValue = -1f
+            }
+        }
+    }
+
     // Preallocated draw-phase scratch buffers -> 0 allocations per frame!
     val glowHolder = remember { CachedGlowBitmapHolder() }
     DisposableEffect(Unit) {
@@ -345,6 +391,12 @@ fun QzyriumGlobe(
     val arcLinesBuf = remember { FloatArray((ARC_SEGS + 2) * 4) }
     val dashLinesBuf = remember { FloatArray((ARC_SEGS + 2) * 4) }
     val endpointsPool = remember { ArrayList<ProjectedEndpoint>(12) }
+    val endpointPulsePool = remember { ProjectedEndpointPulsePool(12) }
+    val endpointPulsePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+    }
     val placedLabelsPool = remember { ArrayList<PlacedLabelBox>(12) }
     val dyOffsetsBuf = remember { FloatArray(5) }
     val candidatesXBuf = remember { FloatArray(2) }
@@ -1085,6 +1137,7 @@ fun QzyriumGlobe(
                             }
                         }
 
+                        endpointPulsePool.clear()
                         if (routeAge > 0.01f && activeGeom.routes.isNotEmpty()) {
                             val activeHighlightId = displayedHighlightIdRef[0]
                             val hasHighlight = activeHighlightId != null &&
@@ -1286,6 +1339,17 @@ fun QzyriumGlobe(
                                         markerPaint.color = (coreAlpha shl 24) or rgb
                                         nc.drawCircle(ex, ey, coreR, markerPaint)
 
+                                        if (isConnectedNow && destAlpha > 0.35f) {
+                                            endpointPulsePool.addOrMerge(
+                                                x = ex,
+                                                y = ey,
+                                                coreR = coreR,
+                                                rgb = rgb,
+                                                alphaMul = destAlpha * dimMultiplier,
+                                                active = isHighlighted,
+                                            )
+                                        }
+
                                         // Group endpoints sharing the same coordinates
                                         var merged = false
                                         for (epIdx in 0 until endpointCount) {
@@ -1341,6 +1405,49 @@ fun QzyriumGlobe(
                     }
                 }
             },
+        )
+
+        // Isolated tunnel endpoint pulse RenderNode: redraws only expanding rings during wave phases
+        // without invalidating the static sphere or the 1,200-dot/arc/label foreground layer.
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {}
+                .drawWithCache {
+                    val baseStrokePx = 1.2f * this.density
+                    val activeStrokePx = 1.5f * this.density
+                    val baseExpandPx = 8.5f * this.density
+                    val activeExpandPx = 11.5f * this.density
+                    val ringPadPx = 0.5f * this.density
+                    onDrawBehind {
+                        // Read camera/route motion states (never `twinkleTimeState`) so rings
+                        // reposition in lockstep with rotation/zoom without mutating state in draw.
+                        @Suppress("UNUSED_VARIABLE")
+                        val _sync = renderedPhiState.floatValue +
+                            renderedThetaState.floatValue +
+                            renderedScaleState.floatValue +
+                            routeRevealState.floatValue +
+                            highlightTickState.floatValue
+                        val k = endpointPulseProgressState.floatValue
+                        val count = endpointPulsePool.count
+                        if (k < 0f || count == 0) return@onDrawBehind
+                        drawIntoCanvas { canvas ->
+                            val nc = canvas.nativeCanvas
+                            for (i in 0 until count) {
+                                val ep = endpointPulsePool.get(i)
+                                val baseAlpha = if (ep.active) 0.85f else 0.62f
+                                val alpha = (baseAlpha * (1f - k) * ep.alphaMul).coerceIn(0f, 1f)
+                                if (alpha <= 0.01f) continue
+                                val alphaByte = (alpha * 255f).toInt().coerceIn(0, 255)
+                                endpointPulsePaint.color = (alphaByte shl 24) or ep.rgb
+                                endpointPulsePaint.strokeWidth = if (ep.active) activeStrokePx else baseStrokePx
+                                val expand = if (ep.active) activeExpandPx else baseExpandPx
+                                val ringR = ep.coreR + ringPadPx + expand * k
+                                nc.drawCircle(ep.x, ep.y, ringR, endpointPulsePaint)
+                            }
+                        }
+                    }
+                },
         )
     }
 }

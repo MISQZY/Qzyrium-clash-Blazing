@@ -51,6 +51,7 @@ pub struct GlobeView {
     last_frame_at: Option<Instant>,
     pub running: bool,
     suspended: bool,
+    window_minimized: bool,
     sidebar_open: bool,
     sidebar_horizontal: bool,
     globe_twinkle: bool,
@@ -64,6 +65,9 @@ pub struct GlobeView {
     twinkle_ticker: Option<gpui::Task<()>>,
     twinkle_shared: Rc<RefCell<TwinkleSharedState>>,
     twinkle_layer: Entity<GlobeTwinkleLayer>,
+    endpoint_pulse_ticker: Option<gpui::Task<()>>,
+    endpoint_pulse_shared: Rc<RefCell<EndpointPulseSharedState>>,
+    endpoint_pulse_layer: Entity<GlobeEndpointPulseLayer>,
     last_globe_version: u64,
     last_locale: gpui::SharedString,
     globe_reveal: Reveal,
@@ -85,6 +89,7 @@ impl GlobeView {
         let (
             running,
             suspended,
+            window_minimized,
             sidebar_open,
             sidebar_horizontal,
             globe_twinkle,
@@ -99,6 +104,7 @@ impl GlobeView {
             (
                 s.core_status == CoreState::Running,
                 s.view_suspended,
+                s.window_minimized,
                 s.sidebar_open,
                 s.sidebar_position.is_horizontal(),
                 s.globe_twinkle,
@@ -120,6 +126,7 @@ impl GlobeView {
                 this.window_active = active;
                 if !active {
                     this.twinkle_ticker = None;
+                    this.stop_endpoint_pulse_ticker();
                 }
                 cx.notify();
             }
@@ -132,11 +139,14 @@ impl GlobeView {
                 this.hover_preview = 0.0;
                 this.hover_preview_last = None;
                 this.twinkle_ticker = None;
+                this.stop_endpoint_pulse_ticker();
             }
             if s.view_suspended {
                 let changed = !this.suspended;
                 this.suspended = true;
+                this.window_minimized = s.window_minimized;
                 this.twinkle_ticker = None;
+                this.stop_endpoint_pulse_ticker();
                 if changed {
                     this.last_frame_at = None;
                     this.vel_phi = 0.0;
@@ -152,11 +162,17 @@ impl GlobeView {
                     *this.dot_cache.borrow_mut() = None;
                     *this.overlay_cache.borrow_mut() = None;
                     this.twinkle_shared.borrow_mut().strength = 0.0;
+                    let mut ep_shared = this.endpoint_pulse_shared.borrow_mut();
+                    ep_shared.endpoints.clear();
+                    ep_shared.enabled = false;
+                    ep_shared.wave_k = None;
                 }
                 return;
             }
             let unsuspended = this.suspended;
             this.suspended = false;
+            let minimized_changed = this.window_minimized != s.window_minimized;
+            this.window_minimized = s.window_minimized;
 
             let next_running = s.core_status == CoreState::Running;
             let next_sidebar_open = s.sidebar_open;
@@ -194,6 +210,14 @@ impl GlobeView {
             {
                 this.twinkle_ticker = None;
             }
+            if next_lite
+                || next_low_mem
+                || next_modal_covered
+                || !next_running
+                || s.window_minimized
+            {
+                this.stop_endpoint_pulse_ticker();
+            }
 
             let version_changed = this.last_globe_version != next_ver;
             let locale_changed = this.last_locale.as_ref() != cx.locale();
@@ -201,6 +225,7 @@ impl GlobeView {
             let highlight_changed = this.highlight_route_id.as_deref() != next_highlight;
 
             if !unsuspended
+                && !minimized_changed
                 && !running_changed
                 && !sidebar_changed
                 && !twinkle_cfg_changed
@@ -278,6 +303,11 @@ impl GlobeView {
             let shared = Rc::clone(&twinkle_shared);
             cx.new(|_| GlobeTwinkleLayer { dot_cache, shared })
         };
+        let endpoint_pulse_shared = Rc::new(RefCell::new(EndpointPulseSharedState::default()));
+        let endpoint_pulse_layer = {
+            let shared = Rc::clone(&endpoint_pulse_shared);
+            cx.new(|_| GlobeEndpointPulseLayer { shared })
+        };
         Self {
             target_camera: cam,
             rendered_camera: cam,
@@ -286,6 +316,7 @@ impl GlobeView {
             last_frame_at: None,
             running,
             suspended,
+            window_minimized,
             sidebar_open,
             sidebar_horizontal,
             globe_twinkle,
@@ -299,6 +330,9 @@ impl GlobeView {
             twinkle_ticker: None,
             twinkle_shared,
             twinkle_layer,
+            endpoint_pulse_ticker: None,
+            endpoint_pulse_shared,
+            endpoint_pulse_layer,
             last_globe_version: globe_version,
             last_locale: gpui::SharedString::from(cx.locale().to_string()),
             globe_reveal: Reveal::new(now),
@@ -338,6 +372,51 @@ impl GlobeView {
             if layer.update(cx, |_, cx| cx.notify()).is_err() {
                 return;
             }
+        }));
+    }
+
+    fn stop_endpoint_pulse_ticker(&mut self) {
+        self.endpoint_pulse_ticker = None;
+        self.endpoint_pulse_shared.borrow_mut().wave_k = None;
+    }
+
+    fn sync_endpoint_pulse_ticker(&mut self, should_tick: bool, cx: &mut Context<Self>) {
+        if !should_tick {
+            let had_wave = self.endpoint_pulse_shared.borrow().wave_k.is_some();
+            self.stop_endpoint_pulse_ticker();
+            if had_wave {
+                self.endpoint_pulse_layer.update(cx, |_, cx| cx.notify());
+            }
+            return;
+        }
+        if self.endpoint_pulse_ticker.is_some() {
+            return;
+        }
+        let layer = self.endpoint_pulse_layer.downgrade();
+        let shared = Rc::clone(&self.endpoint_pulse_shared);
+        self.endpoint_pulse_ticker = Some(cx.spawn(async move |_this, cx| loop {
+            let (active_ms, pause_ms, frame_ms) =
+                endpoint_pulse_timings(super::power_saver_active());
+            let frame_dur = std::time::Duration::from_millis(frame_ms);
+            let pause_dur = std::time::Duration::from_millis(pause_ms);
+            let started = Instant::now();
+            loop {
+                let elapsed = started.elapsed().as_millis() as u64;
+                if elapsed >= active_ms {
+                    break;
+                }
+                let k = endpoint_pulse_eased(elapsed as f32 / active_ms as f32);
+                shared.borrow_mut().wave_k = Some(k);
+                if layer.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(frame_dur).await;
+            }
+            shared.borrow_mut().wave_k = None;
+            if layer.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
+            }
+            cx.background_executor().timer(pause_dur).await;
         }));
     }
 

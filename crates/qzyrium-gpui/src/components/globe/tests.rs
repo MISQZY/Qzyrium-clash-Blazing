@@ -318,3 +318,81 @@ fn projection_and_overlay_cache_keys_detect_changes() {
     assert_ne!(ok1, ok_ver);
     assert_ne!(ok1, ok_hl);
 }
+
+#[test]
+fn endpoint_pulse_guards_timings_and_dedup_behave_correctly() {
+    assert!(should_run_endpoint_pulse_ticker(
+        true, true, true, false, false, false, false
+    ));
+    assert!(!should_run_endpoint_pulse_ticker(
+        false, true, true, false, false, false, false
+    ));
+    assert!(!should_run_endpoint_pulse_ticker(
+        true, false, true, false, false, false, false
+    ));
+    assert!(!should_run_endpoint_pulse_ticker(
+        true, true, false, false, false, false, false
+    ));
+    assert!(!should_run_endpoint_pulse_ticker(
+        true, true, true, true, false, false, false
+    ));
+    assert!(!should_run_endpoint_pulse_ticker(
+        true, true, true, false, true, false, false
+    ));
+    assert!(!should_run_endpoint_pulse_ticker(
+        true, true, true, false, false, true, false
+    ));
+    assert!(!should_run_endpoint_pulse_ticker(
+        true, true, true, false, false, false, true
+    ));
+
+    let (active_ms, pause_ms, frame_ms) = endpoint_pulse_timings(false);
+    let (ps_active_ms, ps_pause_ms, ps_frame_ms) = endpoint_pulse_timings(true);
+    assert_eq!(active_ms, ps_active_ms);
+    assert!(frame_ms >= 33);
+    assert!(pause_ms > active_ms);
+    assert!(ps_frame_ms > frame_ms);
+    assert!(ps_pause_ms > pause_ms);
+
+    assert!((endpoint_pulse_eased(0.0) - 0.0).abs() < 1e-4);
+    assert!((endpoint_pulse_eased(1.0) - 1.0).abs() < 1e-4);
+    assert!(endpoint_pulse_eased(0.4) > endpoint_pulse_eased(0.1));
+
+    let c1 = Hsla {
+        h: 0.3,
+        s: 0.7,
+        l: 0.5,
+        a: 1.0,
+    };
+    let c2 = Hsla {
+        h: 0.6,
+        s: 0.7,
+        l: 0.5,
+        a: 1.0,
+    };
+    let mut eps = Vec::new();
+    push_dedup_pulse_endpoint(
+        &mut eps,
+        ProjectedEndpointPulse {
+            x: 100.0,
+            y: 200.0,
+            r_core: 3.5,
+            color: c1,
+            active: false,
+        },
+    );
+    push_dedup_pulse_endpoint(
+        &mut eps,
+        ProjectedEndpointPulse {
+            x: 100.5,
+            y: 200.5,
+            r_core: 5.0,
+            color: c2,
+            active: true,
+        },
+    );
+    assert_eq!(eps.len(), 1);
+    assert!(eps[0].active);
+    assert_eq!(eps[0].color, c2);
+    assert_eq!(eps[0].r_core, 5.0);
+}

@@ -2,7 +2,7 @@ use super::*;
 
 impl Render for GlobeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = window.is_window_active() && !self.suspended;
+        let active = window.is_window_active() && !self.suspended && !self.window_minimized;
         let camera_animating = if crate::components::reduced_motion() {
             self.rendered_camera = self.target_camera;
             self.vel_phi = 0.0;
@@ -124,6 +124,17 @@ impl Render for GlobeView {
             playing || camera_animating || hover_preview_animating,
         );
         self.sync_twinkle_ticker(need_twinkle_ticker, cx);
+        let need_endpoint_pulse = should_run_endpoint_pulse_ticker(
+            active,
+            running,
+            !self.geom.routes.is_empty(),
+            self.lite_dashboard,
+            self.low_memory,
+            reduced,
+            self.modal_covered,
+        );
+        self.endpoint_pulse_shared.borrow_mut().enabled = need_endpoint_pulse;
+        self.sync_endpoint_pulse_ticker(need_endpoint_pulse, cx);
         let p = cx.palette();
         let is_dark = p.mode == ThemeModeKind::Dark;
         let points = land_points();
@@ -205,6 +216,7 @@ impl Render for GlobeView {
         let globe_routes = Arc::clone(&p.globe_routes);
         let dot_cache = Rc::clone(&self.dot_cache);
         let twinkle_shared = Rc::clone(&self.twinkle_shared);
+        let endpoint_pulse_shared = Rc::clone(&self.endpoint_pulse_shared);
         let overlay_cache = Rc::clone(&self.overlay_cache);
         let globe_version = self.last_globe_version;
         let last_locale = self.last_locale.clone();
@@ -500,6 +512,7 @@ impl Render for GlobeView {
                 let w: f32 = bounds.size.width.into();
                 let h: f32 = bounds.size.height.into();
                 if w < 20.0 || h < 20.0 {
+                    endpoint_pulse_shared.borrow_mut().endpoints.clear();
                     return;
                 }
                 let ox: f32 = bounds.origin.x.into();
@@ -552,6 +565,7 @@ impl Render for GlobeView {
                             let mut route_paths: Vec<(gpui::Path, Hsla)> = Vec::new();
                             let mut hop_dots: Vec<(f32, f32, Hsla)> = Vec::new();
                             let mut dest_dots: Vec<(f32, f32, f32, Hsla)> = Vec::new();
+                            let mut pulse_endpoints: Vec<ProjectedEndpointPulse> = Vec::new();
                             let mut endpoints: Vec<Endpoint> = Vec::new();
 
                             for (route, (r_age, start_pos)) in
@@ -683,6 +697,16 @@ impl Render for GlobeView {
                                         let dest_col = route_color.opacity(frame.dest_alpha);
                                         let r_core = if is_active { 5.0 } else { 3.5 };
                                         dest_dots.push((ex, ey, r_core, dest_col));
+                                        push_dedup_pulse_endpoint(
+                                            &mut pulse_endpoints,
+                                            ProjectedEndpointPulse {
+                                                x: ex,
+                                                y: ey,
+                                                r_core,
+                                                color: dest_col,
+                                                active: is_active,
+                                            },
+                                        );
                                         if ex >= ox - 16.0
                                             && ex <= ox + available + 16.0
                                             && ey >= oy - 16.0
@@ -726,11 +750,19 @@ impl Render for GlobeView {
                                 route_paths,
                                 hop_dots,
                                 dest_dots,
+                                pulse_endpoints,
                                 labels,
                             });
                         }
 
                         if let Some(cached) = cache_ref.as_ref() {
+                            {
+                                let mut ep_shared = endpoint_pulse_shared.borrow_mut();
+                                ep_shared.endpoints.clear();
+                                ep_shared
+                                    .endpoints
+                                    .extend_from_slice(&cached.pulse_endpoints);
+                            }
                             window.paint_layer(|window| {
                                 if let Some((sx, sy)) = cached.origin_dot {
                                     paint_circle_quad(window, sx, sy, 2.5, origin_color);
@@ -760,6 +792,7 @@ impl Render for GlobeView {
                         }
                     } else {
                         *overlay_cache.borrow_mut() = None;
+                        endpoint_pulse_shared.borrow_mut().endpoints.clear();
                         let mut endpoints: Vec<Endpoint> = Vec::new();
                         if origin_age > 0. || any_route_visible {
                             window.paint_layer(|window| {
@@ -915,6 +948,20 @@ impl Render for GlobeView {
                                         {
                                             let dest_col = route_color.opacity(frame.dest_alpha);
                                             let r_core = if is_active { 5.0 } else { 3.5 };
+                                            if running && frame.dest_alpha > 0.35 {
+                                                push_dedup_pulse_endpoint(
+                                                    &mut endpoint_pulse_shared
+                                                        .borrow_mut()
+                                                        .endpoints,
+                                                    ProjectedEndpointPulse {
+                                                        x: ex,
+                                                        y: ey,
+                                                        r_core,
+                                                        color: dest_col,
+                                                        active: is_active,
+                                                    },
+                                                );
+                                            }
                                             paint_circle_quad(
                                                 window,
                                                 ex,
@@ -1045,5 +1092,11 @@ impl Render for GlobeView {
             .child(div().absolute().inset_0().child(base_canvas))
             .child(div().absolute().inset_0().child(self.twinkle_layer.clone()))
             .child(div().absolute().inset_0().child(overlay_canvas))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(self.endpoint_pulse_layer.clone()),
+            )
     }
 }

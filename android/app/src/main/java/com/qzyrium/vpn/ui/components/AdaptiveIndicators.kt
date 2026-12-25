@@ -1,10 +1,9 @@
 package com.qzyrium.vpn.ui.components
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
+import android.content.Context
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -28,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,7 +45,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,6 +72,7 @@ import com.qzyrium.vpn.ui.theme.resStr
 
 /**
  * Exact Desktop Sidebar VPN ripple dot rendered in draw phase (zero layout/recomposition per frame).
+ * Uses low-FPS timer-paced waves with 0-FPS rest pauses so LTPO screens & GPU sleep between pulses.
  */
 @Composable
 fun VpnStatusDot(
@@ -74,43 +80,70 @@ fun VpnStatusDot(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val powerManager = remember(context) {
+        context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
     val dotColor = when (state) {
         VpnConnectionState.CONNECTED -> c.success
         VpnConnectionState.CONNECTING -> c.warning
         VpnConnectionState.ERROR -> c.destructive
         VpnConnectionState.DISCONNECTED -> c.mutedForeground
     }
-    // Animate ripple only during transient CONNECTING state; keep CONNECTED static (0 FPS idle
-    // so mobile LTPO displays & GPU drop to idle power state instead of spinning 60-120fps forever).
-    val hasRipple = state == VpnConnectionState.CONNECTING
+    val hasHalo = state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING
+    val animatorsEnabled = remember(windowFocused, state) {
+        areSystemAnimatorsEnabled(context.applicationContext)
+    }
+    val shouldAnimate = hasHalo && windowFocused && animatorsEnabled
+    val waveProgress = remember { mutableFloatStateOf(-1f) }
 
-    val progressState = if (hasRipple) {
-        val rippleAnim = rememberInfiniteTransition(label = "vpnRipple")
-        rippleAnim.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1250),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "rippleProgress",
-        )
-    } else {
-        null
+    LaunchedEffect(state, shouldAnimate, lifecycleOwner) {
+        if (!shouldAnimate) {
+            waveProgress.floatValue = -1f
+            return@LaunchedEffect
+        }
+        val connecting = state == VpnConnectionState.CONNECTING
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                while (true) {
+                    val timings = androidVpnDotRippleTimings(
+                        connecting = connecting,
+                        powerSaveMode = powerManager?.isPowerSaveMode == true,
+                    )
+                    val startedMs = SystemClock.elapsedRealtime()
+                    while (true) {
+                        val elapsed = SystemClock.elapsedRealtime() - startedMs
+                        if (elapsed >= timings.activeMs) break
+                        waveProgress.floatValue =
+                            easeOutCubic(elapsed.toFloat() / timings.activeMs.toFloat())
+                        delay(timings.frameMs)
+                    }
+                    waveProgress.floatValue = -1f
+                    delay(timings.pauseMs)
+                }
+            } finally {
+                waveProgress.floatValue = -1f
+            }
+        }
     }
 
     Canvas(modifier = modifier.size(18.dp)) {
         val center = Offset(size.width * 0.5f, size.height * 0.5f)
-        if (progressState != null) {
-            val p = progressState.value
-            val ringRadius = (4.5f + 4.0f * p).dp.toPx()
-            drawCircle(
-                color = dotColor.copy(alpha = 0.6f * (1f - p)),
-                radius = ringRadius,
-                center = center,
-                style = Stroke(width = 1.dp.toPx()),
-            )
-        } else if (state == VpnConnectionState.CONNECTED) {
+        val k = waveProgress.floatValue
+        if (k >= 0f) {
+            val ringRadius = (4.5f + 4.0f * k).dp.toPx()
+            val alpha = (0.65f * (1f - k)).coerceIn(0f, 1f)
+            if (alpha > 0.01f) {
+                drawCircle(
+                    color = dotColor.copy(alpha = alpha),
+                    radius = ringRadius,
+                    center = center,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+            }
+        } else if (!shouldAnimate && state == VpnConnectionState.CONNECTED) {
             drawCircle(
                 color = dotColor.copy(alpha = 0.22f),
                 radius = 7.dp.toPx(),
