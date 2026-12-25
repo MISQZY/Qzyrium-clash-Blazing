@@ -130,6 +130,7 @@ data class QzyriumColors(
     val logRule: Color,
     val logProxy: Color,
     val logNode: Color,
+    val seasonalEffect: SeasonalEffect? = null,
 ) {
     val surface: Color get() = card
     val surfaceElevated: Color get() = secondary
@@ -448,6 +449,7 @@ private fun paletteFromResolvedArgb(dto: ResolvedPaletteArgbDto): QzyriumColors 
         logRule = Color(dto.logRule.toInt()),
         logProxy = Color(dto.logProxy.toInt()),
         logNode = Color(dto.logNode.toInt()),
+        seasonalEffect = SeasonalEffect.fromWire(dto.seasonalEffect),
     )
 }
 
@@ -458,7 +460,24 @@ fun resolveQzyriumPalette(
     customThemes: List<CustomThemePack>,
     useDynamicTheme: Boolean = false,
     dynamicSystemPalette: QzyriumColors? = null,
+    seasonalThemes: Boolean = false,
+    seasonalDate: MonthDay? = null,
 ): QzyriumColors {
+    if (seasonalThemes) {
+        val seasonal = activeSeasonalThemeOn(seasonalDate ?: MonthDay.today())
+        if (seasonal != null) {
+            if (NativeCore.isLoaded) {
+                NativeCore.safeResolveThemePalette(
+                    preference = seasonal.id,
+                    isSystemDark = systemDark,
+                    customPackJson = "",
+                )?.takeIf { it.id.equals(seasonal.id, ignoreCase = true) }?.let { dto ->
+                    return paletteFromResolvedArgb(dto).copy(seasonalEffect = seasonal.effect)
+                }
+            }
+            return paletteFromPack(seasonal.pack).copy(seasonalEffect = seasonal.effect)
+        }
+    }
     if (useDynamicTheme && dynamicSystemPalette != null) {
         return dynamicSystemPalette
     }
@@ -488,8 +507,13 @@ fun resolveQzyriumPalette(
         "light" -> QzyriumLightColors
         "dark" -> QzyriumDarkColors
         else -> {
-            val pack = customThemes.firstOrNull { it.id == id }
-            if (pack != null) paletteFromPack(pack) else QzyriumDarkColors
+            val seasonal = seasonalThemeById(id)
+            if (seasonal != null) {
+                paletteFromPack(seasonal.pack).copy(seasonalEffect = seasonal.effect)
+            } else {
+                val pack = customThemes.firstOrNull { it.id == id }
+                if (pack != null) paletteFromPack(pack) else QzyriumDarkColors
+            }
         }
     }
 }
@@ -523,6 +547,7 @@ fun QzyriumTheme(
     customThemes: List<CustomThemePack>,
     language: String,
     useDynamicTheme: Boolean = false,
+    seasonalThemes: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -531,7 +556,15 @@ fun QzyriumTheme(
     val dynamicPalette = remember(useDynamicTheme, systemDark, context, config.uiMode) {
         if (useDynamicTheme) resolveAndroidDynamicTheme(context, systemDark) else null
     }
-    val palette = remember(activeThemeId, preference, systemDark, customThemes, useDynamicTheme, dynamicPalette) {
+    val palette = remember(
+        activeThemeId,
+        preference,
+        systemDark,
+        customThemes,
+        useDynamicTheme,
+        dynamicPalette,
+        seasonalThemes,
+    ) {
         resolveQzyriumPalette(
             activeThemeId = activeThemeId,
             fallbackPreference = preference,
@@ -539,6 +572,7 @@ fun QzyriumTheme(
             customThemes = customThemes,
             useDynamicTheme = useDynamicTheme,
             dynamicSystemPalette = dynamicPalette,
+            seasonalThemes = seasonalThemes,
         )
     }
     val colorScheme = remember(palette) {

@@ -171,6 +171,7 @@ internal object BackupBundleCodec {
             backgroundEnabled = general?.boolOrNull("backgroundEnabled") ?: defaults.backgroundEnabled,
             backgroundBlur = general?.intOrNull("backgroundBlur") ?: defaults.backgroundBlur,
             globeTwinkle = general?.boolOrNull("globeTwinkle") ?: defaults.globeTwinkle,
+            seasonalThemes = general?.boolOrNull("seasonalThemes") ?: defaults.seasonalThemes,
         )
         return mapped to activeId
     }

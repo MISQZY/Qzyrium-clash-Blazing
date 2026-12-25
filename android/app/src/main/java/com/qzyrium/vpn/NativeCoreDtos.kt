@@ -164,6 +164,7 @@ data class ResolvedPaletteArgbDto(
     val name: String = "Dark",
     val mode: String = "dark",
     val radius: Float = 8f,
+    val seasonalEffect: String? = null,
     val globeRoutes: List<Long> = emptyList(),
     val background: Long = 0L,
     val foreground: Long = 0L,

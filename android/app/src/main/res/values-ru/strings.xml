@@ -281,6 +281,9 @@
     <string name="settings_appearance_application_interface_language">Язык интерфейса приложения</string>
     <string name="settings_appearance_theme">Тема</string>
     <string name="settings_appearance_follow_your_system_theme_or_choose">Следовать системной теме или выбрать вручную</string>
+    <string name="settings_appearance_seasonal_themes">Сезонные темы</string>
+    <string name="settings_appearance_seasonal_themes_desc">Автоматически применять праздничное оформление в период событий.</string>
+    <string name="settings_appearance_theme_overridden_by_seasonal">Перекрывается, пока включены «Сезонные темы»</string>
     <string name="settings_appearance_dynamic_phone_theme">Тема телефона (Material You)</string>
     <string name="settings_appearance_dynamic_phone_theme_desc">Автоматически применяет цвета системной темы и обоев Android. Имеет приоритет выше встроенных и пользовательских тем.</string>
     <string name="settings_appearance_theme_overridden_by_phone_theme">Перекрывается, пока включена «Тема телефона»</string>

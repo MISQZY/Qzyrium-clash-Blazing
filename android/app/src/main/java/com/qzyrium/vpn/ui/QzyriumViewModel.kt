@@ -92,6 +92,7 @@ data class RootThemeState(
     val customThemes: List<CustomThemePack> = emptyList(),
     val language: String = "ru",
     val useDynamicTheme: Boolean = true,
+    val seasonalThemes: Boolean = true,
 ) {
     companion object {
         fun from(state: QzyriumUiState): RootThemeState = RootThemeState(
@@ -100,6 +101,7 @@ data class RootThemeState(
             customThemes = state.customThemes,
             language = state.settings.language,
             useDynamicTheme = state.settings.useDynamicTheme,
+            seasonalThemes = state.settings.seasonalThemes,
         )
     }
 }
@@ -964,6 +966,15 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         it.copy(theme = pref, activeThemeId = id)
     }
     fun selectThemeId(themeId: String) = performSelectThemeId(themeId)
+    fun setSeasonalThemes(enabled: Boolean) = updateSettings { it.copy(seasonalThemes = enabled) }
+    fun dismissSeasonalGreeting(key: String) = updateSettings { cur ->
+        if (cur.dismissedSeasonalGreetings.contains(key)) {
+            cur
+        } else {
+            val next = (cur.dismissedSeasonalGreetings + key).distinct().sorted().takeLast(16)
+            cur.copy(dismissedSeasonalGreetings = next)
+        }
+    }
     fun setUseDynamicTheme(enabled: Boolean) = updateSettings { it.copy(useDynamicTheme = enabled) }
     fun selectAppIcon(iconId: String) = performSelectAppIcon(iconId)
     fun prepareCustomBackgroundFromUri(uri: android.net.Uri) = performPrepareCustomBackground(uri)

@@ -258,7 +258,9 @@ fun QzyriumGroupedSurface(
 ) {
     val c = LocalQzyriumColors.current
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .seasonalSnowdriftCap(c, cornerRadius),
         shape = RoundedCornerShape(cornerRadius),
         color = c.card,
         border = BorderStroke(1.dp, cardBorderColor(c)),
@@ -426,6 +428,7 @@ fun QzyriumFocusableCard(
                 .clip(shape)
                 .background(bgColor)
                 .border(borderWidth, borderColor, shape)
+                .seasonalSnowdriftCap(c, cornerRadius)
                 .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
                 .padding(contentPadding),
             content = content,
@@ -439,6 +442,7 @@ fun QzyriumFocusableCard(
                 .clip(shape)
                 .background(bgColor)
                 .border(borderWidth, borderColor, shape)
+                .seasonalSnowdriftCap(c, cornerRadius)
                 .padding(contentPadding),
             content = content,
         )

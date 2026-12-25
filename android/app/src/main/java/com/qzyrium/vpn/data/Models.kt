@@ -153,6 +153,8 @@ data class AppSettings(
     val language: String = "ru", // "ru" | "en"
     val theme: ThemePreference = ThemePreference.DARK,
     val activeThemeId: String = "dark", // "dark" | "light" | "system" | custom pack id
+    val seasonalThemes: Boolean = true,
+    val dismissedSeasonalGreetings: List<String> = emptyList(),
     val useDynamicTheme: Boolean = true,
     val mode: RoutingMode = RoutingMode.RULE,
     val mixedPort: Int = AppConstants.DEFAULT_MIXED_PORT,

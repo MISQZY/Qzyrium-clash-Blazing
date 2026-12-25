@@ -351,6 +351,7 @@ class MainActivity : ComponentActivity() {
                     customThemes = themeState.customThemes,
                     language = themeState.language,
                     useDynamicTheme = themeState.useDynamicTheme,
+                    seasonalThemes = themeState.seasonalThemes,
                 ) {
                     QzyriumAppHost()
                 }

@@ -68,6 +68,8 @@ import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.components.DesktopRoutingToggle
 import com.qzyrium.vpn.ui.components.BackgroundCropDialog
 import com.qzyrium.vpn.ui.components.PageBackgroundLayer
+import com.qzyrium.vpn.ui.components.SeasonalGreetingBanner
+import com.qzyrium.vpn.ui.components.SeasonalOverlay
 import kotlinx.coroutines.flow.StateFlow
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.VpnStatusDot
@@ -219,6 +221,7 @@ internal fun AdaptiveQzyriumShell(
                     liveBlurFlow = viewModel.liveBackgroundBlur,
                     proxyPort = bgProxyPort,
                 )
+                SeasonalOverlay(effect = c.seasonalEffect)
                 val isPhoneNetworkGroup = !isWide && (
                     state.activeDestination == NavDestination.RULES ||
                         state.activeDestination == NavDestination.CONNECTIONS ||
@@ -291,6 +294,15 @@ internal fun AdaptiveQzyriumShell(
                             ),
                     )
                 }
+                SeasonalGreetingBanner(
+                    themeId = c.id,
+                    dismissedKeys = state.settings.dismissedSeasonalGreetings,
+                    isRussian = state.settings.language.startsWith("ru", ignoreCase = true),
+                    onDismiss = viewModel::dismissSeasonalGreeting,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                )
             }
         }
 
@@ -466,6 +478,7 @@ internal fun QzyriumDestinationContent(
             state = state,
             onSetLanguage = viewModel::setLanguage,
             onSelectThemeId = viewModel::selectThemeId,
+            onSetSeasonalThemes = viewModel::setSeasonalThemes,
             onSetUseDynamicTheme = viewModel::setUseDynamicTheme,
             onSelectAppIcon = viewModel::selectAppIcon,
             onImportThemeJson = viewModel::importCustomThemeJson,
