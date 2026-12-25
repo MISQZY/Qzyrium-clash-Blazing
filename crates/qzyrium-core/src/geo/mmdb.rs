@@ -9,9 +9,6 @@ use std::time::SystemTime;
 type CachedGeoIp = (PathBuf, Option<SystemTime>, Arc<LocalGeoIp>);
 static CACHED_GEOIP: OnceLock<RwLock<Option<CachedGeoIp>>> = OnceLock::new();
 
-#[cfg(unix)]
-type MmdbSource = maxminddb::Mmap;
-#[cfg(not(unix))]
 type MmdbSource = Vec<u8>;
 
 pub struct LocalGeoIp {
@@ -20,14 +17,11 @@ pub struct LocalGeoIp {
 
 impl LocalGeoIp {
     pub fn open(mmdb_path: &Path) -> Self {
-        #[cfg(unix)]
-        let reader = maxminddb::Reader::open_mmap(mmdb_path).ok();
-        #[cfg(not(unix))]
         let reader = maxminddb::Reader::open_readfile(mmdb_path).ok();
         Self { reader }
     }
 
-    /// Drop the cached memory-mapped GeoIP database (releases file handle & mapped pages).
+    /// Drop the cached GeoIP database.
     pub fn clear_cache() {
         if let Some(lock) = CACHED_GEOIP.get() {
             if let Ok(mut guard) = lock.write() {
@@ -72,7 +66,7 @@ impl LocalGeoIp {
         }
 
         let reader = self.reader.as_ref()?;
-        let record = reader.lookup::<CountryOnly>(ip).ok()?;
+        let record = reader.lookup(ip).ok()?.decode::<CountryOnly>().ok()??;
         record
             .country
             .and_then(|c| c.iso_code)
@@ -83,30 +77,18 @@ impl LocalGeoIp {
     pub fn lookup_ip(&self, ip_str: &str) -> Option<GlobePoint> {
         let ip: IpAddr = ip_str.trim().parse().ok()?;
         let reader = self.reader.as_ref()?;
+        let lookup = reader.lookup(ip).ok()?;
 
-        if let Ok(city) = reader.lookup::<maxminddb::geoip2::City>(ip) {
-            let code = city
-                .country
-                .as_ref()
-                .and_then(|c| c.iso_code)
-                .map(|s| s.to_ascii_uppercase());
-            let country_name = city
-                .country
-                .as_ref()
-                .and_then(|c| c.names.as_ref())
-                .and_then(|n| n.get("en"))
-                .map(|s| (*s).to_string());
-            let city_name = city
-                .city
-                .as_ref()
-                .and_then(|c| c.names.as_ref())
-                .and_then(|n| n.get("en"))
-                .map(|s| (*s).to_string());
+        if let Ok(Some(city)) = lookup.decode::<maxminddb::geoip2::City>() {
+            let code = city.country.iso_code.map(|s| s.to_ascii_uppercase());
+            let country_name = city.country.names.english.map(str::to_string);
+            let city_name = city.city.names.english.map(str::to_string);
 
             let coords = city
                 .location
-                .as_ref()
-                .and_then(|loc| Some((loc.latitude? as f32, loc.longitude? as f32)))
+                .latitude
+                .zip(city.location.longitude)
+                .map(|(lat, lon)| (lat as f32, lon as f32))
                 .or_else(|| code.as_deref().and_then(lookup_country_center));
 
             if let Some((lat, lon)) = coords {
@@ -126,19 +108,14 @@ impl LocalGeoIp {
             }
         }
 
-        if let Ok(country) = reader.lookup::<maxminddb::geoip2::Country>(ip) {
-            let code = country
-                .country
-                .as_ref()
-                .and_then(|c| c.iso_code)
-                .map(|s| s.to_ascii_uppercase())?;
+        if let Ok(Some(country)) = lookup.decode::<maxminddb::geoip2::Country>() {
+            let code = country.country.iso_code.map(|s| s.to_ascii_uppercase())?;
             let (lat, lon) = lookup_country_center(&code)?;
             let label = country
                 .country
-                .as_ref()
-                .and_then(|c| c.names.as_ref())
-                .and_then(|n| n.get("en"))
-                .map(|s| (*s).to_string())
+                .names
+                .english
+                .map(str::to_string)
                 .unwrap_or_else(|| code.clone());
             return Some(GlobePoint {
                 lat,

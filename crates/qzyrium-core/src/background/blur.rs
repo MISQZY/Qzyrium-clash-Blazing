@@ -17,19 +17,21 @@ pub const MAX_BACKGROUND_BLUR: u32 = 24;
 /// outbound SMB connections or leak NTLM credentials on Windows.
 fn is_unc_or_network_path(path: &Path) -> bool {
     let raw = path.to_string_lossy();
-    if raw.starts_with(r"\\") || raw.starts_with("//") {
-        return true;
-    }
+    let slash_unc = raw.starts_with(r"\\") || raw.starts_with("//");
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        if let Some(Component::Prefix(prefix)) = path.components().next() {
-            if matches!(prefix.kind(), Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _)) {
-                return true;
-            }
-        }
+        let prefix_unc = matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _))
+        );
+        slash_unc || prefix_unc
     }
-    false
+    #[cfg(not(windows))]
+    {
+        slash_unc
+    }
 }
 
 /// Deterministic cache path for a pre-baked blurred background PNG:

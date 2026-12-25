@@ -30,9 +30,9 @@ urlencoding = "2.1"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1.1"
-maxminddb = "0.24"
+maxminddb = "0.31"
 rfd = "0.15"
 open = "5"
 windows = "0.58"

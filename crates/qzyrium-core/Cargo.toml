@@ -32,11 +32,8 @@ maxminddb = { workspace = true, optional = true }
 url = "2.5"
 regex = "1"
 unicode-segmentation = "1"
-ruzstd = { version = "0.8", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 ring = "0.17"
 
 tempfile = "3"
-
-[target.'cfg(unix)'.dependencies]
-maxminddb = { workspace = true, features = ["mmap"], optional = true }

@@ -47,7 +47,7 @@ pub(super) fn unpack_core_archive(
             if entry.is_dir() {
                 continue;
             }
-            let name_lower = entry.name().to_ascii_lowercase();
+            let name_lower = entry.name()?.to_ascii_lowercase();
             let eligible = if cfg!(windows) {
                 name_lower.ends_with(".exe")
             } else {
