@@ -1,7 +1,7 @@
 use super::{CropDragKind, CropDragState, SettingsPageView};
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
-    dialog_title_block,
+    dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+    dialog_title_block, DialogBtnTone,
 };
 use crate::components::form::accent_chip;
 use crate::components::{lucide_icon, modal_backdrop};
@@ -9,9 +9,9 @@ use crate::i18n::ActiveI18n;
 use crate::state::SidebarPosition;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, prelude::FluentBuilder as _, px,
+    div, img, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels,
+    Point, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 use qzyrium_core::background::{BackgroundCropRect, PreparedBackgroundCrop};
 
@@ -51,9 +51,36 @@ impl SettingsPageView {
         }
 
         let (ax, ay, raw_w, raw_h, max_w, max_h, anchor_left, anchor_top) = match drag.kind {
-            CropDragKind::TopLeft => (sx + sw, sy + sh, sw - dx, sh - dy, sx + sw, sy + sh, false, false),
-            CropDragKind::TopRight => (sx, sy + sh, sw + dx, sh - dy, 1.0 - sx, sy + sh, true, false),
-            CropDragKind::BottomLeft => (sx + sw, sy, sw - dx, sh + dy, sx + sw, 1.0 - sy, false, true),
+            CropDragKind::TopLeft => (
+                sx + sw,
+                sy + sh,
+                sw - dx,
+                sh - dy,
+                sx + sw,
+                sy + sh,
+                false,
+                false,
+            ),
+            CropDragKind::TopRight => (
+                sx,
+                sy + sh,
+                sw + dx,
+                sh - dy,
+                1.0 - sx,
+                sy + sh,
+                true,
+                false,
+            ),
+            CropDragKind::BottomLeft => (
+                sx + sw,
+                sy,
+                sw - dx,
+                sh + dy,
+                sx + sw,
+                1.0 - sy,
+                false,
+                true,
+            ),
             CropDragKind::BottomRight => (sx, sy, sw + dx, sh + dy, 1.0 - sx, 1.0 - sy, true, true),
             CropDragKind::Move => unreachable!(),
         };
@@ -134,11 +161,22 @@ impl SettingsPageView {
         let sel_r = (stage_w - sel_l - sel_w).max(0.0);
         let sel_b = (stage_h - sel_t - sel_h).max(0.0);
 
-        let px_x = (rx * img_w).round().clamp(0.0, (session.width.saturating_sub(1)) as f32) as u32;
-        let px_y = (ry * img_h).round().clamp(0.0, (session.height.saturating_sub(1)) as f32) as u32;
-        let px_w = (rw * img_w).round().max(1.0).min((session.width.saturating_sub(px_x)) as f32) as u32;
-        let px_h = (rh * img_h).round().max(1.0).min((session.height.saturating_sub(px_y)) as f32) as u32;
-        let full_selected = px_x == 0 && px_y == 0 && px_w == session.width && px_h == session.height;
+        let px_x = (rx * img_w)
+            .round()
+            .clamp(0.0, (session.width.saturating_sub(1)) as f32) as u32;
+        let px_y = (ry * img_h)
+            .round()
+            .clamp(0.0, (session.height.saturating_sub(1)) as f32) as u32;
+        let px_w = (rw * img_w)
+            .round()
+            .max(1.0)
+            .min((session.width.saturating_sub(px_x)) as f32) as u32;
+        let px_h = (rh * img_h)
+            .round()
+            .max(1.0)
+            .min((session.height.saturating_sub(px_y)) as f32) as u32;
+        let full_selected =
+            px_x == 0 && px_y == 0 && px_w == session.width && px_h == session.height;
         let crop_rect_px = if full_selected {
             None
         } else {
@@ -158,48 +196,45 @@ impl SettingsPageView {
         let st_cancel_btn = self.state.clone();
         let st_apply = self.state.clone();
 
-        let make_handle = |id: &'static str,
-                           kind: CropDragKind,
-                           left: f32,
-                           top: f32,
-                           cx: &mut Context<Self>| {
-            let cur_rect = [rx, ry, rw, rh];
-            div()
-                .id(id)
-                .absolute()
-                .left(px(left - 11.0))
-                .top(px(top - 11.0))
-                .size(px(22.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.crop_drag = Some(CropDragState {
-                            kind,
-                            start_pos: ev.position,
-                            start_rect: cur_rect,
-                            stage_w,
-                            stage_h,
-                            img_w,
-                            img_h,
-                        });
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .size(px(12.0))
-                        .rounded(px(3.5))
-                        .bg(p.primary)
-                        .border_2()
-                        .border_color(p.primary_foreground)
-                        .shadow_sm(),
-                )
-        };
+        let make_handle =
+            |id: &'static str, kind: CropDragKind, left: f32, top: f32, cx: &mut Context<Self>| {
+                let cur_rect = [rx, ry, rw, rh];
+                div()
+                    .id(id)
+                    .absolute()
+                    .left(px(left - 11.0))
+                    .top(px(top - 11.0))
+                    .size(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.crop_drag = Some(CropDragState {
+                                kind,
+                                start_pos: ev.position,
+                                start_rect: cur_rect,
+                                stage_w,
+                                stage_h,
+                                img_w,
+                                img_h,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .size(px(12.0))
+                            .rounded(px(3.5))
+                            .bg(p.primary)
+                            .border_2()
+                            .border_color(p.primary_foreground)
+                            .shadow_sm(),
+                    )
+            };
 
         let aspect_pill = |id: &'static str,
                            label: String,
@@ -457,9 +492,27 @@ impl SettingsPageView {
                                     ),
                             )
                             // 4 corner resize handles
-                            .child(make_handle("crop-h-tl", CropDragKind::TopLeft, sel_l, sel_t, cx))
-                            .child(make_handle("crop-h-tr", CropDragKind::TopRight, sel_l + sel_w, sel_t, cx))
-                            .child(make_handle("crop-h-bl", CropDragKind::BottomLeft, sel_l, sel_t + sel_h, cx))
+                            .child(make_handle(
+                                "crop-h-tl",
+                                CropDragKind::TopLeft,
+                                sel_l,
+                                sel_t,
+                                cx,
+                            ))
+                            .child(make_handle(
+                                "crop-h-tr",
+                                CropDragKind::TopRight,
+                                sel_l + sel_w,
+                                sel_t,
+                                cx,
+                            ))
+                            .child(make_handle(
+                                "crop-h-bl",
+                                CropDragKind::BottomLeft,
+                                sel_l,
+                                sel_t + sel_h,
+                                cx,
+                            ))
                             .child(make_handle(
                                 "crop-h-br",
                                 CropDragKind::BottomRight,

@@ -1,16 +1,16 @@
 //! Reusable virtualized YAML & diff viewer (unified + side-by-side) with click-to-copy.
 
 use crate::components::{app_tooltip, copy_with_toast};
-use crate::pages::{DiffCell, SideDiffCell, UnifiedDiffRow, compute_normalized_diff};
+use crate::pages::{compute_normalized_diff, DiffCell, SideDiffCell, UnifiedDiffRow};
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, div, prelude::FluentBuilder as _,
-    px, uniform_list,
+    div, prelude::FluentBuilder as _, px, uniform_list, Div, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle,
 };
-use gpui_component::StyledExt as _;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt as _;
 use similar::ChangeTag;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -260,7 +260,12 @@ pub fn render_diff_pane(
                                     .font_family(mono.clone())
                                     .text_size(px(11.5))
                                     .on_click(move |_, _, cx| {
-                                        copy_with_toast(&st_row, line_cp.as_ref(), msg_row.clone(), cx);
+                                        copy_with_toast(
+                                            &st_row,
+                                            line_cp.as_ref(),
+                                            msg_row.clone(),
+                                            cx,
+                                        );
                                     })
                                     .when(long, |el| el.tooltip(app_tooltip(tip)))
                                     .child(

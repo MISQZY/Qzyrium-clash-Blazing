@@ -1,15 +1,15 @@
 //! Interactive 9-step Onboarding Tour Overlay with live spotlight cutout and animated positioning.
 
 use super::get_tour_target;
-use super::mascot::{MascotPose, render_tour_mascot};
+use super::mascot::{render_tour_mascot, MascotPose};
 use crate::components::{app_tooltip, ease_ui, lucide_icon, reduced_motion};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    App, BorderStyle, Bounds, BoxShadow, Corners, Div, Edges, Entity, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, Window,
-    canvas, div, point, prelude::FluentBuilder as _, px, quad, size,
+    canvas, div, point, prelude::FluentBuilder as _, px, quad, size, App, BorderStyle, Bounds,
+    BoxShadow, Corners, Div, Edges, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Stateful, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::StyledExt;
 use serde_json::json;
@@ -23,7 +23,9 @@ struct TourBox {
 }
 
 fn move_tour_box(window: &mut Window, cx: &mut App, key: &'static str, target: TourBox) -> TourBox {
-    let motion = window.use_keyed_state(key, cx, |_, _| (target, target, target, std::time::Instant::now()));
+    let motion = window.use_keyed_state(key, cx, |_, _| {
+        (target, target, target, std::time::Instant::now())
+    });
     motion.update(cx, |(from, to, current, started), _| {
         if *to != target {
             *from = *current;
@@ -56,11 +58,7 @@ fn overlaps(a: TourBox, b: TourBox, margin: f32) -> bool {
 }
 
 /// Direct Rust port of Electron `lib/tour-layout.ts::placeTourMascot`.
-fn place_tour_mascot(
-    area: TourBox,
-    card: TourBox,
-    spotlight: Option<TourBox>,
-) -> Option<TourBox> {
+fn place_tour_mascot(area: TourBox, card: TourBox, spotlight: Option<TourBox>) -> Option<TourBox> {
     const PAD: f32 = 16.0;
     const ASPECT: f32 = 200.0 / 220.0;
     let card_cx = card.left + card.width * 0.5;
@@ -305,11 +303,11 @@ fn render_tour_card(
                 .items_center()
                 .gap(px(5.0))
                 .children((0..total).map(|i| {
-                    div()
-                        .flex_1()
-                        .h(px(3.0))
-                        .rounded(px(2.0))
-                        .bg(if i <= idx { p.primary } else { p.muted })
+                    div().flex_1().h(px(3.0)).rounded(px(2.0)).bg(if i <= idx {
+                        p.primary
+                    } else {
+                        p.muted
+                    })
                 })),
         )
         // Footer buttons matching Electron `TourOverlay.tsx`
@@ -410,7 +408,11 @@ fn render_tour_card(
                                 cx.notify();
                             });
                         })
-                        .child(if idx + 1 < total { next_lbl } else { finish_lbl })
+                        .child(if idx + 1 < total {
+                            next_lbl
+                        } else {
+                            finish_lbl
+                        })
                         .child(lucide_icon("arrow-right", px(14.0), p.primary_foreground)),
                 ),
         )

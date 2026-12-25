@@ -146,20 +146,16 @@ pub fn bridge_fetch_subscription_with_options(
         auto_max_candidates: (auto_max_candidates > 0).then_some(auto_max_candidates),
     };
 
-    let result = run_blocking_async(
-        Duration::from_secs(45),
-        "Fetch subscription",
-        async move {
-            fetch_remote_subscription_with_salt_and_convert_options(
-                &url_owned,
-                &opts,
-                salt_owned.as_deref(),
-                &convert_opts,
-            )
-            .await
-            .map_err(|e| (is_security_policy_error(&e), e.to_string()))
-        },
-    );
+    let result = run_blocking_async(Duration::from_secs(45), "Fetch subscription", async move {
+        fetch_remote_subscription_with_salt_and_convert_options(
+            &url_owned,
+            &opts,
+            salt_owned.as_deref(),
+            &convert_opts,
+        )
+        .await
+        .map_err(|e| (is_security_policy_error(&e), e.to_string()))
+    });
 
     match result {
         Ok(Ok((yaml, meta))) => {
@@ -241,15 +237,11 @@ pub fn bridge_download_and_sanitize_background(
         Ok(p) => p,
         Err(e) => return err_json(e),
     };
-    match run_blocking_async(
-        Duration::from_secs(30),
-        "Download background",
-        async move {
-            download_and_sanitize_background(&url_owned, &dir_owned, proxy_owned.as_deref())
-                .await
-                .map_err(|e| e.to_string())
-        },
-    ) {
+    match run_blocking_async(Duration::from_secs(30), "Download background", async move {
+        download_and_sanitize_background(&url_owned, &dir_owned, proxy_owned.as_deref())
+            .await
+            .map_err(|e| e.to_string())
+    }) {
         Ok(Ok(path)) => ok_json("path", Value::String(path.to_string_lossy().into_owned())),
         Ok(Err(msg)) => err_json(msg),
         Err(msg) => err_json(msg),

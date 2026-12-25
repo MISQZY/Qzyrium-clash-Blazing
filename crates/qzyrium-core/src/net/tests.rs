@@ -10,11 +10,20 @@ use std::time::Duration;
 fn format_host_port_handles_ipv4_hostname_and_ipv6() {
     assert_eq!(format_host_port("127.0.0.1", 7890), "127.0.0.1:7890");
     assert_eq!(format_host_port("localhost", 9095), "localhost:9095");
-    assert_eq!(format_host_port("proxy.example.com", 443), "proxy.example.com:443");
+    assert_eq!(
+        format_host_port("proxy.example.com", 443),
+        "proxy.example.com:443"
+    );
     assert_eq!(format_host_port("::1", 7890), "[::1]:7890");
     assert_eq!(format_host_port("[::1]", 7890), "[::1]:7890");
-    assert_eq!(format_host_port(" 2001:db8::1 ", 8080), "[2001:db8::1]:8080");
-    assert_eq!(format_host_port(" [2001:db8::1] ", 8080), "[2001:db8::1]:8080");
+    assert_eq!(
+        format_host_port(" 2001:db8::1 ", 8080),
+        "[2001:db8::1]:8080"
+    );
+    assert_eq!(
+        format_host_port(" [2001:db8::1] ", 8080),
+        "[2001:db8::1]:8080"
+    );
 }
 
 #[tokio::test]
@@ -123,9 +132,15 @@ fn content_length_cap_checks_u64_and_bounds_initial_capacity() {
     assert_eq!(cap, MAX_INITIAL_RESPONSE_CAPACITY);
 
     // Smaller values allocate exact expected size
-    assert_eq!(initial_response_capacity(Some(4096), 1024 * 1024).unwrap(), 4096);
+    assert_eq!(
+        initial_response_capacity(Some(4096), 1024 * 1024).unwrap(),
+        4096
+    );
     assert_eq!(initial_response_capacity(None, 4096).unwrap(), 4096);
-    assert_eq!(initial_response_capacity(None, 1024 * 1024).unwrap(), 64 * 1024);
+    assert_eq!(
+        initial_response_capacity(None, 1024 * 1024).unwrap(),
+        64 * 1024
+    );
 }
 
 #[tokio::test]
@@ -155,11 +170,19 @@ async fn read_response_capped_rejects_oversized_content_length_and_reads_within_
     })
     .unwrap();
 
-    let resp1 = client.get(format!("http://{addr}/big")).send().await.unwrap();
+    let resp1 = client
+        .get(format!("http://{addr}/big"))
+        .send()
+        .await
+        .unwrap();
     let err = read_response_capped(resp1, 100).await.unwrap_err();
     assert!(err.to_string().contains("100 bytes"));
 
-    let resp2 = client.get(format!("http://{addr}/ok")).send().await.unwrap();
+    let resp2 = client
+        .get(format!("http://{addr}/ok"))
+        .send()
+        .await
+        .unwrap();
     let body = read_response_capped(resp2, 100).await.unwrap();
     assert_eq!(body, b"hello");
 

@@ -1,7 +1,7 @@
 use crate::components::{ease_out, ease_ui, reduced_motion};
 use gpui::{
-    Animation, AnimationExt, InteractiveElement, IntoElement, ParentElement, Stateful, Styled, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Animation, AnimationExt, InteractiveElement, IntoElement,
+    ParentElement, Stateful, Styled,
 };
 use std::time::Duration;
 
@@ -117,4 +117,3 @@ pub fn modal_dim(closing: bool) -> impl IntoElement {
     )
     .into_any_element()
 }
-

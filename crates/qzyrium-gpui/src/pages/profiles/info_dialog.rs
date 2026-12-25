@@ -1,7 +1,7 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
-    dialog_footer, dialog_header, dialog_title_block,
+    dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn, dialog_footer,
+    dialog_header, dialog_title_block, DialogBtnTone,
 };
 use crate::components::form::{
     accent_chip, checkbox_chip, disclosure_toggle, field_block, parse_u64_field,
@@ -10,8 +10,8 @@ use crate::components::modal_backdrop;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Window,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ProfileItem;
@@ -78,7 +78,8 @@ impl ProfilesPageView {
         updated.send_hwid = Some(self.info_send_hwid);
         updated.update_via_proxy = Some(self.info_update_via_proxy);
         updated.protocols_hidden = Some(self.info_protocols_hidden);
-        self.state.update(cx, |s, cx| s.save_profile_item(updated, cx));
+        self.state
+            .update(cx, |s, cx| s.save_profile_item(updated, cx));
     }
 
     pub(super) fn render_profile_settings_dialog(
@@ -152,47 +153,43 @@ impl ProfilesPageView {
                                             cx.notify();
                                         }),
                                     ))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .children(presets.iter().map(|(hours, mins)| {
-                                                let m = *mins;
-                                                let lbl = cx.t_args(
-                                                    "profiles",
-                                                    "updateIntervalPresetHours",
-                                                    &[("count", &hours.to_string())],
-                                                );
-                                                let is_active = cur_interval == m.to_string();
-                                                accent_chip(
-                                                    &p,
-                                                    SharedString::from(format!(
-                                                        "info-preset-{}h",
-                                                        hours
-                                                    )),
-                                                    lbl,
-                                                    is_active,
-                                                    cx.listener(move |this, _, window, cx| {
-                                                        this.info_interval_input.update(
-                                                            cx,
-                                                            |inp, cx| {
-                                                                inp.set_value(
-                                                                    m.to_string(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        );
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .px(px(8.0))
-                                                .py(px(4.0))
-                                                .rounded(px(5.0))
-                                                .text_size(px(11.0))
-                                            })),
-                                    ),
+                                    .child(div().flex().items_center().gap(px(4.0)).children(
+                                        presets.iter().map(|(hours, mins)| {
+                                            let m = *mins;
+                                            let lbl = cx.t_args(
+                                                "profiles",
+                                                "updateIntervalPresetHours",
+                                                &[("count", &hours.to_string())],
+                                            );
+                                            let is_active = cur_interval == m.to_string();
+                                            accent_chip(
+                                                &p,
+                                                SharedString::from(format!(
+                                                    "info-preset-{}h",
+                                                    hours
+                                                )),
+                                                lbl,
+                                                is_active,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.info_interval_input.update(
+                                                        cx,
+                                                        |inp, cx| {
+                                                            inp.set_value(
+                                                                m.to_string(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    );
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .rounded(px(5.0))
+                                            .text_size(px(11.0))
+                                        }),
+                                    )),
                             )
                             .child(field_block(
                                 &p,
@@ -212,55 +209,56 @@ impl ProfilesPageView {
                             }),
                         ))
                         .when(adv, |col| {
-                            let adv_body = div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap(px(8.0))
-                                        .when(is_remote, |row| {
-                                            row.child(checkbox_chip(
-                                                &p,
-                                                "info-hwid",
-                                                cx.t("profiles", "sendHwid"),
-                                                send_hwid,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.info_send_hwid = !this.info_send_hwid;
-                                                    cx.notify();
-                                                }),
-                                            ))
+                            let adv_body =
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(8.0))
+                                            .when(is_remote, |row| {
+                                                row.child(checkbox_chip(
+                                                    &p,
+                                                    "info-hwid",
+                                                    cx.t("profiles", "sendHwid"),
+                                                    send_hwid,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.info_send_hwid = !this.info_send_hwid;
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                                .child(checkbox_chip(
+                                                    &p,
+                                                    "info-via-proxy",
+                                                    cx.t("profiles", "updateViaProxy"),
+                                                    via_proxy,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.info_update_via_proxy =
+                                                            !this.info_update_via_proxy;
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                            })
                                             .child(checkbox_chip(
                                                 &p,
-                                                "info-via-proxy",
-                                                cx.t("profiles", "updateViaProxy"),
-                                                via_proxy,
+                                                "info-hide-proto",
+                                                cx.t("profiles", "protocolsHidden"),
+                                                hide_proto,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.info_update_via_proxy =
-                                                        !this.info_update_via_proxy;
+                                                    this.info_protocols_hidden =
+                                                        !this.info_protocols_hidden;
                                                     cx.notify();
                                                 }),
-                                            ))
-                                        })
-                                        .child(checkbox_chip(
-                                            &p,
-                                            "info-hide-proto",
-                                            cx.t("profiles", "protocolsHidden"),
-                                            hide_proto,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.info_protocols_hidden =
-                                                    !this.info_protocols_hidden;
-                                                cx.notify();
-                                            }),
-                                        )),
-                                )
-                                .child(field_block(
-                                    &p,
-                                    cx.t("profiles", "customUA"),
-                                    &self.info_ua_input,
-                                ));
+                                            )),
+                                    )
+                                    .child(field_block(
+                                        &p,
+                                        cx.t("profiles", "customUA"),
+                                        &self.info_ua_input,
+                                    ));
                             col.child(crate::components::animate_enter(
                                 "info-adv-in",
                                 -2.0,

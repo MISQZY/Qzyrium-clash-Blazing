@@ -128,7 +128,9 @@ fn verify_pipe_server_is_privileged(
     }
 
     // Tier 3: Elevated token fallback (e.g., dev/test server running elevated outside SCM).
-    let proc_handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server_pid) } {
+    let proc_handle = match unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server_pid)
+    } {
         Ok(h) => OwnedHandle(h),
         Err(e) => {
             bail!("Refusing to connect to unverified named pipe server (pid {server_pid}): failed to open process ({e})");
@@ -136,7 +138,9 @@ fn verify_pipe_server_is_privileged(
     };
 
     let mut token_raw = HANDLE::default();
-    if let Err(e) = unsafe { OpenProcessToken(proc_handle.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token_raw) } {
+    if let Err(e) =
+        unsafe { OpenProcessToken(proc_handle.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token_raw) }
+    {
         bail!("Refusing to connect to unverified named pipe server (pid {server_pid}): failed to open token ({e})");
     }
     let token = OwnedHandle(token_raw);

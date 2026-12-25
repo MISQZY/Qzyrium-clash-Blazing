@@ -118,7 +118,8 @@ pub fn normalize_globe_route_colors(
     for &cand in candidates {
         let (_, cand_c, cand_h) = rgba_to_oklch(cand);
         let hue_clashes_active = cand_c >= MIN_CHROMATIC_C
-            && ((act_c >= MIN_CHROMATIC_C && hue_distance_deg(cand_h, act_h) < MIN_ACTIVE_HUE_DIFF_DEG)
+            && ((act_c >= MIN_CHROMATIC_C
+                && hue_distance_deg(cand_h, act_h) < MIN_ACTIVE_HUE_DIFF_DEG)
                 || (dot_c >= MIN_CHROMATIC_C
                     && hue_distance_deg(cand_h, dot_h) < MIN_ACTIVE_HUE_DIFF_DEG));
         let too_close_active = oklab_distance(cand, globe_active) < MIN_ACTIVE_OKLAB_DIST

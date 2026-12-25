@@ -1,6 +1,6 @@
 use super::tooltip::country;
 use crate::assets::EmbeddedAssets;
-use gpui::{Pixels, px};
+use gpui::{px, Pixels};
 use qzyrium_core::GlobeLocations;
 use std::f32::consts::PI;
 use std::sync::OnceLock;
@@ -289,8 +289,7 @@ impl GlobeLayout {
 /// Shared stacked-mode predicate based on actual page content dimensions.
 pub(crate) fn dashboard_is_stacked(content_w: Pixels, content_h: Pixels, lite_mode: bool) -> bool {
     !lite_mode
-        && (content_w < px(540.0)
-            || (content_w <= px(620.0) && content_h > content_w * 1.35))
+        && (content_w < px(540.0) || (content_w <= px(620.0) && content_h > content_w * 1.35))
 }
 
 /// Right-side width reserved for the floating dashboard control card + padding.
@@ -438,11 +437,7 @@ mod tests {
         let target = [0.6_f32, 0.8, 0.0];
         assert_eq!(snap_to_land_point(target, &[]), target);
 
-        let samples = [
-            [-1.0_f32, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.7, 0.71, 0.0],
-        ];
+        let samples = [[-1.0_f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.7, 0.71, 0.0]];
         assert_eq!(snap_to_land_point(target, &samples), samples[2]);
     }
 
@@ -601,7 +596,10 @@ mod tests {
         let all = land_points();
         let layers = land_dot_layers();
         assert!(!all.is_empty());
-        assert_eq!(layers.static_dots.len() + layers.twinkle_dots.len(), all.len());
+        assert_eq!(
+            layers.static_dots.len() + layers.twinkle_dots.len(),
+            all.len()
+        );
         assert!(!layers.twinkle_dots.is_empty());
 
         let mut spark_count = 0usize;

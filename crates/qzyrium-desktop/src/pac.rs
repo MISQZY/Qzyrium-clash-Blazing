@@ -126,7 +126,10 @@ impl PacServer {
             }
         });
 
-        info!("PAC HTTP server started on http://127.0.0.1:{}/proxy.pac", port);
+        info!(
+            "PAC HTTP server started on http://127.0.0.1:{}/proxy.pac",
+            port
+        );
         Ok(Self {
             port,
             script,
@@ -160,7 +163,9 @@ mod tests {
         // Valid loopback Host header succeeds
         let mut ok_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         ok_stream
-            .write_all(format!("GET /proxy.pac HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+            .write_all(
+                format!("GET /proxy.pac HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+            )
             .await
             .unwrap();
         let mut resp = String::new();
@@ -171,12 +176,18 @@ mod tests {
         // DNS-rebinding Host header is rejected with 403
         let mut bad_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         bad_stream
-            .write_all(format!("GET /proxy.pac HTTP/1.1\r\nHost: attacker.example:{port}\r\n\r\n").as_bytes())
+            .write_all(
+                format!("GET /proxy.pac HTTP/1.1\r\nHost: attacker.example:{port}\r\n\r\n")
+                    .as_bytes(),
+            )
             .await
             .unwrap();
         let mut bad_resp = String::new();
         bad_stream.read_to_string(&mut bad_resp).await.unwrap();
-        assert!(bad_resp.starts_with("HTTP/1.1 403 Forbidden"), "got: {bad_resp}");
+        assert!(
+            bad_resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "got: {bad_resp}"
+        );
 
         // Unknown path returns 404
         let mut nf_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -186,6 +197,9 @@ mod tests {
             .unwrap();
         let mut nf_resp = String::new();
         nf_stream.read_to_string(&mut nf_resp).await.unwrap();
-        assert!(nf_resp.starts_with("HTTP/1.1 404 Not Found"), "got: {nf_resp}");
+        assert!(
+            nf_resp.starts_with("HTTP/1.1 404 Not Found"),
+            "got: {nf_resp}"
+        );
     }
 }

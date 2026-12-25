@@ -2,16 +2,16 @@ mod core_card;
 mod options_card;
 
 use super::{
-    SettingsPageView, apply_optimistic_settings_patch, subpage_footer_bar,
-    subpage_header_with_reset, subpage_shell,
+    apply_optimistic_settings_patch, subpage_footer_bar, subpage_header_with_reset, subpage_shell,
+    SettingsPageView,
 };
 use crate::components::form::parse_optional_u64_field;
 use crate::components::{content_viewport_size, page_spacing_for};
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind, normalized_core_channel};
+use crate::state::{normalized_core_channel, NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{Context, IntoElement, ParentElement, Window, WindowAppearance};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 impl SettingsPageView {
     pub(super) fn render_mihomo_subpage(
@@ -23,7 +23,8 @@ impl SettingsPageView {
         let appearance = window.appearance();
         let mihomo_dirty = self.is_mihomo_dirty(cx);
         let st_back = self.state.clone();
-        let (pad, _gap) = page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
+        let (pad, _gap) =
+            page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
 
         let footer = mihomo_dirty.then(|| {
             subpage_footer_bar(
@@ -142,7 +143,12 @@ impl SettingsPageView {
                 map.insert(k.into(), json!(v));
             }
         };
-        let http_port_raw = self.core_http_port_input.read(cx).value().trim().to_string();
+        let http_port_raw = self
+            .core_http_port_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         if http_port_raw.is_empty() {
             opts.remove("port");
         } else if let Ok(p) = http_port_raw.parse::<u16>() {
@@ -157,7 +163,12 @@ impl SettingsPageView {
             });
             return;
         }
-        let socks_port_raw = self.core_socks_port_input.read(cx).value().trim().to_string();
+        let socks_port_raw = self
+            .core_socks_port_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         if socks_port_raw.is_empty() {
             opts.remove("socks-port");
         } else if let Ok(p) = socks_port_raw.parse::<u16>() {
@@ -173,7 +184,11 @@ impl SettingsPageView {
             return;
         }
         for (key, label_key, input) in [
-            ("keep-alive-idle", "coreKeepAliveIdle", &self.core_ka_idle_input),
+            (
+                "keep-alive-idle",
+                "coreKeepAliveIdle",
+                &self.core_ka_idle_input,
+            ),
             (
                 "keep-alive-interval",
                 "coreKeepAliveInterval",
@@ -206,16 +221,30 @@ impl SettingsPageView {
         set_opt_str(
             &mut opts,
             "bind-address",
-            self.core_bind_addr_input.read(cx).value().trim().to_string(),
+            self.core_bind_addr_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string(),
         );
-        let custom_repo = self.core_custom_repo_input.read(cx).value().trim().to_string();
+        let custom_repo = self
+            .core_custom_repo_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         let custom_prefix = self
             .core_custom_prefix_input
             .read(cx)
             .value()
             .trim()
             .to_string();
-        let custom_tag = self.core_custom_tag_input.read(cx).value().trim().to_string();
+        let custom_tag = self
+            .core_custom_tag_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         // Write normalized/clamped numeric values back so is_mihomo_dirty() immediately clears on save.
         self.mixed_port_input
             .update(cx, |i, cx| i.set_value(mp.to_string(), window, cx));
@@ -231,8 +260,9 @@ impl SettingsPageView {
         };
         self.core_http_port_input
             .update(cx, |i, cx| i.set_value(opt_num_str("port"), window, cx));
-        self.core_socks_port_input
-            .update(cx, |i, cx| i.set_value(opt_num_str("socks-port"), window, cx));
+        self.core_socks_port_input.update(cx, |i, cx| {
+            i.set_value(opt_num_str("socks-port"), window, cx)
+        });
         self.core_ka_idle_input.update(cx, |i, cx| {
             i.set_value(opt_num_str("keep-alive-idle"), window, cx)
         });
@@ -253,8 +283,7 @@ impl SettingsPageView {
             kernel_patch.insert("coreDownloadMirror".into(), json!(mir));
             kernel_patch.insert("subscriptionTimeoutSeconds".into(), json!(to));
             kernel_patch.insert("options".into(), json!(opts));
-            let mut source_changed =
-                cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir;
+            let mut source_changed = cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir;
             if active_ch == "custom" {
                 if cur_k["coreCustomRepo"].as_str().unwrap_or("") != custom_repo
                     || cur_k["coreCustomAssetPrefix"].as_str().unwrap_or("") != custom_prefix

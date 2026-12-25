@@ -15,8 +15,8 @@ mod rule_editor_ops;
 mod rule_editor_rows;
 
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
-    dialog_footer, dialog_header, dialog_title_block,
+    dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn, dialog_footer,
+    dialog_header, dialog_title_block, DialogBtnTone,
 };
 use crate::components::diff_viewer::DiffCache;
 use crate::components::toolbar::icon_btn;
@@ -26,15 +26,15 @@ use crate::components::{
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
-use crate::theme::{ActiveQzyriumPalette, mono_font};
+use crate::theme::{mono_font, ActiveQzyriumPalette};
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, InteractiveElement,
+    IntoElement, ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::{EditorState, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::settings::DEFAULT_SUBSCRIPTION_USER_AGENT;
 use serde_json::json;
 
@@ -165,8 +165,10 @@ impl ProfilesPageView {
         let info_ua_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_SUBSCRIPTION_USER_AGENT));
         let rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
-        let rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph.clone()));
-        let edit_rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));
+        let rule_payload_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph.clone()));
+        let edit_rule_payload_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));
         let rule_search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_ph));
         let sub = cx.observe(&state, |_, _, cx| cx.notify());
         let sub_rule_search = cx.subscribe(&rule_search_input, |_, _, event: &InputEvent, cx| {
@@ -190,24 +192,26 @@ impl ProfilesPageView {
             window,
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. })
-                    && this.state.read(cx).profiles_ui.rule_editor_profile_id.is_some()
+                    && this
+                        .state
+                        .read(cx)
+                        .profiles_ui
+                        .rule_editor_profile_id
+                        .is_some()
                     && !this.rule_yaml_mode
                 {
                     this.insert_new_visual_rule("top", window, cx);
                 }
             },
         );
-        let sub_add_url_enter = cx.subscribe(
-            &add_url_input,
-            |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. })
-                    && this.state.read(cx).profiles_ui.add_dialog_open
-                    && !this.add_mode_local
-                {
-                    this.submit_add_profile(cx);
-                }
-            },
-        );
+        let sub_add_url_enter = cx.subscribe(&add_url_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && this.state.read(cx).profiles_ui.add_dialog_open
+                && !this.add_mode_local
+            {
+                this.submit_add_profile(cx);
+            }
+        });
         let sub_info_name_enter = cx.subscribe_in(
             &info_name_input,
             window,
@@ -219,14 +223,12 @@ impl ProfilesPageView {
                 }
             },
         );
-        let sub_info_interval_change = cx.subscribe(
-            &info_interval_input,
-            |_, _, event: &InputEvent, cx| {
+        let sub_info_interval_change =
+            cx.subscribe(&info_interval_input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
-            },
-        );
+            });
 
         Self {
             state,
@@ -379,9 +381,11 @@ impl Render for ProfilesPageView {
                 if self.add_prefill_applied != *u {
                     self.add_prefill_applied = u.clone();
                     self.add_mode_local = false;
-                    self.add_url_input.update(cx, |inp, cx| inp.set_value(u.clone(), window, cx));
+                    self.add_url_input
+                        .update(cx, |inp, cx| inp.set_value(u.clone(), window, cx));
                     if let Some(ref n) = prefill_name {
-                        self.add_name_input.update(cx, |inp, cx| inp.set_value(n.clone(), window, cx));
+                        self.add_name_input
+                            .update(cx, |inp, cx| inp.set_value(n.clone(), window, cx));
                     }
                 }
             }
@@ -392,9 +396,12 @@ impl Render for ProfilesPageView {
             self.add_send_hwid = false;
             self.add_update_via_proxy = false;
             self.add_prefill_applied.clear();
-            self.add_name_input.update(cx, |inp, cx| inp.set_value("", window, cx));
-            self.add_url_input.update(cx, |inp, cx| inp.set_value("", window, cx));
-            self.add_yaml_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.add_name_input
+                .update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.add_url_input
+                .update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.add_yaml_input
+                .update(cx, |inp, cx| inp.set_value("", window, cx));
         }
 
         // Reset ProfileEditorDialog state when switching profiles or closing
@@ -416,14 +423,19 @@ impl Render for ProfilesPageView {
             self.rule_target_idx = 0;
             self.rule_no_resolve = false;
             self.rule_src = false;
-            self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
-            self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
-            self.rule_search_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.rule_payload_input
+                .update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.edit_rule_payload_input
+                .update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.rule_search_input
+                .update(cx, |inp, cx| inp.set_value("", window, cx));
             if rule_editor_id.is_none() {
                 self.rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
             }
         }
-        if !cx.has_active_drag() && (self.rule_drag_source_idx.is_some() || self.rule_drag_scroll_speed != 0.0) {
+        if !cx.has_active_drag()
+            && (self.rule_drag_source_idx.is_some() || self.rule_drag_scroll_speed != 0.0)
+        {
             self.rule_drag_source_idx = None;
             self.rule_drag_scroll_speed = 0.0;
         }
@@ -447,17 +459,20 @@ impl Render for ProfilesPageView {
             self.file_editor_synced_rev = self.file_editor_dirty_rev.wrapping_sub(1);
             if editor_id.is_some() {
                 let content = self.state.read(cx).profiles_ui.editor_original.clone();
-                self.file_editor_input.update(cx, |inp, cx| inp.set_value(content, window, cx));
+                self.file_editor_input
+                    .update(cx, |inp, cx| inp.set_value(content, window, cx));
                 self.file_editor_snapshot = self.file_editor_input.read(cx).value().to_string();
             } else {
                 // Drop the closed document, including its undo history.
                 self.file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
-                self.file_editor_input_sub =
-                    cx.subscribe(&self.file_editor_input, |this, _, event: &InputEvent, _cx| {
+                self.file_editor_input_sub = cx.subscribe(
+                    &self.file_editor_input,
+                    |this, _, event: &InputEvent, _cx| {
                         if matches!(event, InputEvent::Change) {
                             this.file_editor_dirty_rev = this.file_editor_dirty_rev.wrapping_add(1);
                         }
-                    });
+                    },
+                );
                 self.file_editor_snapshot.clear();
                 self.file_diff_cache.clear();
             }
@@ -476,7 +491,8 @@ impl Render for ProfilesPageView {
             self.info_loaded_id = info_id.clone();
             if let Some(ref pid) = info_id {
                 if let Some(prof) = items.iter().find(|x| x.id == *pid) {
-                    self.info_name_input.update(cx, |inp, cx| inp.set_value(prof.name.clone(), window, cx));
+                    self.info_name_input
+                        .update(cx, |inp, cx| inp.set_value(prof.name.clone(), window, cx));
                     self.info_url_input.update(cx, |inp, cx| {
                         inp.set_value(prof.url.clone().unwrap_or_default(), window, cx)
                     });
@@ -544,7 +560,11 @@ impl Render for ProfilesPageView {
                                 icon_btn(
                                     &p,
                                     "profiles-view-toggle",
-                                    if is_cards { "layout-list" } else { "layout-grid" },
+                                    if is_cards {
+                                        "layout-list"
+                                    } else {
+                                        "layout-grid"
+                                    },
                                     32.0,
                                 )
                                 .tooltip(app_tooltip(if is_cards {
@@ -705,7 +725,12 @@ impl Render for ProfilesPageView {
                     .find(|x| x.id == id)
                     .map(|x| x.name.clone())
                     .unwrap_or_default();
-                el.child(render_delete_dialog(self.state.clone(), id, target_name, cx))
+                el.child(render_delete_dialog(
+                    self.state.clone(),
+                    id,
+                    target_name,
+                    cx,
+                ))
             })
             .when_some(editor_id, |el, id| {
                 el.child(self.render_file_editor_dialog(id, window, cx))
@@ -759,16 +784,13 @@ fn render_delete_dialog(
                     st_close.update(cx, |s, cx| s.close_active_modal(cx));
                 }),
             ))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted_foreground)
-                    .child(crate::components::flag_text_wrap(&format!(
-                        "{} ({})",
-                        cx.t("profiles", "areYouSureYouWantToDeleteThisProfile"),
-                        name
-                    ))),
-            )
+            .child(div().text_xs().text_color(p.muted_foreground).child(
+                crate::components::flag_text_wrap(&format!(
+                    "{} ({})",
+                    cx.t("profiles", "areYouSureYouWantToDeleteThisProfile"),
+                    name
+                )),
+            ))
             .child(dialog_footer(
                 None,
                 [

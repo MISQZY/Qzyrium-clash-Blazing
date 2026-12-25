@@ -19,9 +19,8 @@ use serde_json::Value;
 
 #[test]
 fn test_bridge_subscription_conversion() {
-    let result =
-        bridge_convert_subscription("ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@1.1.1.1:8388#Node1")
-            .expect("valid ss URI");
+    let result = bridge_convert_subscription("ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@1.1.1.1:8388#Node1")
+        .expect("valid ss URI");
     assert!(result.contains("proxies:"));
     assert!(result.contains("Node1"));
 }
@@ -160,7 +159,10 @@ fn test_mobile_rule_editor_and_error_reporting_bridge() {
     ))
     .unwrap();
     assert_eq!(bad_custom["ok"], false);
-    assert!(bad_custom["error"].as_str().unwrap().contains("customRules"));
+    assert!(bad_custom["error"]
+        .as_str()
+        .unwrap()
+        .contains("customRules"));
 
     // Checked build_config reports YAML/rule errors explicitly
     let bad_cfg: Value =
@@ -213,9 +215,11 @@ fn test_mobile_rule_editor_and_error_reporting_bridge() {
 #[test]
 fn test_bridge_themes_service_check_globe_and_backups() {
     let tpl_str = bridge_sample_theme_template();
-    let val_json: Value = serde_json::from_str(&bridge_validate_custom_theme(&tpl_str)
-        .map(|s| format!(r#"{{"ok":true,"theme":{s}}}"#))
-        .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":{e:?}}}"#)))
+    let val_json: Value = serde_json::from_str(
+        &bridge_validate_custom_theme(&tpl_str)
+            .map(|s| format!(r#"{{"ok":true,"theme":{s}}}"#))
+            .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":{e:?}}}"#)),
+    )
     .unwrap();
     assert_eq!(val_json["ok"], true);
 
@@ -272,11 +276,14 @@ fn test_bridge_unified_error_palette_and_remote_validation() {
     let pal_routes = pal_json["palette"]["globeRoutes"].as_array().unwrap();
     assert!(pal_routes.len() >= 6 && pal_routes.len() < 12);
     let raw_green = qzyrium_core::themes::palette::globe_route_color(0, true).to_argb_u32();
-    assert!(!pal_routes.iter().any(|v| v.as_u64() == Some(raw_green as u64)));
+    assert!(!pal_routes
+        .iter()
+        .any(|v| v.as_u64() == Some(raw_green as u64)));
 
-    let set_json: Value =
-        serde_json::from_str(&bridge_sanitize_settings_json(r#"{"kernel":{"mixedPort":7897}}"#))
-            .unwrap();
+    let set_json: Value = serde_json::from_str(&bridge_sanitize_settings_json(
+        r#"{"kernel":{"mixedPort":7897}}"#,
+    ))
+    .unwrap();
     assert_eq!(set_json["ok"], true);
     assert_eq!(set_json["settings"]["kernel"]["mixedPort"], 7897);
 

@@ -104,7 +104,11 @@ impl<T: JsonPack> JsonPackStore<T> {
 
     pub fn import_from_json(&self, raw_json: &str) -> Result<T> {
         if raw_json.len() > T::MAX_BYTES {
-            bail!("{} JSON exceeds {} size limit", T::KIND_LABEL, T::LIMIT_LABEL);
+            bail!(
+                "{} JSON exceeds {} size limit",
+                T::KIND_LABEL,
+                T::LIMIT_LABEL
+            );
         }
         let pack: T = serde_json::from_str(raw_json)
             .with_context(|| format!("Invalid {} JSON", T::KIND_LABEL.to_ascii_lowercase()))?;

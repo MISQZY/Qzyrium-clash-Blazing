@@ -32,7 +32,6 @@ fn compute_session_watcher_mode(s: &qzyrium_gpui::AppState) -> SessionWatcherMod
     }
 }
 
-
 pub(super) fn spawn_session_and_sleep_watcher(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
     tokio_handle: tokio::runtime::Handle,
@@ -174,9 +173,7 @@ pub(super) fn spawn_session_and_sleep_watcher(
             #[cfg(not(windows))]
             let woke_from_sleep = {
                 let now_wall = std::time::SystemTime::now();
-                let wall_dt = now_wall
-                    .duration_since(last_wall)
-                    .unwrap_or(interval);
+                let wall_dt = now_wall.duration_since(last_wall).unwrap_or(interval);
                 let mono_dt = last_mono.elapsed();
                 last_wall = now_wall;
                 last_mono = Instant::now();
@@ -256,7 +253,6 @@ pub(super) fn spawn_session_and_sleep_watcher(
     .detach();
 }
 
-
 fn compute_auto_release_secs(
     s: &qzyrium_gpui::AppState,
     main_window_alive: &AtomicBool,
@@ -274,7 +270,6 @@ fn compute_auto_release_secs(
         None
     }
 }
-
 
 pub(super) fn spawn_window_auto_release(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,

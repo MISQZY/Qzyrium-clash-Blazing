@@ -533,7 +533,9 @@ mod tests {
         let is_json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).is_ok();
 
         // Simulate read_checked recovering from .bak while primary stayed corrupt (e.g. failed repair)
-        let recovered = read_checked(&target, |s| serde_json::from_str::<serde_json::Value>(s).ok());
+        let recovered = read_checked(&target, |s| {
+            serde_json::from_str::<serde_json::Value>(s).ok()
+        });
         assert_eq!(recovered.unwrap()["good"], 1);
         // Re-corrupt primary to simulate failed repair write
         fs::write(&target, b"{corrupt").unwrap();

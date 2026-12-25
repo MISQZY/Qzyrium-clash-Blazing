@@ -9,10 +9,7 @@ fn compile_proxy_filter(pattern: Option<&str>) -> Option<regex::Regex> {
     if raw.is_empty() || raw.len() > 500 {
         return None;
     }
-    RegexBuilder::new(raw)
-        .size_limit(256 * 1024)
-        .build()
-        .ok()
+    RegexBuilder::new(raw).size_limit(256 * 1024).build().ok()
 }
 
 fn builtin_outbound_type(name: &str) -> &'static str {
@@ -172,10 +169,7 @@ fn build_proxy_group(
     if let Some(explicit) = g.get("proxies").and_then(|v| v.as_array()) {
         for item in explicit {
             if let Some(cname) = item.as_str() {
-                if cname != name
-                    && available.contains(cname)
-                    && seen.insert(cname.to_string())
-                {
+                if cname != name && available.contains(cname) && seen.insert(cname.to_string()) {
                     all.push(cname.to_string());
                 }
             }
@@ -281,7 +275,8 @@ pub fn parse_offline_proxies(
     if let Some(arr) = root_obj.get("proxies").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(obj) = item.as_object() {
-                if let Some(name) = insert_proxy_node(&mut nodes_map, &mut real_names, obj, "", "") {
+                if let Some(name) = insert_proxy_node(&mut nodes_map, &mut real_names, obj, "", "")
+                {
                     inline_names.push(name);
                 }
             }
@@ -416,7 +411,9 @@ mod tests {
             let _ = writeln!(&mut yaml, "  - DOMAIN,s{i}.example,DIRECT");
         }
         let (groups, nodes) = parse_offline_proxies(&yaml, Path::new(""), &HashMap::new());
-        assert!(groups.iter().any(|g| g.name == "PROXY" && g.all == ["EU-1"]));
+        assert!(groups
+            .iter()
+            .any(|g| g.name == "PROXY" && g.all == ["EU-1"]));
         assert!(nodes.iter().any(|n| n.name == "EU-1"));
     }
 }

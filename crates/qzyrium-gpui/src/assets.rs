@@ -15,15 +15,25 @@ pub struct EmbeddedAssets;
 /// Flag glyphs must work on Windows even before a proxy is available.
 pub fn bundled_flag(emoji: &str) -> Option<&'static str> {
     static FLAGS: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(|| {
-        EmbeddedAssets::iter().filter_map(|path| {
-            let id = path.strip_prefix("flags/")?.strip_suffix(".svg")?.to_owned();
-            Some((id, path.into_owned()))
-        }).collect()
+        EmbeddedAssets::iter()
+            .filter_map(|path| {
+                let id = path
+                    .strip_prefix("flags/")?
+                    .strip_suffix(".svg")?
+                    .to_owned();
+                Some((id, path.into_owned()))
+            })
+            .collect()
     });
-    if !matches!(emoji.chars().next(), Some('\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3f3}' | '\u{1f3f4}')) {
+    if !matches!(
+        emoji.chars().next(),
+        Some('\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3f3}' | '\u{1f3f4}')
+    ) {
         return None;
     }
-    FLAGS.get(&qzyrium_core::converter::emoji_hex_id(emoji)).map(String::as_str)
+    FLAGS
+        .get(&qzyrium_core::converter::emoji_hex_id(emoji))
+        .map(String::as_str)
 }
 
 /// Combined asset source serving Qzyrium's embedded assets (fonts, brand PNG, icons, flags, locales),
@@ -104,7 +114,11 @@ fn flag_assets_are_available_offline() {
     for code in ["DE", "NL", "RU", "US", "JP", "EU", "UN"] {
         let flag = qzyrium_core::converter::country_flag(code).unwrap();
         let path = bundled_flag(&flag).unwrap();
-        assert!(QzyriumAssets.load(path).unwrap().unwrap().starts_with(b"<svg"));
+        assert!(QzyriumAssets
+            .load(path)
+            .unwrap()
+            .unwrap()
+            .starts_with(b"<svg"));
     }
     assert!(bundled_flag("\u{1f1e6}").is_none());
 }

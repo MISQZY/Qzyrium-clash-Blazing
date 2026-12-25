@@ -1,23 +1,23 @@
 use super::RulesPageView;
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
-    dialog_footer, dialog_header, dialog_title_block,
+    dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn, dialog_footer,
+    dialog_header, dialog_title_block, DialogBtnTone,
 };
-use crate::components::form::{SelectConfig, emoji_select_pairs};
+use crate::components::form::{emoji_select_pairs, SelectConfig};
 use crate::components::{
     app_tooltip, badge_pill_el, lucide_icon, modal_backdrop, proxy_target_colors,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use crate::i18n::ActiveI18n;
-use crate::state::ToastKind;
 use crate::state::rules::validate_rule_pair;
+use crate::state::ToastKind;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, Div, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::Input;
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use std::collections::BTreeSet;
 
 impl RulesPageView {
@@ -56,9 +56,11 @@ impl RulesPageView {
                 .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
             return;
         }
-        if !self.split_entries.iter().any(|e| {
-            e.rule_type == rt && e.payload.eq_ignore_ascii_case(&val)
-        }) {
+        if !self
+            .split_entries
+            .iter()
+            .any(|e| e.rule_type == rt && e.payload.eq_ignore_ascii_case(&val))
+        {
             self.split_entries
                 .push(crate::state::rules::SplitTunnelEntry {
                     id: None,
@@ -332,15 +334,12 @@ impl RulesPageView {
             .flex_col()
             .gap(px(6.0))
             .when(entries.is_empty(), |c| {
-                c.items_center()
-                    .justify_center()
-                    .py(px(24.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.muted_foreground)
-                            .child(cx.t("rules", "noConfiguredApps")),
-                    )
+                c.items_center().justify_center().py(px(24.0)).child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted_foreground)
+                        .child(cx.t("rules", "noConfiguredApps")),
+                )
             })
             .children(entries.into_iter().enumerate().map(|(idx, entry)| {
                 let rt = entry.rule_type;

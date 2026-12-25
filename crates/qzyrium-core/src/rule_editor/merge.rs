@@ -518,7 +518,11 @@ rules:
         normalize_moved_flags(&mut rules, &base);
 
         let overrides = to_custom_rules(&rules);
-        assert_eq!(overrides.len(), 1, "only one override is needed for a single swap");
+        assert_eq!(
+            overrides.len(),
+            1,
+            "only one override is needed for a single swap"
+        );
         let merged = merge_rule_overrides(&base, &overrides);
         assert_eq!(rendered_seq(&merged), rendered_seq(&rules));
     }
@@ -558,7 +562,11 @@ rules:
     fn linear_merge_handles_large_positioned_and_bottom_and_oob_offsets() {
         let mut base = Vec::with_capacity(10_000);
         for i in 0..10_000 {
-            let mut item = parse_rule_string_with_id(&format!("DOMAIN,b{i}.example,DIRECT"), false, format!("b{i}"));
+            let mut item = parse_rule_string_with_id(
+                &format!("DOMAIN,b{i}.example,DIRECT"),
+                false,
+                format!("b{i}"),
+            );
             item.source_rule = Some(format!("DOMAIN,b{i}.example,DIRECT"));
             item.source_occurrence = Some(0);
             base.push(item);

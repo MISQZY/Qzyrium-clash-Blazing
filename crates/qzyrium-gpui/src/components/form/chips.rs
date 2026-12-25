@@ -4,8 +4,8 @@ use crate::components::{
 };
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, ClickEvent, Div, ElementId, InteractiveElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, ClickEvent, Div, ElementId, InteractiveElement,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::StyledExt as _;
 use std::rc::Rc;

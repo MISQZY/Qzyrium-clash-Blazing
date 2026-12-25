@@ -106,9 +106,7 @@ pub(super) fn set_auto_start_windows(enabled: bool, as_admin: bool, silent: bool
         .output()
         .is_ok_and(|o| o.status.success());
     if task_still_exists && !del_out.is_ok_and(|o| o.status.success()) {
-        bail!(
-            "Administrator privileges are required to remove the existing elevated startup task"
-        );
+        bail!("Administrator privileges are required to remove the existing elevated startup task");
     }
 
     if !enabled {

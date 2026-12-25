@@ -3,12 +3,12 @@
 //! scoped ProvidersDialog, and 2-tab GeoCheck + Custom Endpoints ServiceCheckDialog.
 
 mod carousel;
+#[cfg(test)]
+mod carousel_seam_tests;
 mod group_section;
 mod node_card;
 mod providers_dialog;
 mod render;
-#[cfg(test)]
-mod carousel_seam_tests;
 mod service_check_dialog;
 
 pub use providers_dialog::render_providers_dialog;
@@ -22,17 +22,17 @@ use crate::components::{
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, ProxySortMode};
-use qzyrium_core::VpnMode;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Context, Div, Entity, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
-    prelude::FluentBuilder as _, px,
+    div, list, prelude::FluentBuilder as _, px, Context, Div, Entity, InteractiveElement,
+    IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement as _;
-use group_section::{ProxyListRenderCtx, ProxyListRow, render_proxy_list_row};
+use gpui_component::StyledExt;
+use group_section::{render_proxy_list_row, ProxyListRenderCtx, ProxyListRow};
+use qzyrium_core::VpnMode;
 use service_check_dialog::render_service_check_dialog;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -329,10 +329,12 @@ impl ProxiesPageView {
 
         let mut layout = Vec::with_capacity(cache.group_nodes.len());
         self.expansion.retain(|name, _| {
-            cache
-                .visible_group_indices
-                .iter()
-                .any(|&idx| s.proxies_ui.groups.get(idx).is_some_and(|g| &g.name == name))
+            cache.visible_group_indices.iter().any(|&idx| {
+                s.proxies_ui
+                    .groups
+                    .get(idx)
+                    .is_some_and(|g| &g.name == name)
+            })
         });
         let mut animating = false;
         let mut rows: Vec<ProxyListRow> = Vec::with_capacity(cache.group_nodes.len() * 4);
@@ -576,9 +578,8 @@ impl ProxiesPageView {
                             .when(running && has_groups && !testing_all, |b| {
                                 let hover_bg = crate::components::tonal_control_hover_bg(&p);
                                 let active_bg = crate::components::tonal_control_active_bg(&p);
-                                b.hover(move |st| st.bg(hover_bg)).active(move |st| {
-                                    st.bg(active_bg)
-                                })
+                                b.hover(move |st| st.bg(hover_bg))
+                                    .active(move |st| st.bg(active_bg))
                             })
                             .on_click(move |_, _, cx| {
                                 if !running || !has_groups {
@@ -650,14 +651,12 @@ impl ProxiesPageView {
                             ],
                         ),
                     )
-                    .on_click(
-                        move |_, _, cx| {
-                            st_sort.update(cx, |s, cx| {
-                                s.proxies_ui.sort_mode = s.proxies_ui.sort_mode.next();
-                                cx.notify();
-                            });
-                        },
-                    ),
+                    .on_click(move |_, _, cx| {
+                        st_sort.update(cx, |s, cx| {
+                            s.proxies_ui.sort_mode = s.proxies_ui.sort_mode.next();
+                            cx.notify();
+                        });
+                    }),
                 )
                 .child(
                     toolbar_btn_el(
@@ -787,4 +786,3 @@ impl ProxiesPageView {
         ))
     }
 }
-

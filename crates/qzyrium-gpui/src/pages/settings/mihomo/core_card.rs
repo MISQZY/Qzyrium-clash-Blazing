@@ -1,16 +1,16 @@
-use super::super::{SettingsPageView, format_core_channel_label};
+use super::super::{format_core_channel_label, SettingsPageView};
 use crate::components::form::{
     setting_input_row, setting_row, settings_select_disabled, warning_banner,
 };
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, lucide_icon, spinning_icon, stable_label, surface_card,
+    app_tooltip, badge_pill, lucide_icon, spinning_icon, stable_label, surface_card, BadgeTone,
 };
 use crate::i18n::ActiveI18n;
-use crate::state::{CoreState, ToastKind, normalized_core_channel};
-use crate::theme::{QzyriumPalette, mix_hsla, mono_font};
+use crate::state::{normalized_core_channel, CoreState, ToastKind};
+use crate::theme::{mix_hsla, mono_font, QzyriumPalette};
 use gpui::{
-    App, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Context, Div, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled,
 };
 use gpui_component::StyledExt;
 use serde_json::json;
@@ -58,14 +58,15 @@ impl SettingsPageView {
         });
 
         // CoreVersionSection Card
-        surface_card(&p, 16.0, 10.0).child(self.render_core_source_header(
-            &p,
-            &channel,
-            checking,
-            core_actions_busy,
-            window_active,
-            cx,
-        ))
+        surface_card(&p, 16.0, 10.0)
+            .child(self.render_core_source_header(
+                &p,
+                &channel,
+                checking,
+                core_actions_busy,
+                window_active,
+                cx,
+            ))
             // Setting rows for Core Type + Variant (aligned with all other settings rows)
             .child(
                 div()
@@ -301,11 +302,7 @@ impl SettingsPageView {
                                                     Some(&tag),
                                                 )
                                             {
-                                                s.push_toast(
-                                                    err.to_string(),
-                                                    ToastKind::Error,
-                                                    cx,
-                                                );
+                                                s.push_toast(err.to_string(), ToastKind::Error, cx);
                                                 return;
                                             }
                                             s.invalidate_core_update_check();
@@ -363,8 +360,7 @@ impl SettingsPageView {
                             })
                             .on_click(move |_, _, cx| {
                                 if !core_actions_busy {
-                                    st_imp_bin
-                                        .update(cx, |s, cx| s.import_local_core_binary(cx));
+                                    st_imp_bin.update(cx, |s, cx| s.import_local_core_binary(cx));
                                 }
                             })
                             .child(lucide_icon("upload", px(13.0), p.muted_foreground))
@@ -560,24 +556,23 @@ impl SettingsPageView {
                             .text_xs()
                             .font_family(mono_font(cx))
                             .text_color(p.muted_foreground)
-                            .child(div().min_w(px(0.0)).max_w_full().child(format!(
-                                "mixed-port: {} ({})",
-                                eff.mixed_port, mp_src_lbl
-                            )))
                             .child(
-                                div()
-                                    .min_w(px(0.0))
-                                    .max_w_full()
-                                    .child(format!(
-                                        "· {}: {}",
-                                        cx.t("networksettings", "coreControllerLabel"),
-                                        eff.controller_port
-                                    )),
+                                div().min_w(px(0.0)).max_w_full().child(format!(
+                                    "mixed-port: {} ({})",
+                                    eff.mixed_port, mp_src_lbl
+                                )),
                             )
                             .child(div().min_w(px(0.0)).max_w_full().child(format!(
-                                "· log-level: {} ({})",
-                                eff.log_level, ll_src_lbl
-                            ))),
+                                "· {}: {}",
+                                cx.t("networksettings", "coreControllerLabel"),
+                                eff.controller_port
+                            )))
+                            .child(
+                                div().min_w(px(0.0)).max_w_full().child(format!(
+                                    "· log-level: {} ({})",
+                                    eff.log_level, ll_src_lbl
+                                )),
+                            ),
                     ),
             )
             .child(
@@ -593,9 +588,7 @@ impl SettingsPageView {
                     .whitespace_nowrap()
                     .text_color(p.primary)
                     .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        st_prev.update(cx, |s, cx| s.open_config_preview(cx))
-                    })
+                    .on_click(move |_, _, cx| st_prev.update(cx, |s, cx| s.open_config_preview(cx)))
                     .child(cx.t("networksettings", "configPreviewTitle")),
             )
     }

@@ -7,14 +7,20 @@ use crate::components::{
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, AnyElement, App, ClickEvent, Div, ElementId, Entity,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Stateful, StatefulInteractiveElement,
+    Styled, Window,
 };
 use gpui_component::StyledExt as _;
 
 /// Clean modal dialog card matching Android `QzyriumModalDialog`.
-pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, gap: Pixels) -> Div {
+pub fn dialog_card(
+    p: &QzyriumPalette,
+    width: Pixels,
+    radius: f32,
+    pad: Pixels,
+    gap: Pixels,
+) -> Div {
     let r = radius.max(14.0);
     div()
         .w(width)
@@ -124,10 +130,7 @@ pub fn dialog_title_block(
 }
 
 /// Standard modal footer row with optional left slot and right-aligned action buttons.
-pub fn dialog_footer(
-    left: Option<AnyElement>,
-    right: impl IntoIterator<Item = AnyElement>,
-) -> Div {
+pub fn dialog_footer(left: Option<AnyElement>, right: impl IntoIterator<Item = AnyElement>) -> Div {
     let has_left = left.is_some();
     div()
         .w_full()

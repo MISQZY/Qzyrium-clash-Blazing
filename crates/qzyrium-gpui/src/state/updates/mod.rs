@@ -7,11 +7,11 @@ use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::geo::LocalGeoIp;
 use qzyrium_core::updater::{
-    DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
     check_core_release_for_source_with_proxy, download_geo_file_with_proxy,
-    resolve_core_source_from_settings,
+    resolve_core_source_from_settings, DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL,
+    DEFAULT_GEO_GEOSITE_URL,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,10 +32,7 @@ fn spawn_progress_listener(
     cx.spawn(async move |this, cx| {
         while prog_rx.changed().await.is_ok() {
             let pct = *prog_rx.borrow();
-            if this
-                .update(cx, |s, cx| on_progress(s, pct, cx))
-                .is_err()
-            {
+            if this.update(cx, |s, cx| on_progress(s, pct, cx)).is_err() {
                 break;
             }
         }
@@ -101,8 +98,11 @@ impl AppState {
                     }
                     Err(e) => {
                         let localized = Self::localize_error(&e, cx);
-                        let msg =
-                            format!("{} ({})", cx.t("networksettings", "geoUpdateFailed"), localized);
+                        let msg = format!(
+                            "{} ({})",
+                            cx.t("networksettings", "geoUpdateFailed"),
+                            localized
+                        );
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
                 }

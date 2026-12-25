@@ -3,10 +3,9 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    AnimationExt as _, App, BorderStyle, Bounds, ContentMask, Corners, Edges, Entity, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::FluentBuilder as _,
-    px, quad, size,
+    canvas, div, point, prelude::FluentBuilder as _, px, quad, size, AnimationExt as _, App,
+    BorderStyle, Bounds, ContentMask, Corners, Edges, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::StyledExt;
 
@@ -98,12 +97,16 @@ pub fn render_toasts(
         16.0
     };
     let right_offset = if sidebar_pos == crate::state::SidebarPosition::Right {
-        if sidebar_open { 272.0 } else { 80.0 }
+        if sidebar_open {
+            272.0
+        } else {
+            80.0
+        }
     } else {
         16.0
     };
-    let max_stack_h = (f32::from(window.viewport_size().height) - 37.0 - bottom_offset - 16.0)
-        .max(180.0);
+    let max_stack_h =
+        (f32::from(window.viewport_size().height) - 37.0 - bottom_offset - 16.0).max(180.0);
 
     div()
         .absolute()
@@ -240,24 +243,24 @@ pub fn render_toasts(
                                 ))
                                 .into_any_element()
                         } else {
-                        bar_wrap
-                            .with_animation(
-                                SharedString::from(format!("toast-bar-{tid}-{bar_epoch}")),
-                                gpui::Animation::new(std::time::Duration::from_millis(
-                                    bar_remaining_ms.max(1),
-                                )),
-                                move |el, t| {
-                                    let frac = (start_frac * (1.0 - t)).clamp(0.0, 1.0);
-                                    el.child(render_toast_countdown_canvas(
-                                        frac,
-                                        track_color,
-                                        fill_color,
-                                        card_bg,
-                                    ))
-                                },
-                            )
-                            .into_any_element()
-                    };
+                            bar_wrap
+                                .with_animation(
+                                    SharedString::from(format!("toast-bar-{tid}-{bar_epoch}")),
+                                    gpui::Animation::new(std::time::Duration::from_millis(
+                                        bar_remaining_ms.max(1),
+                                    )),
+                                    move |el, t| {
+                                        let frac = (start_frac * (1.0 - t)).clamp(0.0, 1.0);
+                                        el.child(render_toast_countdown_canvas(
+                                            frac,
+                                            track_color,
+                                            fill_color,
+                                            card_bg,
+                                        ))
+                                    },
+                                )
+                                .into_any_element()
+                        };
                     card.child(bar_el)
                 })
                 .child(
@@ -352,96 +355,99 @@ pub fn render_toasts(
                         card
                     }
                 })
-                .when(details.is_some() || admin_btn.is_some() || show_copy, |card| {
-                    let copy_payload = match &details {
-                        Some(det) if det != &message => format!("{}\n\n{}", message, det),
-                        _ => message.clone(),
-                    };
-                    card.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
-                            .when(details.is_some(), |row| {
-                                row.child(
-                                    div()
-                                        .id(("toast-toggle-details", tid as usize))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .text_size(px(11.0))
-                                        .font_semibold()
-                                        .text_color(if toast.details_expanded {
-                                            p.muted_foreground
-                                        } else {
-                                            p.primary
-                                        })
-                                        .cursor_pointer()
-                                        .hover(move |s| s.text_color(p.foreground))
-                                        .on_click(move |_, _, cx| {
-                                            entity_details.update(cx, |s, cx| {
-                                                s.toggle_toast_details(tid, cx)
-                                            });
-                                        })
-                                        .child(details_label)
-                                        .child(lucide_icon(
-                                            if toast.details_expanded {
-                                                "chevron-up"
-                                            } else {
-                                                "chevron-down"
-                                            },
-                                            px(12.0),
-                                            if toast.details_expanded {
+                .when(
+                    details.is_some() || admin_btn.is_some() || show_copy,
+                    |card| {
+                        let copy_payload = match &details {
+                            Some(det) if det != &message => format!("{}\n\n{}", message, det),
+                            _ => message.clone(),
+                        };
+                        card.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(details.is_some(), |row| {
+                                    row.child(
+                                        div()
+                                            .id(("toast-toggle-details", tid as usize))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .text_size(px(11.0))
+                                            .font_semibold()
+                                            .text_color(if toast.details_expanded {
                                                 p.muted_foreground
                                             } else {
                                                 p.primary
-                                            },
-                                        )),
-                                )
-                            })
-                            .when(show_copy, |row| {
-                                let copy_key_c = toast_copy_key.clone();
-                                row.child(
-                                    div()
-                                        .id(("toast-copy", tid as usize))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .text_size(px(11.0))
-                                        .font_medium()
-                                        .text_color(if is_toast_copied {
-                                            p.success
-                                        } else {
-                                            p.muted_foreground
-                                        })
-                                        .cursor_pointer()
-                                        .hover(move |s| s.text_color(p.foreground))
-                                        .on_click(move |_, _, cx| {
-                                            let copied_msg = cx.t("logs", "copied");
-                                            copy_with_feedback(
-                                                &entity_copy,
-                                                copy_key_c.clone(),
-                                                copy_payload.clone(),
-                                                copied_msg,
-                                                cx,
-                                            );
-                                        })
-                                        .child(lucide_icon(
-                                            if is_toast_copied { "check" } else { "copy" },
-                                            px(11.0),
-                                            if is_toast_copied {
+                                            })
+                                            .cursor_pointer()
+                                            .hover(move |s| s.text_color(p.foreground))
+                                            .on_click(move |_, _, cx| {
+                                                entity_details.update(cx, |s, cx| {
+                                                    s.toggle_toast_details(tid, cx)
+                                                });
+                                            })
+                                            .child(details_label)
+                                            .child(lucide_icon(
+                                                if toast.details_expanded {
+                                                    "chevron-up"
+                                                } else {
+                                                    "chevron-down"
+                                                },
+                                                px(12.0),
+                                                if toast.details_expanded {
+                                                    p.muted_foreground
+                                                } else {
+                                                    p.primary
+                                                },
+                                            )),
+                                    )
+                                })
+                                .when(show_copy, |row| {
+                                    let copy_key_c = toast_copy_key.clone();
+                                    row.child(
+                                        div()
+                                            .id(("toast-copy", tid as usize))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .text_size(px(11.0))
+                                            .font_medium()
+                                            .text_color(if is_toast_copied {
                                                 p.success
                                             } else {
                                                 p.muted_foreground
-                                            },
-                                        ))
-                                        .child(copy_label),
-                                )
-                            })
-                            .when_some(admin_btn, |row, btn| row.child(btn)),
-                    )
-                });
+                                            })
+                                            .cursor_pointer()
+                                            .hover(move |s| s.text_color(p.foreground))
+                                            .on_click(move |_, _, cx| {
+                                                let copied_msg = cx.t("logs", "copied");
+                                                copy_with_feedback(
+                                                    &entity_copy,
+                                                    copy_key_c.clone(),
+                                                    copy_payload.clone(),
+                                                    copied_msg,
+                                                    cx,
+                                                );
+                                            })
+                                            .child(lucide_icon(
+                                                if is_toast_copied { "check" } else { "copy" },
+                                                px(11.0),
+                                                if is_toast_copied {
+                                                    p.success
+                                                } else {
+                                                    p.muted_foreground
+                                                },
+                                            ))
+                                            .child(copy_label),
+                                    )
+                                })
+                                .when_some(admin_btn, |row, btn| row.child(btn)),
+                        )
+                    },
+                );
             if super::reduced_motion() || !window.is_window_active() {
                 return card.into_any_element();
             }

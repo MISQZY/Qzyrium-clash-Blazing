@@ -120,9 +120,7 @@ fn build_tray_popup_view(
     let on_close: tray_popup::ClosePopupCallback = Arc::new(move |_window, _cx| {
         let _ = tx_close.send(UiWindowCmd::HidePopup);
     });
-    cx.new(|cx| {
-        tray_popup::TrayPopupView::new(state, shutting_down, on_open, on_close, window, cx)
-    })
+    cx.new(|cx| tray_popup::TrayPopupView::new(state, shutting_down, on_open, on_close, window, cx))
 }
 
 pub(super) fn open_tray_popup(
@@ -302,16 +300,12 @@ pub(super) fn spawn_popup_watchers(
     }
 
     // Refresh ONLY the popup view at 1Hz, and skip repaint when speed/delay are unchanged.
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_secs(1))
-                .await;
-            if gen_watch.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
-                break;
-            }
-            popup_view.update(cx, |view, cx| view.refresh_if_changed(cx));
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        if gen_watch.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+            break;
         }
+        popup_view.update(cx, |view, cx| view.refresh_if_changed(cx));
     })
     .detach();
 }

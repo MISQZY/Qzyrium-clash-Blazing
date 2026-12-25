@@ -15,7 +15,9 @@ const MAX_ORIGIN_JSON_BYTES: usize = 256 * 1024;
 
 async fn fetch_json_capped(client: &Client, url: &str) -> Option<Value> {
     let resp = client.get(url).send().await.ok()?;
-    let bytes = read_response_capped(resp, MAX_ORIGIN_JSON_BYTES).await.ok()?;
+    let bytes = read_response_capped(resp, MAX_ORIGIN_JSON_BYTES)
+        .await
+        .ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -102,16 +104,12 @@ fn is_non_tunnel_outbound(name: &str) -> bool {
         )
 }
 
-fn is_tunnel_node(
-    name: &str,
-    groups: &[ProxyGroup],
-    nodes: &HashMap<String, ProxyNode>,
-) -> bool {
+fn is_tunnel_node(name: &str, groups: &[ProxyGroup], nodes: &HashMap<String, ProxyNode>) -> bool {
     !is_non_tunnel_outbound(name)
         && !groups.iter().any(|g| g.name == name)
-        && !nodes
-            .get(name)
-            .is_some_and(|node| !node.node_type.is_empty() && is_non_tunnel_outbound(&node.node_type))
+        && !nodes.get(name).is_some_and(|node| {
+            !node.node_type.is_empty() && is_non_tunnel_outbound(&node.node_type)
+        })
 }
 
 fn expand_dialer_chain(
@@ -475,8 +473,12 @@ mod globe_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let valid_body = r#"{"success":true,"latitude":52.52,"longitude":13.40,"country":"Germany"}"#;
-            for (cl, body) in [(MAX_ORIGIN_JSON_BYTES + 1, ""), (valid_body.len(), valid_body)] {
+            let valid_body =
+                r#"{"success":true,"latitude":52.52,"longitude":13.40,"country":"Germany"}"#;
+            for (cl, body) in [
+                (MAX_ORIGIN_JSON_BYTES + 1, ""),
+                (valid_body.len(), valid_body),
+            ] {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 512];
                 let _ = sock.read(&mut buf).await;

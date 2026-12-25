@@ -3,10 +3,10 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, TRAFFIC_HISTORY_CAPACITY};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    AnyView, App, AppContext as _, BorderStyle, Bounds, Context, Corners, Edges, Entity, Hsla,
-    IntoElement, LineCap, LineJoin, ParentElement, PathBuilder, PathStyle, Pixels, Render,
-    StrokeOptions, Styled, Subscription, Window, canvas, div, point, prelude::FluentBuilder as _,
-    px, quad, size,
+    canvas, div, point, prelude::FluentBuilder as _, px, quad, size, AnyView, App, AppContext as _,
+    BorderStyle, Bounds, Context, Corners, Edges, Entity, Hsla, IntoElement, LineCap, LineJoin,
+    ParentElement, PathBuilder, PathStyle, Pixels, Render, StrokeOptions, Styled, Subscription,
+    Window,
 };
 use gpui_component::StyledExt;
 use qzyrium_core::TrafficSample;
@@ -490,22 +490,12 @@ impl Render for TrafficChartTooltipView {
                                                             h,
                                                         );
                                                         paint_series(
-                                                            &up_pts,
-                                                            max_up,
-                                                            up_color,
-                                                            1.5,
-                                                            0.10,
-                                                            y_bottom,
-                                                            window,
+                                                            &up_pts, max_up, up_color, 1.5, 0.10,
+                                                            y_bottom, window,
                                                         );
                                                         paint_series(
-                                                            &down_pts,
-                                                            max_down,
-                                                            down_color,
-                                                            1.8,
-                                                            0.16,
-                                                            y_bottom,
-                                                            window,
+                                                            &down_pts, max_down, down_color, 1.8,
+                                                            0.16, y_bottom, window,
                                                         );
                                                     }
                                                 });
@@ -559,7 +549,7 @@ pub(super) fn traffic_chart_tooltip(
 
 #[cfg(test)]
 mod tests {
-    use super::{ScaleMotion, dynamic_speed_ceiling, format_axis_speed, series_points};
+    use super::{dynamic_speed_ceiling, format_axis_speed, series_points, ScaleMotion};
 
     #[test]
     fn dynamic_speed_ceiling_tracks_peak_tightly() {

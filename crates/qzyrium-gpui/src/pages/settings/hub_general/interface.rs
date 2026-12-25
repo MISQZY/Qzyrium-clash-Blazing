@@ -8,11 +8,11 @@ use crate::i18n::ActiveI18n;
 use crate::state::SidebarPosition;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled,
 };
-use gpui_component::StyledExt;
 use gpui_component::slider::Slider;
+use gpui_component::StyledExt;
 use serde_json::json;
 
 impl SettingsPageView {
@@ -23,7 +23,17 @@ impl SettingsPageView {
     ) -> impl IntoElement {
         let p = cx.palette().clone();
         #[cfg(windows)]
-        let (sb_pos, lite_dash, globe_twinkle, custom_themes, custom_locs, lang, theme_pref, selected_loc, tray_hover) = {
+        let (
+            sb_pos,
+            lite_dash,
+            globe_twinkle,
+            custom_themes,
+            custom_locs,
+            lang,
+            theme_pref,
+            selected_loc,
+            tray_hover,
+        ) = {
             let s = self.state.read(cx);
             let mut sorted_themes: Vec<_> = s.custom_themes.iter().collect();
             sorted_themes.sort_by(|a, b| {
@@ -71,7 +81,16 @@ impl SettingsPageView {
             )
         };
         #[cfg(not(windows))]
-        let (sb_pos, lite_dash, globe_twinkle, custom_themes, custom_locs, lang, theme_pref, selected_loc) = {
+        let (
+            sb_pos,
+            lite_dash,
+            globe_twinkle,
+            custom_themes,
+            custom_locs,
+            lang,
+            theme_pref,
+            selected_loc,
+        ) = {
             let s = self.state.read(cx);
             let mut sorted_themes: Vec<_> = s.custom_themes.iter().collect();
             sorted_themes.sort_by(|a, b| {

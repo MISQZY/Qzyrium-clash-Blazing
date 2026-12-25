@@ -13,7 +13,8 @@ impl AppState {
     }
 
     pub fn fetch_connections(&mut self, cx: &mut Context<Self>) {
-        if (self.connections_ui.paused && self.needs_connection_rows()) || self.connections_pending {
+        if (self.connections_ui.paused && self.needs_connection_rows()) || self.connections_pending
+        {
             return;
         }
         enum Snapshot {

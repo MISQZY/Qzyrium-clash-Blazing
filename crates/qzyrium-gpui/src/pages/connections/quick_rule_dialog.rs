@@ -1,23 +1,23 @@
 //! QuickRuleDialog and rule candidate generation for the Connections page.
 
-use super::{ConnectionsPageView, extract_domain_suffix};
+use super::{extract_domain_suffix, ConnectionsPageView};
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
-    dialog_footer, dialog_header,
+    dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn, dialog_footer,
+    dialog_header, DialogBtnTone,
 };
-use crate::components::form::{SelectConfig, emoji_select_pairs, plain_select};
+use crate::components::form::{emoji_select_pairs, plain_select, SelectConfig};
 use crate::components::process_icon::process_icon;
 use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::QuickRuleTarget;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Styled, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
+    Styled,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::Textarea;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 
 impl ConnectionsPageView {
     pub(super) fn render_quick_rule_dialog(
@@ -365,12 +365,8 @@ impl ConnectionsPageView {
                                 if this.state.read(cx).profiles_ui.active_id.is_none() {
                                     return;
                                 }
-                                let payload = this
-                                    .quick_payload_input
-                                    .read(cx)
-                                    .value()
-                                    .trim()
-                                    .to_string();
+                                let payload =
+                                    this.quick_payload_input.read(cx).value().trim().to_string();
                                 if payload.is_empty() {
                                     return;
                                 }
@@ -409,7 +405,10 @@ pub(super) fn quick_rule_candidates(target: &QuickRuleTarget) -> Vec<(String, St
     let mut out = Vec::new();
     let host_ip = target.host.trim().parse::<std::net::IpAddr>().ok();
     if !target.host.is_empty() && host_ip.is_none() {
-        out.push(("DOMAIN-SUFFIX".to_string(), extract_domain_suffix(&target.host)));
+        out.push((
+            "DOMAIN-SUFFIX".to_string(),
+            extract_domain_suffix(&target.host),
+        ));
         out.push(("DOMAIN".to_string(), target.host.clone()));
     }
     if !target.process.is_empty() {

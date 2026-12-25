@@ -25,7 +25,11 @@ fn sidecar_binary() -> PathBuf {
         .join("..")
         .join("resources")
         .join("sidecar")
-        .join(if cfg!(windows) { "mihomo.exe" } else { "mihomo" })
+        .join(if cfg!(windows) {
+            "mihomo.exe"
+        } else {
+            "mihomo"
+        })
 }
 
 #[tokio::test]
@@ -66,7 +70,10 @@ async fn test_desktop_runtime_lifecycle() {
         .await
         .expect("Mihomo controller should respond");
     assert!(!version.is_empty(), "controller must report a version");
-    assert!(supervisor.is_running().await, "Supervisor should report core running");
+    assert!(
+        supervisor.is_running().await,
+        "Supervisor should report core running"
+    );
 
     supervisor.stop().await.expect("stop supervisor");
     assert!(!supervisor.is_running().await, "Core should be stopped");

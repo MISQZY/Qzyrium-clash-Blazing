@@ -1,10 +1,10 @@
-use super::{SHORTCUT_ACTIONS, SettingsPageView, inline_save_btn};
+use super::{inline_save_btn, SettingsPageView, SHORTCUT_ACTIONS};
 use crate::components::app_tooltip;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
 use serde_json::json;
 

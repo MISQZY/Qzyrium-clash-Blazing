@@ -4,9 +4,9 @@ use super::system_drive;
 use super::OwnedSecurityDescriptor;
 #[cfg(windows)]
 use anyhow::bail;
-use anyhow::Result;
 #[cfg(windows)]
 use anyhow::Context;
+use anyhow::Result;
 use std::path::Path;
 
 /// Reject NTFS reparse points / junctions on security-critical service directories.
@@ -102,8 +102,9 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         let handle = HANDLE(owned.as_raw_handle());
 
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        GetFileInformationByHandle(handle, &mut info)
-            .with_context(|| format!("GetFileInformationByHandle failed on {}", target.display()))?;
+        GetFileInformationByHandle(handle, &mut info).with_context(|| {
+            format!("GetFileInformationByHandle failed on {}", target.display())
+        })?;
         if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
             if is_root {
                 bail!(
@@ -217,9 +218,9 @@ pub(super) fn has_admin_only_ntfs_acl(path: &Path) -> bool {
     use windows::core::HSTRING;
     use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows::Win32::Security::{
-        GetAce, GetAclInformation, AclSizeInformation, ACCESS_ALLOWED_ACE, ACE_HEADER,
-        ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        AclSizeInformation, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+        ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, PSID,
     };
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
     const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
@@ -354,7 +355,10 @@ pub fn is_path_admin_protected(path: &Path) -> bool {
         format!(r"{}\program files (x86)\", system_drive),
         format!(r"{}\programdata\qzyrium\service\", system_drive),
     ];
-    let Some(matched_root) = allowed_roots.iter().find(|root| clean.starts_with(root.as_str())) else {
+    let Some(matched_root) = allowed_roots
+        .iter()
+        .find(|root| clean.starts_with(root.as_str()))
+    else {
         return false;
     };
     let root_path = Path::new(matched_root.trim_end_matches('\\'));

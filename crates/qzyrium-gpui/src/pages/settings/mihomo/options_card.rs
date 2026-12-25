@@ -1,4 +1,4 @@
-use super::super::{SettingsPageView, apply_optimistic_settings_patch, persist_capture_settings};
+use super::super::{apply_optimistic_settings_patch, persist_capture_settings, SettingsPageView};
 use crate::components::form::{
     accent_chip, setting_input_row, setting_row, setting_toggle_row, settings_input,
     settings_select, settings_select_disabled,
@@ -8,10 +8,9 @@ use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _,
-    px,
+    div, prelude::FluentBuilder as _, px, Context, IntoElement, ParentElement, SharedString, Styled,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn update_kernel_option(
     s: &mut AppState,
@@ -255,13 +254,12 @@ impl SettingsPageView {
             cx.t("networksettings", "advancedCore"),
             cx,
             |box_body| {
-                let kopt_toggle =
-                    |id: &'static str, title: String, key: &'static str, on: bool| {
-                        let st = self.state.clone();
-                        setting_toggle_row(&p, id, title, String::new(), on, move |cx| {
-                            st.update(cx, |s, cx| toggle_kernel_option(s, key, cx));
-                        })
-                    };
+                let kopt_toggle = |id: &'static str, title: String, key: &'static str, on: bool| {
+                    let st = self.state.clone();
+                    setting_toggle_row(&p, id, title, String::new(), on, move |cx| {
+                        st.update(cx, |s, cx| toggle_kernel_option(s, key, cx));
+                    })
+                };
                 box_body
                     .child(kopt_toggle(
                         "kopt-ud",

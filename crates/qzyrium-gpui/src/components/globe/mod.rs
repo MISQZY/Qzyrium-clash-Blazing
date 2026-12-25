@@ -18,31 +18,30 @@ mod state;
 mod tests;
 mod tooltip;
 
-pub use geometry::{GlobeCamera, land_points};
 pub(crate) use geometry::{dashboard_is_stacked, reserved_width_for_content};
+pub use geometry::{land_points, GlobeCamera};
 pub(crate) use tooltip::route_path;
 
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
-use crate::theme::{ActiveQzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
+use crate::theme::{globe_route_color, mix_hsla, ActiveQzyriumPalette, ThemeModeKind};
 use geometry::{
-    CachedGlobeGeometry, GlobeLayout, GlobeProjection, MAX_GLOBE_SCALE,
-    MIN_GLOBE_SCALE, land_dot_layers,
+    land_dot_layers, CachedGlobeGeometry, GlobeLayout, GlobeProjection, MAX_GLOBE_SCALE,
+    MIN_GLOBE_SCALE,
 };
 use gpui::{
-    AppContext as _, BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, Edges, Entity,
-    Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, Styled, TouchPhase,
-    Window, canvas, div, point, px, quad, size,
+    canvas, div, point, px, quad, size, AppContext as _, BorderStyle, Bounds, BoxShadow,
+    ContentMask, Context, Corners, Edges, Entity, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder,
+    PinchEvent, Pixels, Point, Render, ScrollEvent, Styled, TouchPhase, Window,
 };
+use state::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
-use state::*;
-use tooltip::{Endpoint, layout_labels, paint_cached_labels, paint_labels};
+use tooltip::{layout_labels, paint_cached_labels, paint_labels, Endpoint};
 
 pub struct GlobeView {
     pub target_camera: GlobeCamera,
@@ -332,13 +331,11 @@ impl GlobeView {
             return;
         }
         let layer = self.twinkle_layer.downgrade();
-        self.twinkle_ticker = Some(cx.spawn(async move |_this, cx| {
-            loop {
-                let interval = twinkle_frame_interval(super::power_saver_active());
-                cx.background_executor().timer(interval).await;
-                if layer.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
+        self.twinkle_ticker = Some(cx.spawn(async move |_this, cx| loop {
+            let interval = twinkle_frame_interval(super::power_saver_active());
+            cx.background_executor().timer(interval).await;
+            if layer.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
             }
         }));
     }
@@ -442,4 +439,3 @@ impl GlobeView {
         }
     }
 }
-

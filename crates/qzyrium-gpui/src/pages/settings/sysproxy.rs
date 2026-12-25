@@ -1,6 +1,6 @@
 use super::{
-    SettingsPageView, apply_optimistic_settings_patch, persist_proxy_settings, subpage_footer_bar,
-    subpage_header_with_reset, subpage_shell,
+    apply_optimistic_settings_patch, persist_proxy_settings, subpage_footer_bar,
+    subpage_header_with_reset, subpage_shell, SettingsPageView,
 };
 use crate::components::form::{
     multiline_field, parse_string_list, setting_input_row, setting_row, settings_select,
@@ -13,25 +13,35 @@ use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder as _,
+    div, prelude::FluentBuilder as _, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window,
 };
 use serde_json::json;
 
 impl SettingsPageView {
-    pub(super) fn render_sysproxy_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sysproxy_subpage(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = cx.palette().clone();
         let appearance = window.appearance();
         let s = self.state.read(cx);
         let sp_en = s.sys_proxy_enabled;
         let tun_en = s.tun_enabled;
-        let sp_mode = s.settings["sysProxy"]["mode"].as_str().unwrap_or("manual").to_string();
+        let sp_mode = s.settings["sysProxy"]["mode"]
+            .as_str()
+            .unwrap_or("manual")
+            .to_string();
         let mixed_port = s.effective_core.mixed_port;
 
         let st_back = self.state.clone();
         let st_toggle = self.state.clone();
         let st_mode = self.state.clone();
-        let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1").to_owned();
+        let host = s.settings["sysProxy"]["host"]
+            .as_str()
+            .unwrap_or("127.0.0.1")
+            .to_owned();
         let disabled = tun_en || s.busy;
         let sp_dirty = self.is_sysproxy_dirty(cx);
 

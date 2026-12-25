@@ -147,9 +147,7 @@ unsafe extern "system" fn session_end_wndproc(
             }
             LRESULT(0)
         }
-        WM_POWERBROADCAST
-            if matches!(wparam.0, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) =>
-        {
+        WM_POWERBROADCAST if matches!(wparam.0, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) => {
             if let Some(tx) = POWER_WAKE_TX.get() {
                 tx.send_modify(|n| *n = n.wrapping_add(1));
             }

@@ -181,8 +181,7 @@ pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
         let Ok(listener) = UnixListener::bind(&path_t) else {
             return;
         };
-        if let Err(e) = std::fs::set_permissions(&path_t, std::fs::Permissions::from_mode(0o600))
-        {
+        if let Err(e) = std::fs::set_permissions(&path_t, std::fs::Permissions::from_mode(0o600)) {
             tracing::error!("Failed to set IPC socket permissions to 0o600: {e}");
             let _ = std::fs::remove_file(&path_t);
             return;

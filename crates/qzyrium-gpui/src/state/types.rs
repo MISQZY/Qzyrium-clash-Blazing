@@ -200,7 +200,9 @@ pub trait DesktopHooks: Send + Sync {
         rules: Vec<qzyrium_core::CustomRuleItem>,
     ) -> BoxFuture<Result<Vec<qzyrium_core::CustomRuleItem>>> {
         Box::pin(async move {
-            Ok(qzyrium_core::rule_editor::quarantine_invalid_rules_local(rules))
+            Ok(qzyrium_core::rule_editor::quarantine_invalid_rules_local(
+                rules,
+            ))
         })
     }
     /// Validate raw profile YAML + custom rules before writing to disk.

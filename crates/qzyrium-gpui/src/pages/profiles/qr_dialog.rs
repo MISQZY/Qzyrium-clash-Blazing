@@ -1,20 +1,18 @@
 use super::ProfilesPageView;
-use crate::components::dialog::{
-    dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
-};
+use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_header, dialog_title_block};
 use crate::components::form::{mode_card, warning_callout};
 use crate::components::toolbar::segmented_tabs_full;
 use crate::components::{app_tooltip, copy_with_feedback, lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
-use crate::theme::{ActiveQzyriumPalette, mono_font};
+use crate::theme::{mono_font, ActiveQzyriumPalette};
 use gpui::{
-    BorderStyle, Bounds, Context, Corners, Edges, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, canvas, div, point,
-    prelude::FluentBuilder as _, px, quad, size,
+    canvas, div, point, prelude::FluentBuilder as _, px, quad, size, BorderStyle, Bounds, Context,
+    Corners, Edges, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled,
 };
 use gpui_component::scroll::ScrollableElement as _;
+use qzyrium_core::qr::{build_clash_install_uri, encode_str, QrMatrix};
 use qzyrium_core::ProfileItem;
-use qzyrium_core::qr::{QrMatrix, build_clash_install_uri, encode_str};
 
 const QR_QUIET_ZONE: usize = 4;
 const QR_BOX_SIZE_PX: f32 = 248.0;
@@ -51,10 +49,7 @@ fn render_qr_canvas(qr: QrMatrix) -> impl IntoElement {
                         let run = x - start;
                         window.paint_quad(quad(
                             Bounds::new(
-                                point(
-                                    px(ox + start as f32 * cell_px),
-                                    px(oy + y as f32 * cell_px),
-                                ),
+                                point(px(ox + start as f32 * cell_px), px(oy + y as f32 * cell_px)),
                                 size(px(run as f32 * cell_px), px(cell_px)),
                             ),
                             Corners::default(),
@@ -106,11 +101,7 @@ impl ProfilesPageView {
         let hover_bg = p.muted.opacity(0.65);
         let hover_border = p.primary.opacity(0.45);
 
-        let subtitle = format!(
-            "{} — {}",
-            cx.t("profiles", "qrDialogSubtitle"),
-            prof.name
-        );
+        let subtitle = format!("{} — {}", cx.t("profiles", "qrDialogSubtitle"), prof.name);
 
         modal_backdrop(
             "prof-qr-backdrop",
@@ -134,112 +125,112 @@ impl ProfilesPageView {
                         .gap(px(14.0))
                         .overflow_y_scrollbar()
                         .child(segmented_tabs_full(
-                    &p,
-                    [
-                        mode_card(
                             &p,
-                            "qr-mode-url",
-                            None,
-                            cx.t("profiles", "qrModeUrl"),
-                            !as_deeplink,
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                this.qr_as_deeplink = false;
-                                cx.notify();
-                            }),
-                        )
-                        .flex_1()
-                        .justify_center()
-                        .py(px(6.0))
-                        .into_any_element(),
-                        mode_card(
-                            &p,
-                            "qr-mode-deeplink",
-                            None,
-                            cx.t("profiles", "qrModeDeepLink"),
-                            as_deeplink,
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                this.qr_as_deeplink = true;
-                                cx.notify();
-                            }),
-                        )
-                        .flex_1()
-                        .justify_center()
-                        .py(px(6.0))
-                        .into_any_element(),
-                    ],
-                ))
-                .child(match qr_result {
-                    Ok(qr) => div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .py(px(4.0))
-                        .child(
-                            div()
-                                .size(px(QR_BOX_SIZE_PX))
-                                .overflow_hidden()
-                                .flex_shrink_0()
-                                .rounded(px(14.0))
-                                .border_1()
-                                .border_color(p.border)
-                                .bg(gpui::white())
-                                .child(render_qr_canvas(qr)),
-                        )
-                        .into_any_element(),
-                    Err(_) => warning_callout(&p, cx.t("profiles", "qrTooLong"), false)
-                        .into_any_element(),
-                })
-                .child(
-                    div()
-                        .id("qr-url-preview")
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
-                        .bg(p.background.opacity(0.65))
-                        .border_1()
-                        .border_color(p.border)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .hover(move |st| st.bg(hover_bg).border_color(hover_border))
-                        .when(copied, |el| el.border_color(p.success.opacity(0.55)))
-                        .tooltip(app_tooltip(payload_tip))
-                        .on_click(move |_, _, cx| {
-                            let copied_lbl = cx.t("connections", "copied");
-                            copy_with_feedback(
-                                &st_copy,
-                                "qr:copy",
-                                payload_copy.clone(),
-                                copied_lbl,
-                                cx,
-                            );
+                            [
+                                mode_card(
+                                    &p,
+                                    "qr-mode-url",
+                                    None,
+                                    cx.t("profiles", "qrModeUrl"),
+                                    !as_deeplink,
+                                    true,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.qr_as_deeplink = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .py(px(6.0))
+                                .into_any_element(),
+                                mode_card(
+                                    &p,
+                                    "qr-mode-deeplink",
+                                    None,
+                                    cx.t("profiles", "qrModeDeepLink"),
+                                    as_deeplink,
+                                    true,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.qr_as_deeplink = true;
+                                        cx.notify();
+                                    }),
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .py(px(6.0))
+                                .into_any_element(),
+                            ],
+                        ))
+                        .child(match qr_result {
+                            Ok(qr) => div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .py(px(4.0))
+                                .child(
+                                    div()
+                                        .size(px(QR_BOX_SIZE_PX))
+                                        .overflow_hidden()
+                                        .flex_shrink_0()
+                                        .rounded(px(14.0))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .bg(gpui::white())
+                                        .child(render_qr_canvas(qr)),
+                                )
+                                .into_any_element(),
+                            Err(_) => warning_callout(&p, cx.t("profiles", "qrTooLong"), false)
+                                .into_any_element(),
                         })
                         .child(
                             div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .font_family(mono_font(cx))
-                                .text_xs()
-                                .text_color(if copied { p.success } else { p.foreground })
-                                .truncate()
-                                .child(payload_preview),
-                        )
-                        .child(lucide_icon(
-                            if copied { "check" } else { "copy" },
-                            px(14.0),
-                            if copied {
-                                p.success
-                            } else {
-                                p.muted_foreground
-                            },
-                        )),
+                                .id("qr-url-preview")
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(8.0))
+                                .bg(p.background.opacity(0.65))
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(hover_bg).border_color(hover_border))
+                                .when(copied, |el| el.border_color(p.success.opacity(0.55)))
+                                .tooltip(app_tooltip(payload_tip))
+                                .on_click(move |_, _, cx| {
+                                    let copied_lbl = cx.t("connections", "copied");
+                                    copy_with_feedback(
+                                        &st_copy,
+                                        "qr:copy",
+                                        payload_copy.clone(),
+                                        copied_lbl,
+                                        cx,
+                                    );
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .font_family(mono_font(cx))
+                                        .text_xs()
+                                        .text_color(if copied { p.success } else { p.foreground })
+                                        .truncate()
+                                        .child(payload_preview),
+                                )
+                                .child(lucide_icon(
+                                    if copied { "check" } else { "copy" },
+                                    px(14.0),
+                                    if copied {
+                                        p.success
+                                    } else {
+                                        p.muted_foreground
+                                    },
+                                )),
+                        ),
                 ),
-            ),
         )
     }
 }

@@ -85,8 +85,7 @@ pub fn run_portable_update(args: PortableUpdateArgs, data_dir: &Path) -> Result<
     };
 
     // Open and verify the source handle BEFORE waiting for parent_pid to avoid the 30s TOCTOU window.
-    let mut source_handle =
-        open_verified_update_source(&source_exe, &args.expected_sha256)?;
+    let mut source_handle = open_verified_update_source(&source_exe, &args.expected_sha256)?;
 
     wait_for_pid_exit(args.parent_pid, 30_000);
     // Allow any outer NSIS portable wrapper to finish cleaning up its temp directory and release locks.

@@ -1,7 +1,9 @@
 //! SSRF-safe DNS-pinned HTTP fetching and direct-then-proxy fallback helpers.
 
 use super::ssrf::{is_blocked_resolved_ip, resolve_redirect_url, validate_external_url};
-use super::{build_client, is_security_policy_error, HttpClientOpts, SecurityPolicyError, APP_USER_AGENT};
+use super::{
+    build_client, is_security_policy_error, HttpClientOpts, SecurityPolicyError, APP_USER_AGENT,
+};
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
@@ -35,7 +37,8 @@ impl reqwest::dns::Resolve for SsrfSafeResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     format!("DNS lookup returned no addresses for {host}"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
             for addr in &addrs {
                 if is_blocked_resolved_ip(addr.ip()) {
@@ -43,7 +46,8 @@ impl reqwest::dns::Resolve for SsrfSafeResolver {
                         "Resolved IP {} for {} is blocked (loopback/private/link-local)",
                         addr.ip(),
                         host
-                    ))) as Box<dyn std::error::Error + Send + Sync>);
+                    )))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
@@ -186,10 +190,7 @@ where
 /// Try `work(None)` directly first; on non-security error, if `fallback_proxy` is non-empty,
 /// retry once with `work(Some(proxy))`, preserving the original direct error if fallback also fails.
 /// Never retries via proxy when `work(None)` fails with a [`SecurityPolicyError`].
-pub async fn with_proxy_fallback<T, F, Fut>(
-    fallback_proxy: Option<&str>,
-    mut work: F,
-) -> Result<T>
+pub async fn with_proxy_fallback<T, F, Fut>(fallback_proxy: Option<&str>, mut work: F) -> Result<T>
 where
     F: FnMut(Option<String>) -> Fut,
     Fut: Future<Output = Result<T>>,

@@ -2,6 +2,8 @@ pub mod dialog;
 pub mod diff_viewer;
 pub mod form;
 pub mod globe;
+mod modal;
+mod motion;
 pub mod power_button;
 pub mod process_icon;
 pub mod sidebar;
@@ -11,22 +13,20 @@ pub mod titlebar;
 pub mod toast;
 pub mod toolbar;
 pub mod tour;
-mod modal;
-mod motion;
 pub use modal::*;
 pub use motion::*;
 
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, ClipboardItem, Corners,
-    Div, ElementId, Entity, Hsla, InteractiveElement, IntoElement, LineCap, LineJoin, ObjectFit,
+    canvas, div, img, percentage, point, prelude::FluentBuilder as _, px, size, svg, Animation,
+    AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, ClipboardItem, Corners, Div,
+    ElementId, Entity, Hsla, InteractiveElement, IntoElement, LineCap, LineJoin, ObjectFit,
     ParentElement, PathBuilder, PathStyle, Pixels, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, Transformation, Window, canvas,
-    div, img, percentage, point, prelude::FluentBuilder as _, px, size, svg,
+    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, Transformation, Window,
 };
-use gpui_component::StyledExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
+use gpui_component::StyledExt as _;
 use qzyrium_core::split_emoji_segments;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,24 +44,40 @@ pub fn app_tooltip(
         let max_width = (f32::from(window.viewport_size().width) - 48.).clamp(96., 320.);
         let label = label.clone();
         Tooltip::element(move |_, _| {
-            div().flex().flex_col().min_w(px(0.)).max_w(px(max_width - 20.))
-                .text_xs().line_height(px(17.)).whitespace_normal().gap(px(3.))
+            div()
+                .flex()
+                .flex_col()
+                .min_w(px(0.))
+                .max_w(px(max_width - 20.))
+                .text_xs()
+                .line_height(px(17.))
+                .whitespace_normal()
+                .gap(px(3.))
                 .children(label.lines().map(|line| {
                     let row = div().max_w(px(max_width - 20.)).whitespace_normal();
                     if !has_flag(line) {
                         return row.child(line.to_owned());
                     }
-                    row.flex().flex_wrap().items_center().gap_x(px(4.)).children(
-                        line.split_whitespace().map(|word| {
+                    row.flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(4.))
+                        .children(line.split_whitespace().map(|word| {
                             if has_flag(word) {
                                 flag_text(word)
                             } else {
-                                div().max_w(px(max_width - 20.)).whitespace_normal().child(word.to_owned()).into_any_element()
+                                div()
+                                    .max_w(px(max_width - 20.))
+                                    .whitespace_normal()
+                                    .child(word.to_owned())
+                                    .into_any_element()
                             }
-                        })
-                    )
+                        }))
                 }))
-        }).max_w(px(max_width)).py(px(5.)).build(window, cx)
+        })
+        .max_w(px(max_width))
+        .py(px(5.))
+        .build(window, cx)
     }
 }
 
@@ -90,7 +106,10 @@ pub fn render_emoji_text(
         if is_emoji {
             if let Some(path) = crate::assets::bundled_flag(&seg) {
                 row = row.child(
-                    img(path).size(px(icon_px)).flex_shrink_0().object_fit(ObjectFit::Contain),
+                    img(path)
+                        .size(px(icon_px))
+                        .flex_shrink_0()
+                        .object_fit(ObjectFit::Contain),
                 );
             } else if let Some(path) = emoji_paths.get(&seg) {
                 row = row.child(
@@ -114,7 +133,8 @@ pub fn render_emoji_text(
 }
 
 pub fn has_flag(text: &str) -> bool {
-    text.chars().any(|c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3f3}' | '\u{1f3f4}'))
+    text.chars()
+        .any(|c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3f3}' | '\u{1f3f4}'))
 }
 
 /// Preserve native paragraph layout when a label needs no embedded flag.
@@ -278,7 +298,9 @@ mod tests {
         assert!(!parse_gtk_animations_disabled(
             "; gtk-enable-animations=0\ngtk-enable-animations=1\n"
         ));
-        assert!(!parse_gtk_animations_disabled("gtk-enable-animations=true\n"));
+        assert!(!parse_gtk_animations_disabled(
+            "gtk-enable-animations=true\n"
+        ));
         assert!(!parse_gtk_animations_disabled(""));
 
         assert!(parse_kde_animations_disabled(
@@ -975,27 +997,20 @@ pub fn stable_label<S: Into<String>>(
             sizer = sizer.child(div().h(px(0.0)).whitespace_nowrap().child(variant));
         }
     }
-    div()
-        .relative()
-        .flex_shrink_0()
-        .child(sizer)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .whitespace_nowrap()
-                .child(active),
-        )
+    div().relative().flex_shrink_0().child(sizer).child(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .whitespace_nowrap()
+            .child(active),
+    )
 }
 
 /// Reserves the width of the widest element in `variants` while displaying `active` centered inside.
-pub fn stable_slot(
-    active: AnyElement,
-    variants: impl IntoIterator<Item = AnyElement>,
-) -> Div {
+pub fn stable_slot(active: AnyElement, variants: impl IntoIterator<Item = AnyElement>) -> Div {
     let mut sizer = div().flex().flex_col();
     for variant in variants {
         sizer = sizer.child(

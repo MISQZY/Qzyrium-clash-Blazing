@@ -364,8 +364,9 @@ pub(super) fn match_error_kind(trimmed: &str) -> Option<MatchKind<'_>> {
         "Too many redirects while fetching subscription"
         | "Too many redirects while fetching external URL" => Some("errTooManyRedirects"),
         "Refused insecure HTTPS to HTTP redirect" => Some("errInsecureRedirect"),
-        "Subscription response exceeds 15 MiB limit"
-        | "Response exceeds 15 MiB size limit" => Some("errSubscriptionTooLarge"),
+        "Subscription response exceeds 15 MiB limit" | "Response exceeds 15 MiB size limit" => {
+            Some("errSubscriptionTooLarge")
+        }
         "URL is missing hostname" => Some("errUrlMissingHost"),
         "Localhost URLs are blocked" => Some("errUrlLocalhostBlocked"),
         "Loopback, private, or link-local IP URLs are blocked" => Some("errUrlPrivateIpBlocked"),
@@ -485,4 +486,3 @@ pub(super) fn match_error_kind(trimmed: &str) -> Option<MatchKind<'_>> {
     }
     None
 }
-

@@ -7,7 +7,9 @@ pub(super) fn try_localize_android_extra_ru(trimmed: &str) -> Option<String> {
         "Invalid port range" => return Some("Некорректный диапазон портов".to_string()),
         "Rule type is required" => return Some("Укажите тип правила".to_string()),
         "Additional rule parameter contains invalid characters" => {
-            return Some("Дополнительный параметр правила содержит недопустимые символы".to_string());
+            return Some(
+                "Дополнительный параметр правила содержит недопустимые символы".to_string(),
+            );
         }
         "Invalid profile YAML" => return Some("Некорректный YAML профиля".to_string()),
         "Serialization failed" => return Some("Ошибка сериализации".to_string()),
@@ -154,7 +156,8 @@ pub(super) fn try_localize_android_extra_ru(trimmed: &str) -> Option<String> {
     }
 
     if let Some(rest) = trimmed.strip_prefix("Invalid YAML: '") {
-        if let Some(field) = rest.strip_suffix("' object entries must contain a string 'rule' field")
+        if let Some(field) =
+            rest.strip_suffix("' object entries must contain a string 'rule' field")
         {
             return Some(format!(
                 "Некорректный YAML: объекты в '{field}' должны содержать строковое поле 'rule'"
@@ -166,9 +169,7 @@ pub(super) fn try_localize_android_extra_ru(trimmed: &str) -> Option<String> {
             ));
         }
         if let Some(field) = rest.strip_suffix("' must be a sequence") {
-            return Some(format!(
-                "Некорректный YAML: '{field}' должен быть списком"
-            ));
+            return Some(format!("Некорректный YAML: '{field}' должен быть списком"));
         }
     }
     if trimmed.starts_with("Invalid mixed-port or controller-port") {
@@ -275,10 +276,7 @@ pub(super) fn try_localize_android_extra_ru(trimmed: &str) -> Option<String> {
         ));
     }
     if let Some(tok) = trimmed.strip_prefix("Invalid value for token ") {
-        return Some(format!(
-            "Некорректное значение для токена {}",
-            tok.trim()
-        ));
+        return Some(format!("Некорректное значение для токена {}", tok.trim()));
     }
     if trimmed.starts_with("SVG and HTML files are not supported") {
         return Some("Файлы SVG и HTML не поддерживаются в качестве фона".to_string());
@@ -307,7 +305,9 @@ pub(super) fn try_localize_android_extra_ru(trimmed: &str) -> Option<String> {
         return Some("Повреждённые зашифрованные данные в резервной копии".to_string());
     }
     if trimmed.starts_with("Decrypted backup is not valid UTF-8") {
-        return Some("Расшифрованная резервная копия содержит некорректные данные UTF-8".to_string());
+        return Some(
+            "Расшифрованная резервная копия содержит некорректные данные UTF-8".to_string(),
+        );
     }
     if let Some(reason) = trimmed.strip_prefix("Subscription blocked by security policy:") {
         let localized = localize_core_error(reason.trim(), "ru");
@@ -340,9 +340,7 @@ pub(super) fn try_localize_android_extra_ru(trimmed: &str) -> Option<String> {
             .split_once("(code ")
             .map(|(_, rest)| rest.split(')').next().unwrap_or("").trim())
         {
-            return Some(format!(
-                "Ядро VPN неожиданно завершило работу (код {code})"
-            ));
+            return Some(format!("Ядро VPN неожиданно завершило работу (код {code})"));
         }
     }
     if trimmed.starts_with("VPN core exited during startup")
@@ -419,4 +417,3 @@ pub(super) fn try_localize_android_extra_ru(trimmed: &str) -> Option<String> {
     }
     None
 }
-

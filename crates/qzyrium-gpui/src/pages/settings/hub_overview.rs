@@ -1,17 +1,17 @@
-use super::{SettingsPageView, format_core_channel_label};
+use super::{format_core_channel_label, SettingsPageView};
 use crate::components::form::settings_input;
 use crate::components::toolbar::{outline_btn, toolbar_btn};
-use crate::components::tour::{MascotPose, render_tour_mascot};
+use crate::components::tour::{render_tour_mascot, MascotPose};
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, card_frame, lucide_icon, spinning_icon, stable_label,
-    surface_card, tour_target_probe,
+    app_tooltip, badge_pill, card_frame, lucide_icon, spinning_icon, stable_label, surface_card,
+    tour_target_probe, BadgeTone,
 };
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind, normalized_core_channel};
-use crate::theme::{ActiveQzyriumPalette, mix_hsla};
+use crate::state::{normalized_core_channel, NavTab, ToastKind};
+use crate::theme::{mix_hsla, ActiveQzyriumPalette};
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
+    div, img, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
 use gpui_component::StyledExt;
 
@@ -69,17 +69,22 @@ impl SettingsPageView {
                     ),
             )
             .child(
-                toolbar_btn(&p, "overview-restart-tour", None, cx.t("app", "tourRestart"))
-                    .font_medium()
-                    .text_color(p.foreground)
-                    .on_click(move |_, _, cx| {
-                        st_tour.update(cx, |s, cx| {
-                            s.set_tab(NavTab::Dashboard, cx);
-                            s.tour_step = 0;
-                            s.tour_open = true;
-                            cx.notify();
-                        });
-                    }),
+                toolbar_btn(
+                    &p,
+                    "overview-restart-tour",
+                    None,
+                    cx.t("app", "tourRestart"),
+                )
+                .font_medium()
+                .text_color(p.foreground)
+                .on_click(move |_, _, cx| {
+                    st_tour.update(cx, |s, cx| {
+                        s.set_tab(NavTab::Dashboard, cx);
+                        s.tour_step = 0;
+                        s.tour_open = true;
+                        cx.notify();
+                    });
+                }),
             )
     }
 
@@ -154,7 +159,9 @@ impl SettingsPageView {
                                             .child(cx.t("networksettings", "appVersionTitle")),
                                     ),
                             )
-                            .child(badge_pill(&p, "Blaze", BadgeTone::Primary, false).font_medium()),
+                            .child(
+                                badge_pill(&p, "Blaze", BadgeTone::Primary, false).font_medium(),
+                            ),
                     )
                     .child(
                         div()
@@ -194,12 +201,13 @@ impl SettingsPageView {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(p.success)
-                                        .child(cx.t_args("networksettings", "updateAvailable", &[("version", &v)])),
-                                )
+                                .child(div().text_size(px(11.0)).text_color(p.success).child(
+                                    cx.t_args(
+                                        "networksettings",
+                                        "updateAvailable",
+                                        &[("version", &v)],
+                                    ),
+                                ))
                                 .child(
                                     div()
                                         .id("overview-dl-app-upd")
@@ -210,7 +218,9 @@ impl SettingsPageView {
                                         .text_size(px(11.0))
                                         .font_medium()
                                         .text_color(p.primary_foreground)
-                                        .when(app_downloading, |el| el.opacity(0.55).cursor_default())
+                                        .when(app_downloading, |el| {
+                                            el.opacity(0.55).cursor_default()
+                                        })
                                         .when(!app_downloading, |el| {
                                             let hover_bg = p.primary.opacity(0.88);
                                             el.cursor_pointer()
@@ -226,13 +236,15 @@ impl SettingsPageView {
                                                 match app_dl_progress {
                                                     Some(pct) => format!(
                                                         "{} {}%",
-                                                        cx.t("networksettings", "updateDownloading"),
+                                                        cx.t(
+                                                            "networksettings",
+                                                            "updateDownloading"
+                                                        ),
                                                         pct
                                                     ),
-                                                    None => cx.t(
-                                                        "networksettings",
-                                                        "updateDownloading",
-                                                    ),
+                                                    None => {
+                                                        cx.t("networksettings", "updateDownloading")
+                                                    }
                                                 }
                                             } else if app_upd_ready {
                                                 cx.t("networksettings", "restartToUpdate")
@@ -309,7 +321,12 @@ impl SettingsPageView {
                                 } else {
                                     BadgeTone::MutedSubtle
                                 };
-                                badge_pill(&p, format_core_channel_label(&core_channel, cx), tone, false)
+                                badge_pill(
+                                    &p,
+                                    format_core_channel_label(&core_channel, cx),
+                                    tone,
+                                    false,
+                                )
                             }),
                     )
                     .child({
@@ -333,11 +350,11 @@ impl SettingsPageView {
                                 .items_center()
                                 .gap(px(6.0))
                                 .tooltip(app_tooltip(tip))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .child(lucide_icon("triangle-alert", px(13.0), p.warning)),
-                                )
+                                .child(div().flex_shrink_0().child(lucide_icon(
+                                    "triangle-alert",
+                                    px(13.0),
+                                    p.warning,
+                                )))
                                 .child(
                                     div()
                                         .flex_1()
@@ -399,7 +416,9 @@ impl SettingsPageView {
                     .child(cx.t("networksettings", "applicationFiles")),
             )
             .child({
-                let render_dir_btn = |key: &'static str, path: std::path::PathBuf, cx: &mut Context<Self>| {
+                let render_dir_btn = |key: &'static str,
+                                      path: std::path::PathBuf,
+                                      cx: &mut Context<Self>| {
                     let st_open = self.state.clone();
                     toolbar_btn(
                         &p,
@@ -414,7 +433,9 @@ impl SettingsPageView {
                     .on_click(move |_, _, cx| {
                         let _ = std::fs::create_dir_all(&path);
                         if let Err(e) = st_open.read(cx).services.hooks.open_path(path.clone()) {
-                            st_open.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
+                            st_open.update(cx, |s, cx| {
+                                s.push_toast(e.to_string(), ToastKind::Error, cx)
+                            });
                         }
                     })
                 };
@@ -429,15 +450,27 @@ impl SettingsPageView {
                             .flex()
                             .gap(px(8.0))
                             .child(render_dir_btn("dataFolder", data_dir.clone(), cx))
-                            .child(render_dir_btn("profilesFolder", data_dir.join("profiles"), cx)),
+                            .child(render_dir_btn(
+                                "profilesFolder",
+                                data_dir.join("profiles"),
+                                cx,
+                            )),
                     )
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .gap(px(8.0))
-                            .child(render_dir_btn("appLogsFolder", data_dir.join("logs").join("app"), cx))
-                            .child(render_dir_btn("connectionLogsFolder", data_dir.join("logs").join("connections"), cx)),
+                            .child(render_dir_btn(
+                                "appLogsFolder",
+                                data_dir.join("logs").join("app"),
+                                cx,
+                            ))
+                            .child(render_dir_btn(
+                                "connectionLogsFolder",
+                                data_dir.join("logs").join("connections"),
+                                cx,
+                            )),
                     )
             })
             .child(
@@ -478,7 +511,8 @@ impl SettingsPageView {
                             let pw = pw_exp.read(cx).value().to_string();
                             let pw_opt = (!pw.is_empty()).then_some(pw);
                             pw_exp.update(cx, |i, cx| i.set_value("", window, cx));
-                            st_exp_bak.update(cx, |s, cx| s.export_backup_with_password(pw_opt, cx));
+                            st_exp_bak
+                                .update(cx, |s, cx| s.export_backup_with_password(pw_opt, cx));
                         }),
                     )
                     .child(

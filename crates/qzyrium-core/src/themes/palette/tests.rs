@@ -46,10 +46,7 @@ fn parse_css_color_supports_hex_oklch_rgb_and_hsl() {
     let fb = hex_color("#123456");
     assert_eq!(parse_css_color("#0f8", fb).to_hex(), "#00ff88");
     assert_eq!(parse_css_color("#ff00aa80", fb).to_argb_u32(), 0x80FF_00AA);
-    assert_eq!(
-        parse_css_color("rgb(255, 128, 0)", fb).to_hex(),
-        "#ff8000"
-    );
+    assert_eq!(parse_css_color("rgb(255, 128, 0)", fb).to_hex(), "#ff8000");
     assert_eq!(
         parse_css_color("rgba(100% 0% 50% / 50%)", fb).to_argb_u32(),
         0x80FF_0080
@@ -82,7 +79,10 @@ fn resolve_handles_system_builtin_custom_and_fallback() {
         tokens,
     }];
     assert_eq!(SemanticPalette::resolve("system", true, &packs).id, "dark");
-    assert_eq!(SemanticPalette::resolve("system", false, &packs).id, "light");
+    assert_eq!(
+        SemanticPalette::resolve("system", false, &packs).id,
+        "light"
+    );
     assert_eq!(SemanticPalette::resolve("light", true, &packs).id, "light");
     assert_eq!(SemanticPalette::resolve("dark", false, &packs).id, "dark");
     let custom = SemanticPalette::resolve("arctic", false, &packs);
@@ -99,7 +99,10 @@ fn resolve_handles_system_builtin_custom_and_fallback() {
     for &c in &argb.globe_routes {
         assert_ne!(c, argb.globe_active);
     }
-    assert_eq!(SemanticPalette::resolve("missing", false, &packs).id, "dark");
+    assert_eq!(
+        SemanticPalette::resolve("missing", false, &packs).id,
+        "dark"
+    );
 }
 
 #[test]

@@ -102,8 +102,11 @@ mod imp {
             let child = spawn_elevated_process(&exe, &args, SW_SHOWNORMAL.0)?;
             let child_handle = HANDLE(child.as_raw_handle());
             // Do not quit on cancellation, a failed launch, or an early child exit.
-            let status =
-                WaitForMultipleObjects(&[HANDLE(ready.as_raw_handle()), child_handle], false, 15000);
+            let status = WaitForMultipleObjects(
+                &[HANDLE(ready.as_raw_handle()), child_handle],
+                false,
+                15000,
+            );
             if status == WAIT_OBJECT_0 {
                 if is_portable {
                     *PORTABLE_CHILD.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -340,19 +343,31 @@ pub fn grant_linux_tun_caps(binary: &std::path::Path) -> anyhow::Result<()> {
             .context("Failed to stat core binary before pkexec setcap")?;
         let euid = unsafe { libc::geteuid() };
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            bail!("Refusing to grant capabilities to symlink or non-file: {}", canonical.display());
+            bail!(
+                "Refusing to grant capabilities to symlink or non-file: {}",
+                canonical.display()
+            );
         }
         if meta.uid() != euid && meta.uid() != 0 {
-            bail!("Refusing to grant capabilities to file owned by another user: {}", canonical.display());
+            bail!(
+                "Refusing to grant capabilities to file owned by another user: {}",
+                canonical.display()
+            );
         }
         if (meta.mode() & 0o022) != 0 {
-            bail!("Refusing to grant capabilities to group/world-writable binary: {}", canonical.display());
+            bail!(
+                "Refusing to grant capabilities to group/world-writable binary: {}",
+                canonical.display()
+            );
         }
         if let Some(parent) = canonical.parent() {
             let pmeta = std::fs::symlink_metadata(parent)
                 .context("Failed to stat core binary parent directory")?;
             if (pmeta.mode() & 0o022) != 0 {
-                bail!("Refusing to grant capabilities in group/world-writable directory: {}", parent.display());
+                bail!(
+                    "Refusing to grant capabilities in group/world-writable directory: {}",
+                    parent.display()
+                );
             }
         }
     }
@@ -366,7 +381,10 @@ pub fn grant_linux_tun_caps(binary: &std::path::Path) -> anyhow::Result<()> {
         bail!("Authorization cancelled or setcap failed (status {status})");
     }
     if !binary_has_tun_caps(&canonical) {
-        bail!("TUN capabilities were not applied to {}", canonical.display());
+        bail!(
+            "TUN capabilities were not applied to {}",
+            canonical.display()
+        );
     }
     Ok(())
 }

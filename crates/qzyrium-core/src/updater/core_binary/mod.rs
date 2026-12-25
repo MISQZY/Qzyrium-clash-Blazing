@@ -7,9 +7,9 @@ pub use sources::{
     resolve_core_source, resolve_core_source_from_settings, CoreChannel,
 };
 
-use super::http::{apply_mirror, github_json};
 #[cfg(feature = "backup-zip")]
 use super::http::lookup_sha256_in_sums_bytes;
+use super::http::{apply_mirror, github_json};
 #[cfg(feature = "backup-zip")]
 use super::types::extract_github_asset_sha256;
 #[cfg(feature = "backup-zip")]
@@ -133,8 +133,7 @@ async fn fetch_https_capped(
             Err(_) => {}
         }
     }
-    let dedup_fallback =
-        fallback_proxy.filter(|p| env_proxy.as_deref() != Some(p.trim()));
+    let dedup_fallback = fallback_proxy.filter(|p| env_proxy.as_deref() != Some(p.trim()));
     with_proxy_fallback(dedup_fallback, |proxy| {
         let parsed = parsed.clone();
         async move { fetch_https_capped_once(&parsed, timeout, max_bytes, proxy.as_deref()).await }
@@ -363,12 +362,12 @@ pub async fn download_and_install_core_for_source_with_proxy(
     fallback_proxy: Option<&str>,
 ) -> Result<()> {
     let parsed = reqwest::Url::parse(download_url).context("Invalid core download URL")?;
-    validate_external_url(&parsed, false).context("Core download URL failed security validation")?;
+    validate_external_url(&parsed, false)
+        .context("Core download URL failed security validation")?;
 
     let asset_name = extract_core_asset_name(&parsed, &source.asset_prefix)?;
 
-    let expected_sha256 =
-        fetch_official_core_sha256(source, &asset_name, fallback_proxy).await?;
+    let expected_sha256 = fetch_official_core_sha256(source, &asset_name, fallback_proxy).await?;
 
     let bytes = fetch_https_capped(
         download_url,

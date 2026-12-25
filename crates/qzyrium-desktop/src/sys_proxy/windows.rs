@@ -3,7 +3,9 @@ use super::{
     Recovery,
 };
 use anyhow::Result;
-use qzyrium_service::security::{current_user_sid_string, is_valid_sid_string, OwnedSecurityDescriptor};
+use qzyrium_service::security::{
+    current_user_sid_string, is_valid_sid_string, OwnedSecurityDescriptor,
+};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 use winreg::enums::*;
@@ -45,7 +47,9 @@ impl SysProxyMutexGuard {
         use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 
         let sd = sys_proxy_mutex_security_descriptor();
-        let sa = sd.as_ref().map(OwnedSecurityDescriptor::security_attributes);
+        let sa = sd
+            .as_ref()
+            .map(OwnedSecurityDescriptor::security_attributes);
         let sa_ptr = sa.as_ref().map(|s| s as *const SECURITY_ATTRIBUTES);
 
         // Keep `sd` alive across `CreateMutexW`, then drop it immediately to call `LocalFree`.

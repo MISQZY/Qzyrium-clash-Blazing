@@ -5,8 +5,8 @@ use crate::format::format_unix_timestamp;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled,
 };
 use gpui_component::StyledExt;
 use qzyrium_core::ProfileItem;

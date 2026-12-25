@@ -74,10 +74,7 @@ fn wait_for_pid_exit_unix(pid: u32, timeout: Duration) {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn strip_appimage_mount_paths(
-    val: &std::ffi::OsStr,
-    appdir: Option<&Path>,
-) -> Option<OsString> {
+fn strip_appimage_mount_paths(val: &std::ffi::OsStr, appdir: Option<&Path>) -> Option<OsString> {
     let filtered: Vec<PathBuf> = std::env::split_paths(val)
         .filter(|entry| {
             let s = entry.to_string_lossy();
@@ -139,8 +136,7 @@ pub fn run_appimage_update(args: AppImageUpdateArgs, data_dir: &Path) -> Result<
     }
 
     // Open and verify the source handle BEFORE waiting for parent_pid to avoid the 30s TOCTOU window.
-    let mut source_handle =
-        open_verified_update_source(&source_appimage, &args.expected_sha256)?;
+    let mut source_handle = open_verified_update_source(&source_appimage, &args.expected_sha256)?;
 
     wait_for_pid_exit_unix(args.parent_pid, Duration::from_secs(30));
     std::thread::sleep(Duration::from_millis(200));

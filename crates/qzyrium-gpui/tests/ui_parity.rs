@@ -1,7 +1,7 @@
 use gpui::AssetSource;
 use qzyrium_gpui::{
-    NavTab, QzyriumAssets,
     components::{cubic_bezier, ease_ui, sidebar::tab_icon_name},
+    NavTab, QzyriumAssets,
 };
 
 #[test]
@@ -40,13 +40,25 @@ fn navigation_and_action_icons_match_android_icon_set() {
         let svg = std::str::from_utf8(&bytes).unwrap();
         assert!(svg.contains(r#"stroke-width="1.8""#), "{path}");
     }
-    for name in ["refresh-cw", "zap", "search", "globe", "trash", "x", "check", "plus"] {
+    for name in [
+        "refresh-cw",
+        "zap",
+        "search",
+        "globe",
+        "trash",
+        "x",
+        "check",
+        "plus",
+    ] {
         let path = format!("icons/{name}.svg");
         let bytes = QzyriumAssets.load(&path).unwrap().unwrap();
         let svg = std::str::from_utf8(&bytes).unwrap();
         assert!(svg.contains(r#"fill="currentColor""#), "{path}");
     }
-    let loader = QzyriumAssets.load("icons/loader-circle.svg").unwrap().unwrap();
+    let loader = QzyriumAssets
+        .load("icons/loader-circle.svg")
+        .unwrap()
+        .unwrap();
     let loader_svg = std::str::from_utf8(&loader).unwrap();
     assert!(loader_svg.contains(r#"stroke-linecap="round""#));
 }

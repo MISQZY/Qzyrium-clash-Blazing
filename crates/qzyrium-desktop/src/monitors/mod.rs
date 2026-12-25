@@ -206,7 +206,6 @@ fn spawn_log_batch_consumer(
     .detach();
 }
 
-
 fn spawn_core_only_forwarder(
     mut core_only_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
@@ -220,7 +219,6 @@ fn spawn_core_only_forwarder(
     })
     .detach();
 }
-
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_ui_monitors(

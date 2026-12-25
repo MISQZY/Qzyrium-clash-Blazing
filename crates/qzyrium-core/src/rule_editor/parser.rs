@@ -91,7 +91,9 @@ fn is_paren_payload_rule_type(rule_type: &str) -> bool {
 /// split directly on commas so trailing targets are never swallowed.
 pub(super) fn split_rule_line(input: &str) -> Vec<String> {
     let first_comma = input.find(',');
-    let first_tok = first_comma.map(|i| input[..i].trim()).unwrap_or(input.trim());
+    let first_tok = first_comma
+        .map(|i| input[..i].trim())
+        .unwrap_or(input.trim());
     let is_paren_rule = if first_tok.parse::<usize>().is_ok() {
         if let Some(i) = first_comma {
             let rest = &input[i + 1..];
@@ -223,9 +225,5 @@ pub fn convert_visual_rule_to_string(rule: &VisualRuleItem) -> String {
 /// Normalize a raw rule string (trimming field whitespace and uppercasing the rule type)
 /// so cosmetic spacing/case differences don't cause false mismatches against `source_rule`.
 pub fn canonical_rule_string(raw: &str) -> String {
-    convert_visual_rule_to_string(&parse_rule_string_with_id(
-        raw.trim(),
-        false,
-        String::new(),
-    ))
+    convert_visual_rule_to_string(&parse_rule_string_with_id(raw.trim(), false, String::new()))
 }

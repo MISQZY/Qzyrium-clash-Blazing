@@ -7,8 +7,9 @@ use qzyrium_core::converter::{
 };
 use qzyrium_core::geo::{guess_country_from_name, lookup_country_center};
 use qzyrium_core::rule_editor::{
-    RULE_DEFINITIONS, merge_rule_overrides, parse_base_rules_from_yaml, parse_yaml_to_visual_rules,
+    merge_rule_overrides, parse_base_rules_from_yaml, parse_yaml_to_visual_rules,
     resolve_effective_rules, serialize_rules_to_yaml, to_custom_rules, validate_rule_payload,
+    RULE_DEFINITIONS,
 };
 use qzyrium_core::service_check::{
     default_service_check_targets, matches_service_http_status, validate_service_check_targets,
@@ -72,7 +73,13 @@ fn test_rule_editor_33_types_validation_and_overrides() {
     let base = parse_base_rules_from_yaml(base_yaml);
     assert_eq!(base.len(), 2);
 
-    let custom = vec![test_rule_top("r1", "PROCESS-NAME", "chrome.exe", "DIRECT", 0)];
+    let custom = vec![test_rule_top(
+        "r1",
+        "PROCESS-NAME",
+        "chrome.exe",
+        "DIRECT",
+        0,
+    )];
 
     let merged = merge_rule_overrides(&base, &custom);
     assert_eq!(merged.len(), 3);
@@ -84,7 +91,10 @@ fn test_rule_editor_33_types_validation_and_overrides() {
     assert!(overrides_back.iter().any(|r| r.payload == "chrome.exe"));
 
     let effective = resolve_effective_rules(
-        &["DOMAIN-SUFFIX,google.com,PROXY".into(), "MATCH,DIRECT".into()],
+        &[
+            "DOMAIN-SUFFIX,google.com,PROXY".into(),
+            "MATCH,DIRECT".into(),
+        ],
         &custom,
     );
     assert_eq!(effective[0], "PROCESS-NAME,chrome.exe,DIRECT");
@@ -145,40 +155,64 @@ rules:
     assert!(rendered.contains("127.0.0.1:9099"));
     assert!(rendered.contains("tcp://any:53"));
     assert!(rendered.contains("77.88.8.8"));
-    assert!(rendered.contains("https://mirror.example/https://raw.githubusercontent.com/example/ads.yaml"));
+    assert!(rendered
+        .contains("https://mirror.example/https://raw.githubusercontent.com/example/ads.yaml"));
     assert!(rendered.contains("DOMAIN,example.org,REJECT"));
 }
 
 #[test]
 fn test_subscription_protocols_metadata_and_heuristics() {
     // Hysteria2, TUIC, WireGuard, VLESS Reality+WS
-    assert!(parse_proxy_uri("hysteria2://pw@example.com:443?sni=example.com&obfs=salamander&obfs-password=abc#Hy2Node").is_some());
+    assert!(parse_proxy_uri(
+        "hysteria2://pw@example.com:443?sni=example.com&obfs=salamander&obfs-password=abc#Hy2Node"
+    )
+    .is_some());
     assert!(parse_proxy_uri("tuic://11111111-1111-1111-1111-111111111111:secret@example.com:443?congestion_control=bbr#TuicNode").is_some());
-    assert!(parse_proxy_uri("wireguard://privkey@1.2.3.4:51820?publickey=pub&address=10.0.0.2/32&mtu=1420#WGNode").is_some());
+    assert!(parse_proxy_uri(
+        "wireguard://privkey@1.2.3.4:51820?publickey=pub&address=10.0.0.2/32&mtu=1420#WGNode"
+    )
+    .is_some());
     let vless = parse_proxy_uri("vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality&pbk=pubkey&sid=1234&flow=xtls-rprx-vision&type=ws&path=/ws&host=cdn.example.com#DE-Node").unwrap();
     assert_eq!(vless["flow"], "xtls-rprx-vision");
     assert_eq!(vless["network"], "ws");
 
     // Conversion deduplication
-    let conv = convert_subscription(
-        "trojan://pass@1.1.1.1:443#NodeA\ntrojan://pass@2.2.2.2:443#NodeA\n",
-    )
-    .expect("convert");
+    let conv =
+        convert_subscription("trojan://pass@1.1.1.1:443#NodeA\ntrojan://pass@2.2.2.2:443#NodeA\n")
+            .expect("convert");
     assert!(conv.contains("NodeA (2)"));
 
     // Deep link & clipboard heuristics
-    let dl = parse_clash_deep_link("clash://install-config?url=https%3A%2F%2Fsub.example.com%2Fapi&name=MySub");
-    assert_eq!(dl, Some(("https://sub.example.com/api".into(), Some("MySub".into()))));
-    assert!(is_probable_subscription_url("https://sub.example.com/sub/abc123"));
+    let dl = parse_clash_deep_link(
+        "clash://install-config?url=https%3A%2F%2Fsub.example.com%2Fapi&name=MySub",
+    );
+    assert_eq!(
+        dl,
+        Some(("https://sub.example.com/api".into(), Some("MySub".into())))
+    );
+    assert!(is_probable_subscription_url(
+        "https://sub.example.com/sub/abc123"
+    ));
     assert!(!is_probable_subscription_url("http://localhost:8080/sub"));
-    assert!(!is_probable_subscription_url("https://google.com/search?q=rust"));
+    assert!(!is_probable_subscription_url(
+        "https://google.com/search?q=rust"
+    ));
 
     // Metadata headers
     let mut headers = HeaderMap::new();
-    headers.insert("subscription-userinfo", HeaderValue::from_static("upload=100; download=900; total=1000; expire=1999999999"));
+    headers.insert(
+        "subscription-userinfo",
+        HeaderValue::from_static("upload=100; download=900; total=1000; expire=1999999999"),
+    );
     headers.insert("profile-update-interval", HeaderValue::from_static("12"));
-    headers.insert("announce", HeaderValue::from_static("Maintenance%20tonight"));
-    headers.insert("x-hwid-max-devices-reached", HeaderValue::from_static("true"));
+    headers.insert(
+        "announce",
+        HeaderValue::from_static("Maintenance%20tonight"),
+    );
+    headers.insert(
+        "x-hwid-max-devices-reached",
+        HeaderValue::from_static("true"),
+    );
     let meta = parse_metadata(&headers);
     assert_eq!(meta.server_interval, Some(720));
     assert_eq!(meta.announce.as_deref(), Some("Maintenance tonight"));
@@ -195,8 +229,14 @@ fn test_subscription_protocols_metadata_and_heuristics() {
 
 #[test]
 fn test_geo_and_service_check() {
-    assert_eq!(guess_country_from_name("🇩🇪 Frankfurt 01").as_deref(), Some("DE"));
-    assert_eq!(guess_country_from_name("Amsterdam NL").as_deref(), Some("NL"));
+    assert_eq!(
+        guess_country_from_name("🇩🇪 Frankfurt 01").as_deref(),
+        Some("DE")
+    );
+    assert_eq!(
+        guess_country_from_name("Amsterdam NL").as_deref(),
+        Some("NL")
+    );
     assert!(lookup_country_center("DE").is_some());
     assert!(lookup_country_center("US").is_some());
 
@@ -388,24 +428,41 @@ async fn test_audit_security_and_parity_regressions() {
     // 4. Settings validation & options wholesale replacement
     let mut cfg = qzyrium_core::settings::default_app_config_json();
     cfg["kernel"]["options"] = json!({ "tcp-concurrent": true, "keep-alive-idle": 15 });
-    deep_merge(&mut cfg, &json!({ "kernel": { "options": { "tcp-concurrent": true } } }));
+    deep_merge(
+        &mut cfg,
+        &json!({ "kernel": { "options": { "tcp-concurrent": true } } }),
+    );
     assert!(cfg["kernel"]["options"].get("keep-alive-idle").is_none());
     assert!(validate_settings_value(&json!({ "kernel": { "mixedPort": "bad" } })).is_err());
-    assert!(validate_settings_value(&json!({ "kernel": { "mixedPort": 7895, "controllerPort": 7895 } })).is_err());
-    assert!(validate_settings_value(&json!({ "kernel": { "controllerSecret": "bad\nline" } })).is_err());
+    assert!(validate_settings_value(
+        &json!({ "kernel": { "mixedPort": 7895, "controllerPort": 7895 } })
+    )
+    .is_err());
+    assert!(
+        validate_settings_value(&json!({ "kernel": { "controllerSecret": "bad\nline" } })).is_err()
+    );
 
     // 5. Geo: proxies: null doesn't wipe mixed-port; common English 2-letter words don't false-match countries
     let hdr = parse_profile_header_fast("mixed-port: 7891\nlog-level: debug\nproxies: null\n");
     assert_eq!(hdr.mixed_port, Some(7891));
     assert_eq!(hdr.log_level.as_deref(), Some("debug"));
-    assert_eq!(guess_country_from_name("Connect To Server In Fast Mode"), None);
+    assert_eq!(
+        guess_country_from_name("Connect To Server In Fast Mode"),
+        None
+    );
 
     // 6. URI parser parity: Hysteria2 port hopping, VLESS reality missing pbk, clash-meta://
     let hy2 = parse_proxy_uri("hy2://pw@example.com:20000-30000/?sni=example.com#HyHop").unwrap();
     assert_eq!(hy2["port"], 20000);
     assert_eq!(hy2["ports"], "20000-30000");
-    assert!(parse_proxy_uri("vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality#Bad").is_none());
-    assert!(parse_clash_deep_link("clash-meta://install-config?url=https%3A%2F%2Fexample.com%2Fsub").is_some());
+    assert!(parse_proxy_uri(
+        "vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality#Bad"
+    )
+    .is_none());
+    assert!(parse_clash_deep_link(
+        "clash-meta://install-config?url=https%3A%2F%2Fexample.com%2Fsub"
+    )
+    .is_some());
 
     // 7. Theme CSS injection & case-insensitive reserved ID rejection
     let mut bad_tokens = HashMap::new();
@@ -582,22 +639,25 @@ rules:
     assert!(ThemeStore::validate(&bad_pack).is_err());
 
     // 9. Converter: QZYRIUM-PROXY collision, BOM-prefixed YAML, invalid ssr
-    let collided = convert_subscription(
-        "trojan://p@1.1.1.1:443#PROXY\ntrojan://p@2.2.2.2:443#QZYRIUM-PROXY",
-    )
-    .expect("collision-free conversion");
+    let collided =
+        convert_subscription("trojan://p@1.1.1.1:443#PROXY\ntrojan://p@2.2.2.2:443#QZYRIUM-PROXY")
+            .expect("collision-free conversion");
     assert!(collided.contains("QZYRIUM-PROXY-2"));
     assert!(convert_subscription("\u{feff}proxies: []\nrules:\n  - MATCH,DIRECT\n").is_ok());
     assert!(parse_proxy_uri("ssr://OjA6Ojo6").is_none());
 
     // 10. Profile logo rejects loopback/private & unsafe SVG
     let tmp = tempfile::tempdir().unwrap();
-    assert!(download_profile_logo("http://localhost.:9095/version", tmp.path())
-        .await
-        .is_err());
-    assert!(download_profile_logo("http://127.0.0.1:9095/version", tmp.path())
-        .await
-        .is_err());
+    assert!(
+        download_profile_logo("http://localhost.:9095/version", tmp.path())
+            .await
+            .is_err()
+    );
+    assert!(
+        download_profile_logo("http://127.0.0.1:9095/version", tmp.path())
+            .await
+            .is_err()
+    );
     assert!(download_profile_logo(
         "data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+",
         tmp.path()
@@ -636,9 +696,11 @@ rules:
         .await
         .expect("import case-variant profile ID");
     assert!(p_mgr.get_profile_content("ABC").await.is_ok());
-    assert!(export_backup_json(&s_svc, &p_mgr, backup_dir.path(), "0.2.2")
-        .await
-        .is_ok());
+    assert!(
+        export_backup_json(&s_svc, &p_mgr, backup_dir.path(), "0.2.2")
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -648,13 +710,19 @@ async fn test_rules_and_yaml_audit_regressions() {
         parse_rule_string, parse_yaml_to_visual_rules, resolve_effective_rules,
         serialize_rules_to_yaml, to_custom_rules, validate_rule_payload,
     };
-    use qzyrium_core::{ActiveConfigBuilder, AddProfileDto, CustomRuleItem, ProfileManager, RuleItem};
+    use qzyrium_core::{
+        ActiveConfigBuilder, AddProfileDto, CustomRuleItem, ProfileManager, RuleItem,
+    };
 
     // 1. YAML merge keys (<<: *anchor), non-string keys, and UTF-8 BOM
     let anchored_yaml = "\u{feff}base-rp: &rp\n  type: http\n  behavior: domain\n  interval: 86400\nproxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nsub-rules:\n  my-sub:\n    - DOMAIN,sub.example.com,DIRECT\nrule-providers:\n  ads:\n    <<: *rp\n    url: https://raw.githubusercontent.com/example/ads.yaml\nhosts:\n  80: 127.0.0.1\nrules:\n  - DOMAIN-SUFFIX, google.com, PROXY\n  - domain, example.org, DIRECT\n  - MATCH, PROXY\n";
 
     let base_rules = parse_base_rules_from_yaml(anchored_yaml);
-    assert_eq!(base_rules.len(), 3, "BOM + non-string keys YAML must parse base rules");
+    assert_eq!(
+        base_rules.len(),
+        3,
+        "BOM + non-string keys YAML must parse base rules"
+    );
     let targets = collect_proxy_groups_from_yaml(anchored_yaml);
     assert!(targets.contains(&"PROXY".to_string()));
     assert!(targets.contains(&"my-sub".to_string()));
@@ -688,7 +756,10 @@ async fn test_rules_and_yaml_audit_regressions() {
     let reordered_yaml = "rules:\n  - DOMAIN,example.org,DIRECT\n  - DOMAIN-SUFFIX,google.com,PROXY\n  - MATCH,PROXY\n";
     let reordered_vis = parse_yaml_to_visual_rules(reordered_yaml, &base_rules).expect("reordered");
     let reorder_overrides = to_custom_rules(&reordered_vis);
-    assert!(!reorder_overrides.is_empty(), "YAML reorder must generate move overrides");
+    assert!(
+        !reorder_overrides.is_empty(),
+        "YAML reorder must generate move overrides"
+    );
     let merged_back = merge_rule_overrides(&base_rules, &reorder_overrides);
     assert_eq!(merged_back[0].payload, "example.org");
     assert_eq!(merged_back[1].payload, "google.com");
@@ -701,13 +772,19 @@ async fn test_rules_and_yaml_audit_regressions() {
     with_disabled.insert(0, disabled_custom);
     let yaml_with_disabled = serialize_rules_to_yaml(&with_disabled);
     assert!(yaml_with_disabled.contains("disabled:"));
-    let restored = parse_yaml_to_visual_rules(&yaml_with_disabled, &base_rules).expect("restore disabled");
-    assert!(restored.iter().any(|r| r.payload == "google.com" && !r.enabled && !r.is_deleted));
-    assert!(restored.iter().any(|r| r.payload == "custom.test" && r.is_custom && !r.enabled && !r.is_deleted));
+    let restored =
+        parse_yaml_to_visual_rules(&yaml_with_disabled, &base_rules).expect("restore disabled");
+    assert!(restored
+        .iter()
+        .any(|r| r.payload == "google.com" && !r.enabled && !r.is_deleted));
+    assert!(restored
+        .iter()
+        .any(|r| r.payload == "custom.test" && r.is_custom && !r.enabled && !r.is_deleted));
 
     // 5. Invalid rules entered in YAML mode get validation_error set
     let bad_yaml = "rules:\n  - IP-CIDR,not-an-ip,DIRECT\n  - MATCH,PROXY\n";
-    let bad_vis = parse_yaml_to_visual_rules(bad_yaml, &base_rules).expect("parse with invalid rule");
+    let bad_vis =
+        parse_yaml_to_visual_rules(bad_yaml, &base_rules).expect("parse with invalid rule");
     assert!(bad_vis[0].validation_error.is_some());
 
     // 6. SUB-RULE, logical rules, ports, IP-SUFFIX, unknown types, unmatched `(` in regex
@@ -746,7 +823,9 @@ async fn test_rules_and_yaml_audit_regressions() {
             },
         ],
     );
-    assert!(eff_rules.iter().any(|r| r == "SUB-RULE,(NETWORK,tcp),my-sub"));
+    assert!(eff_rules
+        .iter()
+        .any(|r| r == "SUB-RULE,(NETWORK,tcp),my-sub"));
     assert!(!eff_rules.iter().any(|r| r.contains("invalid")));
     assert!(!eff_rules.iter().any(|r| r.contains("ok.com")));
 
@@ -867,7 +946,8 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
     let yaml_out = serialize_rules_to_yaml(&visual);
     assert!(yaml_out.contains("validationError"));
     assert!(yaml_out.contains("MISSING-GROUP"));
-    let parsed_back = parse_yaml_to_visual_rules(&yaml_out, &base).expect("round-trip quarantined yaml");
+    let parsed_back =
+        parse_yaml_to_visual_rules(&yaml_out, &base).expect("round-trip quarantined yaml");
     let q_back = parsed_back
         .iter()
         .find(|r| r.payload == "broken-group.example")
@@ -879,7 +959,11 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
     );
 
     // 5. Full mihomo -t quarantine loop (runs when bundled resources/sidecar/mihomo(.exe) exists)
-    let bin_name = if cfg!(windows) { "mihomo.exe" } else { "mihomo" };
+    let bin_name = if cfg!(windows) {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    };
     let candidate_bins = [
         std::path::PathBuf::from("resources/sidecar").join(bin_name),
         std::path::PathBuf::from("../../resources/sidecar").join(bin_name),
@@ -888,7 +972,13 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
         let dir = tempdir().unwrap();
         let input_rules = vec![
             test_rule_top("valid-rule", "DOMAIN", "good.example", "DIRECT", 0),
-            test_rule_top("bad-group", "DOMAIN", "badgroup.example", "MISSING-GROUP", 1),
+            test_rule_top(
+                "bad-group",
+                "DOMAIN",
+                "badgroup.example",
+                "MISSING-GROUP",
+                1,
+            ),
             test_rule_top(
                 "bad-type",
                 "INVALID-RULE-TYPE",
@@ -908,7 +998,10 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
         .await
         .expect("quarantine should succeed by marking bad rules");
 
-        assert!(validated[0].validation_error.is_none(), "valid rule stays active");
+        assert!(
+            validated[0].validation_error.is_none(),
+            "valid rule stays active"
+        );
         assert!(
             validated[1]
                 .validation_error
@@ -928,25 +1021,24 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with(".validate-"))
             .collect();
-        assert!(leftover.is_empty(), "temp validation file must be cleaned up");
+        assert!(
+            leftover.is_empty(),
+            "temp validation file must be cleaned up"
+        );
 
         // Recovery: fixing bad-group to PROXY clears its validation_error
         let mut repaired = validated.clone();
         repaired[1].proxy = "PROXY".into();
         repaired[2].rule_type = "DOMAIN".into();
-        let recovered = validate_rules_with_mihomo(
-            &builder,
-            profile_yaml,
-            repaired,
-            &mihomo_bin,
-            dir.path(),
-        )
-        .await
-        .expect("repaired rules should pass");
+        let recovered =
+            validate_rules_with_mihomo(&builder, profile_yaml, repaired, &mihomo_bin, dir.path())
+                .await
+                .expect("repaired rules should pass");
         assert!(recovered.iter().all(|r| r.validation_error.is_none()));
 
         // Base profile error must remain fatal
-        let broken_profile = "proxies: []\nrules:\n  - DOMAIN,base.example,NO-SUCH-BASE-GROUP\n  - MATCH,DIRECT\n";
+        let broken_profile =
+            "proxies: []\nrules:\n  - DOMAIN,base.example,NO-SUCH-BASE-GROUP\n  - MATCH,DIRECT\n";
         let base_err = validate_rules_with_mihomo(
             &builder,
             broken_profile,
@@ -955,16 +1047,19 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
             dir.path(),
         )
         .await;
-        assert!(base_err.is_err(), "invalid base profile rule must fail fatally");
+        assert!(
+            base_err.is_err(),
+            "invalid base profile rule must fail fatally"
+        );
     }
 }
 
 #[tokio::test]
 async fn test_incomplete_backup_does_not_wipe_profiles_or_themes() {
     use qzyrium_core::backup::{export_backup_json, import_backup_json};
-    use qzyrium_core::{AddProfileDto, ProfileManager, SettingService};
     use qzyrium_core::profile_manager::ProfileFetchOptions;
     use qzyrium_core::themes::{CustomThemePack, ThemeStore};
+    use qzyrium_core::{AddProfileDto, ProfileManager, SettingService};
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use tempfile::tempdir;
@@ -1005,8 +1100,14 @@ async fn test_incomplete_backup_does_not_wipe_profiles_or_themes() {
         .await
         .unwrap();
     // Create .yaml.bak files to verify they are also untouched on rejected imports
-    let bak_a = dir.path().join("profiles").join(format!("{}.yaml.bak", p_a.id));
-    let bak_b = dir.path().join("profiles").join(format!("{}.yaml.bak", p_b.id));
+    let bak_a = dir
+        .path()
+        .join("profiles")
+        .join(format!("{}.yaml.bak", p_a.id));
+    let bak_b = dir
+        .path()
+        .join("profiles")
+        .join(format!("{}.yaml.bak", p_b.id));
     std::fs::write(&bak_a, "proxies: []\nrules:\n  - MATCH,DIRECT\n").unwrap();
     std::fs::write(&bak_b, "proxies: []\nrules:\n  - MATCH,REJECT\n").unwrap();
 
@@ -1051,43 +1152,37 @@ async fn test_incomplete_backup_does_not_wipe_profiles_or_themes() {
         wrong_type["profiles"] = bad;
         wrong_type["profileContents"] = json!({});
         wrong_type["settings"]["activeProfileId"] = Value::Null;
-        assert!(import_backup_json(
-            &wrong_type.to_string(),
-            &settings,
-            &profiles,
-            dir.path()
-        )
-        .await
-        .is_err());
+        assert!(
+            import_backup_json(&wrong_type.to_string(), &settings, &profiles, dir.path())
+                .await
+                .is_err()
+        );
     }
 
     // 3. Malformed `themes` entry with valid profiles must fail without wiping themes
     let mut bad_theme: Value = serde_json::from_str(&valid_json).unwrap();
     bad_theme["themes"] = json!([{ "broken": true }]);
-    assert!(import_backup_json(
-        &bad_theme.to_string(),
-        &settings,
-        &profiles,
-        dir.path()
-    )
-    .await
-    .is_err());
+    assert!(
+        import_backup_json(&bad_theme.to_string(), &settings, &profiles, dir.path())
+            .await
+            .is_err()
+    );
 
     // 4. Non-string entry in `profileContents` must fail
     let mut bad_content: Value = serde_json::from_str(&valid_json).unwrap();
     bad_content["profileContents"][&p_a.id] = json!(12345);
-    assert!(import_backup_json(
-        &bad_content.to_string(),
-        &settings,
-        &profiles,
-        dir.path()
-    )
-    .await
-    .is_err());
+    assert!(
+        import_backup_json(&bad_content.to_string(), &settings, &profiles, dir.path())
+            .await
+            .is_err()
+    );
 
     // Verify nothing was deleted or corrupted
     assert_eq!(profiles.get_profiles().await.len(), 2);
-    assert_eq!(profiles.get_active_profile_id().await.as_deref(), Some(p_a.id.as_str()));
+    assert_eq!(
+        profiles.get_active_profile_id().await.as_deref(),
+        Some(p_a.id.as_str())
+    );
     assert!(bak_a.exists() && bak_b.exists());
     assert!(theme_path.exists());
     assert_eq!(themes.load_all().len(), 1);
@@ -1113,6 +1208,9 @@ async fn test_incomplete_backup_does_not_wipe_profiles_or_themes() {
         .await
         .expect("classic backup without themes should succeed");
     assert_eq!(profiles.get_profiles().await.len(), 1);
-    assert!(theme_path.exists(), "classic backup without themes must preserve custom themes");
+    assert!(
+        theme_path.exists(),
+        "classic backup without themes must preserve custom themes"
+    );
     assert_eq!(themes.load_all().len(), 1);
 }

@@ -53,7 +53,9 @@ struct MinimalProfileDoc {
 }
 
 pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
-    let cleaned = profile_yaml.strip_prefix('\u{feff}').unwrap_or(profile_yaml);
+    let cleaned = profile_yaml
+        .strip_prefix('\u{feff}')
+        .unwrap_or(profile_yaml);
     if cleaned.trim().is_empty() {
         return CachedProfileHeader::default();
     }

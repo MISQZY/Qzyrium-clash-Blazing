@@ -66,7 +66,10 @@ use qzyrium_core::process::find_unix_bin;
 #[cfg(target_os = "linux")]
 enum LinuxProxyBackend {
     Gnome(PathBuf),
-    Kde { read: Option<PathBuf>, write: PathBuf },
+    Kde {
+        read: Option<PathBuf>,
+        write: PathBuf,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -282,7 +285,11 @@ fn kde_write_key(kwrite: &Path, key: &str, val: &str) -> Result<()> {
             val,
         ])
         .status()?;
-    anyhow::ensure!(status.success(), "{} failed for key {key}", kwrite.display());
+    anyhow::ensure!(
+        status.success(),
+        "{} failed for key {key}",
+        kwrite.display()
+    );
     Ok(())
 }
 
@@ -426,10 +433,7 @@ fn read_linux_snapshot(backend: &LinuxProxyBackend) -> Result<ProxyRecoverySnaps
 }
 
 #[cfg(target_os = "linux")]
-fn write_linux_snapshot(
-    backend: &LinuxProxyBackend,
-    target: &ProxyRecoverySnapshot,
-) -> Result<()> {
+fn write_linux_snapshot(backend: &LinuxProxyBackend, target: &ProxyRecoverySnapshot) -> Result<()> {
     match backend {
         LinuxProxyBackend::Gnome(gsettings) => write_gnome_snapshot(gsettings, target),
         LinuxProxyBackend::Kde { write, .. } => write_kde_snapshot(write, target),
@@ -470,7 +474,9 @@ pub(super) fn apply(
                 }
             };
             let current = read_linux_snapshot(&backend)?;
-            if restore(dir, &current, None, |orig| write_linux_snapshot(&backend, orig))? {
+            if restore(dir, &current, None, |orig| {
+                write_linux_snapshot(&backend, orig)
+            })? {
                 info!("Restored previous Linux system proxy from recovery journal");
             }
             return Ok(());

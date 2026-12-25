@@ -1,5 +1,5 @@
 use crate::theme::ActiveQzyriumPalette;
-use gpui::{App, IntoElement, ParentElement, Styled, Window, div, img, px};
+use gpui::{div, img, px, App, IntoElement, ParentElement, Styled, Window};
 use gpui_component::{StyledExt, TitleBar as GpuiTitleBar};
 
 /// Custom titlebar matching `QzyriumVPN/src/renderer/src/components/TitleBar.tsx`.

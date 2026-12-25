@@ -3,10 +3,10 @@ use super::DesktopBridgeHooks;
 use crate::paths::{channel_dir, core_binary_name, locate_sidecar_for_channel};
 use anyhow::Result;
 use qzyrium_core::atomic::rename_with_retry;
-use qzyrium_core::ActiveConfigBuilder;
 use qzyrium_core::updater::{
     download_and_install_core_for_source_with_proxy, resolve_core_source_from_settings,
 };
+use qzyrium_core::ActiveConfigBuilder;
 use qzyrium_desktop::MihomoSupervisor;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -360,7 +360,10 @@ impl DesktopBridgeHooks {
                     None,
                     true,
                 )?;
-                anyhow::ensure!(copied > 0, "Selected core binary size is invalid (max 200 MiB)");
+                anyhow::ensure!(
+                    copied > 0,
+                    "Selected core binary size is invalid (max 200 MiB)"
+                );
                 Ok(())
             })
             .await??;

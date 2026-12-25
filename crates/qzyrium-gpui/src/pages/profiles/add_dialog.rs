@@ -1,16 +1,16 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn_el, dialog_cancel_btn, dialog_card, dialog_close_btn,
-    dialog_footer, dialog_header, dialog_title_block,
+    dialog_action_btn_el, dialog_cancel_btn, dialog_card, dialog_close_btn, dialog_footer,
+    dialog_header, dialog_title_block, DialogBtnTone,
 };
 use crate::components::form::{checkbox_chip, disclosure_toggle, field_block, mode_card};
-use crate::components::{animate_enter, info_tooltip_icon, modal_backdrop, stable_label};
 use crate::components::toolbar::segmented_tabs_full;
+use crate::components::{animate_enter, info_tooltip_icon, modal_backdrop, stable_label};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Styled, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
+    Styled,
 };
 use gpui_component::input::Editor;
 use gpui_component::scroll::ScrollableElement as _;

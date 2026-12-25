@@ -1,4 +1,4 @@
-use gpui::{Hsla, PathBuilder, Window, point, px};
+use gpui::{point, px, Hsla, PathBuilder, Window};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -56,9 +56,9 @@ pub(super) fn layout_labels(
             for x in [e.x + 10., e.x - width - 10.] {
                 if x < left
                     || x + width > right
-                    || placed
-                        .iter()
-                        .any(|&(a, b, w)| (y - b).abs() < 20. && x < a + w + 5. && x + width + 5. > a)
+                    || placed.iter().any(|&(a, b, w)| {
+                        (y - b).abs() < 20. && x < a + w + 5. && x + width + 5. > a
+                    })
                     || endpoints
                         .iter()
                         .any(|m| (y - m.y).abs() < 15. && x < m.x + 7. && x + width > m.x - 7.)
@@ -84,11 +84,7 @@ pub(super) fn layout_labels(
     out
 }
 
-pub(super) fn paint_cached_labels(
-    labels: &[CachedLabel],
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
+pub(super) fn paint_cached_labels(labels: &[CachedLabel], window: &mut Window, cx: &mut gpui::App) {
     for label in labels {
         if let Some(ref leader) = label.leader {
             window.paint_path(leader.clone(), label.leader_color);
@@ -197,7 +193,7 @@ fn route_tooltip_localizes_and_collapses_duplicate_endpoints() {
 #[cfg(test)]
 mod reveal_tests {
     use super::super::geometry::CachedRouteGeom;
-    use super::super::{REVEAL_SECONDS, Reveal, sync_route_reveals};
+    use super::super::{sync_route_reveals, Reveal, REVEAL_SECONDS};
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
@@ -267,7 +263,12 @@ mod reveal_tests {
         reveals.insert("a".to_string(), Reveal::new(t0));
 
         // Adding B starts B at 0 while leaving A fully revealed.
-        sync_route_reveals(&mut reveals, std::slice::from_ref(&a), &[a.clone(), b.clone()], t1);
+        sync_route_reveals(
+            &mut reveals,
+            std::slice::from_ref(&a),
+            &[a.clone(), b.clone()],
+            t1,
+        );
         assert_eq!(reveals["a"].sample(t1, true), REVEAL_SECONDS);
         assert_eq!(reveals["b"].sample(t1, true), 0.);
 

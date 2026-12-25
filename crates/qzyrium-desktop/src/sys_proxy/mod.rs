@@ -16,7 +16,10 @@ use tracing::warn;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ProxyRecoverySnapshot {
-    #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )]
     pub(super) proxy_enable: Option<u32>,
     pub(super) proxy_server: Option<String>,
     pub(super) proxy_override: Option<String>,
@@ -44,16 +47,17 @@ fn default_proxy_port_str() -> &'static str {
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn default_proxy_endpoint() -> &'static str {
     static ENDPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ENDPOINT.get_or_init(|| {
-        format_host_port("127.0.0.1", qzyrium_core::settings::DEFAULT_MIXED_PORT)
-    })
+    ENDPOINT
+        .get_or_init(|| format_host_port("127.0.0.1", qzyrium_core::settings::DEFAULT_MIXED_PORT))
 }
 
 /// Split a formatted `host:port` (or `[ipv6]:port`) proxy endpoint into `(clean_host, port)`.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn split_proxy_endpoint(server: &str) -> (&str, &str) {
     let default_port = default_proxy_port_str();
-    let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", default_port));
+    let (host, port) = server
+        .rsplit_once(':')
+        .unwrap_or(("127.0.0.1", default_port));
     let host_clean = host.trim_matches(['[', ']']);
     (
         if host_clean.is_empty() {
@@ -347,9 +351,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let old = br#"{"proxy_enable":1}"#;
         std::fs::write(journal_path(dir.path()), old)?;
-        assert!(!restore(dir.path(), &Default::default(), None, |_| panic!(
-            "unexpected write"
-        ))?);
+        assert!(!restore(
+            dir.path(),
+            &Default::default(),
+            None,
+            |_| panic!("unexpected write")
+        )?);
         let archived = std::fs::read_dir(dir.path())?.next().unwrap()?.path();
         assert_eq!(std::fs::read(archived)?, old);
         Ok(())
@@ -368,10 +375,12 @@ mod tests {
             service_originals: Default::default(),
         };
         save_journal(dir.path(), &record)?;
-        assert!(restore(dir.path(), &record.applied, None, |_| anyhow::bail!(
-            "write denied"
-        ))
-        .is_err());
+        assert!(
+            restore(dir.path(), &record.applied, None, |_| anyhow::bail!(
+                "write denied"
+            ))
+            .is_err()
+        );
         assert!(read_journal(dir.path())?.is_some());
         assert!(!restore(dir.path(), &record.original, None, |_| panic!(
             "unexpected write"
@@ -383,12 +392,17 @@ mod tests {
     #[test]
     fn split_proxy_endpoint_and_parse_bypass_list_handle_ipv4_ipv6_and_local() {
         let missing: Option<String> = None;
-        let fallback = missing.as_deref().unwrap_or_else(|| default_proxy_endpoint());
+        let fallback = missing
+            .as_deref()
+            .unwrap_or_else(|| default_proxy_endpoint());
         assert_eq!(
             fallback,
             format!("127.0.0.1:{}", qzyrium_core::settings::DEFAULT_MIXED_PORT)
         );
-        assert_eq!(split_proxy_endpoint("127.0.0.1:7895"), ("127.0.0.1", "7895"));
+        assert_eq!(
+            split_proxy_endpoint("127.0.0.1:7895"),
+            ("127.0.0.1", "7895")
+        );
         assert_eq!(split_proxy_endpoint("[::1]:10808"), ("::1", "10808"));
         assert_eq!(split_proxy_endpoint("invalid"), ("127.0.0.1", "7895"));
         assert_eq!(

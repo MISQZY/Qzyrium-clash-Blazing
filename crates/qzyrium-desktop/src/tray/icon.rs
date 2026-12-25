@@ -97,7 +97,11 @@ fn render_status_icon_rgba(visual: TrayVisualState) -> Vec<u8> {
                     + src[s_idx + 2] as f32 * 0.0722)
                     .round();
                 for ch in 0..3 {
-                    let fg = if grayscale { gray } else { src[s_idx + ch] as f32 };
+                    let fg = if grayscale {
+                        gray
+                    } else {
+                        src[s_idx + ch] as f32
+                    };
                     let blended = (fg * alpha + canvas[d_idx + ch] as f32 * (1.0 - alpha)).round();
                     canvas[d_idx + ch] = blended.clamp(0.0, 255.0) as u8;
                 }

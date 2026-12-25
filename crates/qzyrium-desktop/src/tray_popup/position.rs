@@ -443,7 +443,12 @@ mod tests {
         };
         // Bottom taskbar
         let (x, y) = compute_tray_popup_position(
-            LogicalRect { x: 1700.0, y: 1040.0, width: 24.0, height: 24.0 },
+            LogicalRect {
+                x: 1700.0,
+                y: 1040.0,
+                width: 24.0,
+                height: 24.0,
+            },
             wa,
             320.0,
             400.0,
@@ -451,9 +456,19 @@ mod tests {
         assert_eq!((x, y), (1552.0, 624.0));
 
         // Top taskbar
-        let wa_top = LogicalRect { x: 0.0, y: 40.0, width: 1920.0, height: 1040.0 };
+        let wa_top = LogicalRect {
+            x: 0.0,
+            y: 40.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
         let (_, y_top) = compute_tray_popup_position(
-            LogicalRect { x: 1700.0, y: 8.0, width: 24.0, height: 24.0 },
+            LogicalRect {
+                x: 1700.0,
+                y: 8.0,
+                width: 24.0,
+                height: 24.0,
+            },
             wa_top,
             320.0,
             400.0,
@@ -461,9 +476,19 @@ mod tests {
         assert_eq!(y_top, 48.0);
 
         // Left taskbar
-        let wa_left = LogicalRect { x: 64.0, y: 0.0, width: 1856.0, height: 1080.0 };
+        let wa_left = LogicalRect {
+            x: 64.0,
+            y: 0.0,
+            width: 1856.0,
+            height: 1080.0,
+        };
         let (x_left, _) = compute_tray_popup_position(
-            LogicalRect { x: 16.0, y: 900.0, width: 24.0, height: 24.0 },
+            LogicalRect {
+                x: 16.0,
+                y: 900.0,
+                width: 24.0,
+                height: 24.0,
+            },
             wa_left,
             320.0,
             400.0,
@@ -471,9 +496,19 @@ mod tests {
         assert_eq!(x_left, 72.0);
 
         // Right taskbar
-        let wa_right = LogicalRect { x: 0.0, y: 0.0, width: 1856.0, height: 1080.0 };
+        let wa_right = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1856.0,
+            height: 1080.0,
+        };
         let (x_right, _) = compute_tray_popup_position(
-            LogicalRect { x: 1872.0, y: 900.0, width: 24.0, height: 24.0 },
+            LogicalRect {
+                x: 1872.0,
+                y: 900.0,
+                width: 24.0,
+                height: 24.0,
+            },
             wa_right,
             320.0,
             400.0,
@@ -481,9 +516,19 @@ mod tests {
         assert_eq!(x_right, 1528.0);
 
         // Secondary monitor with negative X coordinates
-        let wa_neg = LogicalRect { x: -1920.0, y: 0.0, width: 1920.0, height: 1032.0 };
+        let wa_neg = LogicalRect {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1032.0,
+        };
         let (x_neg, y_neg) = compute_tray_popup_position(
-            LogicalRect { x: -100.0, y: 1040.0, width: 24.0, height: 24.0 },
+            LogicalRect {
+                x: -100.0,
+                y: 1040.0,
+                width: 24.0,
+                height: 24.0,
+            },
             wa_neg,
             320.0,
             400.0,
@@ -492,7 +537,12 @@ mod tests {
 
         // Overflow flyout inside work area places popup above icon
         let (_, y_fly) = compute_tray_popup_position(
-            LogicalRect { x: 1700.0, y: 900.0, width: 24.0, height: 24.0 },
+            LogicalRect {
+                x: 1700.0,
+                y: 900.0,
+                width: 24.0,
+                height: 24.0,
+            },
             wa,
             320.0,
             400.0,
@@ -583,8 +633,18 @@ mod tests {
     #[test]
     fn classify_hover_zone_top_left_right_and_hidpi() {
         // Top taskbar: popup below icon
-        let icon_top = PhysicalRect { x: 1000.0, y: 8.0, width: 24.0, height: 24.0 };
-        let popup_below = PhysicalRect { x: 888.0, y: 48.0, width: 248.0, height: 266.0 };
+        let icon_top = PhysicalRect {
+            x: 1000.0,
+            y: 8.0,
+            width: 24.0,
+            height: 24.0,
+        };
+        let popup_below = PhysicalRect {
+            x: 888.0,
+            y: 48.0,
+            width: 248.0,
+            height: 266.0,
+        };
         assert_eq!(
             classify_hover_zone(1012.0, 40.0, icon_top, popup_below, 1.0, true),
             HoverZoneHit::Bridge
@@ -595,8 +655,18 @@ mod tests {
         );
 
         // Left taskbar: popup right of icon
-        let icon_left = PhysicalRect { x: 16.0, y: 500.0, width: 24.0, height: 24.0 };
-        let popup_right = PhysicalRect { x: 72.0, y: 379.0, width: 248.0, height: 266.0 };
+        let icon_left = PhysicalRect {
+            x: 16.0,
+            y: 500.0,
+            width: 24.0,
+            height: 24.0,
+        };
+        let popup_right = PhysicalRect {
+            x: 72.0,
+            y: 379.0,
+            width: 248.0,
+            height: 266.0,
+        };
         assert_eq!(
             classify_hover_zone(55.0, 512.0, icon_left, popup_right, 1.0, true),
             HoverZoneHit::Bridge
@@ -607,8 +677,18 @@ mod tests {
         );
 
         // Right taskbar: popup left of icon
-        let icon_right = PhysicalRect { x: 1872.0, y: 500.0, width: 24.0, height: 24.0 };
-        let popup_left = PhysicalRect { x: 1600.0, y: 379.0, width: 248.0, height: 266.0 };
+        let icon_right = PhysicalRect {
+            x: 1872.0,
+            y: 500.0,
+            width: 24.0,
+            height: 24.0,
+        };
+        let popup_left = PhysicalRect {
+            x: 1600.0,
+            y: 379.0,
+            width: 248.0,
+            height: 266.0,
+        };
         assert_eq!(
             classify_hover_zone(1858.0, 512.0, icon_right, popup_left, 1.0, true),
             HoverZoneHit::Bridge
@@ -619,8 +699,18 @@ mod tests {
         );
 
         // High DPI (scale = 1.5)
-        let icon_hd = PhysicalRect { x: 1700.0, y: 1044.0, width: 36.0, height: 36.0 };
-        let popup_hd = PhysicalRect { x: 1532.0, y: 621.0, width: 372.0, height: 399.0 };
+        let icon_hd = PhysicalRect {
+            x: 1700.0,
+            y: 1044.0,
+            width: 36.0,
+            height: 36.0,
+        };
+        let popup_hd = PhysicalRect {
+            x: 1532.0,
+            y: 621.0,
+            width: 372.0,
+            height: 399.0,
+        };
         // At 1.5x, margin_phys = 12px (anchor = 1032), popup_tol = 4.5px, icon_tol = 2.25px
         assert_eq!(
             classify_hover_zone(1718.0, 1026.0, icon_hd, popup_hd, 1.5, true),

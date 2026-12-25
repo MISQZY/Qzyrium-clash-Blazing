@@ -1,12 +1,12 @@
-use super::super::{SettingsPageView, inline_save_btn};
+use super::super::{inline_save_btn, SettingsPageView};
 use crate::components::form::{
     setting_input_row, setting_row, setting_toggle_row, settings_select,
 };
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled,
 };
 use gpui_component::StyledExt;
 use serde_json::json;
@@ -74,7 +74,12 @@ impl SettingsPageView {
                         auto_start,
                         move |cx| {
                             st_as.update(cx, |s, cx| {
-                                s.persist_startup_settings(!auto_start, auto_start_admin, silent_start, cx);
+                                s.persist_startup_settings(
+                                    !auto_start,
+                                    auto_start_admin,
+                                    silent_start,
+                                    cx,
+                                );
                             });
                         },
                     ))
@@ -84,7 +89,10 @@ impl SettingsPageView {
                         "set-autoconn",
                         "autoConnect",
                         cx.t("networksettings", "startCoreOnLaunch"),
-                        cx.t("networksettings", "automaticallyStartMihomoWhenQzyriumOpens"),
+                        cx.t(
+                            "networksettings",
+                            "automaticallyStartMihomoWhenQzyriumOpens",
+                        ),
                         auto_connect,
                     ))
                     .child(setting_toggle_row(
@@ -95,7 +103,12 @@ impl SettingsPageView {
                         silent_start,
                         move |cx| {
                             st_sil.update(cx, |s, cx| {
-                                s.persist_startup_settings(auto_start, auto_start_admin, !silent_start, cx);
+                                s.persist_startup_settings(
+                                    auto_start,
+                                    auto_start_admin,
+                                    !silent_start,
+                                    cx,
+                                );
                             });
                         },
                     ))
@@ -189,34 +202,38 @@ impl SettingsPageView {
                         220.0,
                     ))
                     .child(
-                        div().flex().justify_end().pt(px(2.0)).child(inline_save_btn(
-                            &p,
-                            "save-perf-nums",
-                            cx.t("common", "save"),
-                            cx.listener(|this, _, window, cx| {
-                                this.save_general_u64_fields(
-                                    &[
-                                        (
-                                            &this.conn_interval_input,
-                                            "connectionInterval",
-                                            "connectionInterval",
-                                            500,
-                                            15000,
-                                        ),
-                                        (&this.max_logs_input, "maxLogs", "maxLogs", 100, 5000),
-                                        (
-                                            &this.auto_release_mins_input,
-                                            "autoReleaseWindowMinutes",
-                                            "autoReleaseWindowMinutes",
-                                            1,
-                                            240,
-                                        ),
-                                    ],
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .pt(px(2.0))
+                            .child(inline_save_btn(
+                                &p,
+                                "save-perf-nums",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, window, cx| {
+                                    this.save_general_u64_fields(
+                                        &[
+                                            (
+                                                &this.conn_interval_input,
+                                                "connectionInterval",
+                                                "connectionInterval",
+                                                500,
+                                                15000,
+                                            ),
+                                            (&this.max_logs_input, "maxLogs", "maxLogs", 100, 5000),
+                                            (
+                                                &this.auto_release_mins_input,
+                                                "autoReleaseWindowMinutes",
+                                                "autoReleaseWindowMinutes",
+                                                1,
+                                                240,
+                                            ),
+                                        ],
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )),
                     )
                     .child(setting_row(
                         &p,
@@ -307,33 +324,37 @@ impl SettingsPageView {
                         220.0,
                     ))
                     .child(
-                        div().flex().justify_end().pt(px(2.0)).child(inline_save_btn(
-                            &p,
-                            "save-sub-nums",
-                            cx.t("common", "save"),
-                            cx.listener(|this, _, window, cx| {
-                                this.save_general_u64_fields(
-                                    &[
-                                        (
-                                            &this.prof_upd_interval_input,
-                                            "profileUpdateInterval",
-                                            "profileUpdateInterval",
-                                            5,
-                                            10080,
-                                        ),
-                                        (
-                                            &this.prof_stale_hours_input,
-                                            "profileStartupMaxAgeHours",
-                                            "profileStartupMaxAgeHours",
-                                            1,
-                                            720,
-                                        ),
-                                    ],
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .pt(px(2.0))
+                            .child(inline_save_btn(
+                                &p,
+                                "save-sub-nums",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, window, cx| {
+                                    this.save_general_u64_fields(
+                                        &[
+                                            (
+                                                &this.prof_upd_interval_input,
+                                                "profileUpdateInterval",
+                                                "profileUpdateInterval",
+                                                5,
+                                                10080,
+                                            ),
+                                            (
+                                                &this.prof_stale_hours_input,
+                                                "profileStartupMaxAgeHours",
+                                                "profileStartupMaxAgeHours",
+                                                1,
+                                                720,
+                                            ),
+                                        ],
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )),
                     )
             },
         )

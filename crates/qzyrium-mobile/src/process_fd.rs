@@ -314,9 +314,7 @@ mod tests {
         assert_eq!(ok.args, vec!["-d", "/run", "-f", "/run/config.yaml"]);
         assert_eq!(ok.source_fd, 42);
         assert_eq!(ok.target_fd, 3);
-        assert!(ok
-            .env
-            .contains(&("GOGC".to_string(), "100".to_string())));
+        assert!(ok.env.contains(&("GOGC".to_string(), "100".to_string())));
 
         assert!(parse_spawn_request("", "[]", "{}", 42, 3).is_err());
         assert!(parse_spawn_request("/bin/sh", "[]", "{}", -1, 3).is_err());

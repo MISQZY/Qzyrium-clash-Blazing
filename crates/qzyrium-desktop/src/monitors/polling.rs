@@ -38,7 +38,6 @@ fn compute_profile_schedule_key(s: &qzyrium_gpui::AppState) -> ProfileScheduleKe
     (loaded, global_mins, profiles)
 }
 
-
 pub(super) fn spawn_profile_auto_updater(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
     tokio_handle: tokio::runtime::Handle,
@@ -52,7 +51,11 @@ pub(super) fn spawn_profile_auto_updater(
         let s = state_entity.read(cx);
         (
             compute_profile_schedule_key(s),
-            (s.settings_version(), s.profiles_version, s.initial_profiles_loaded),
+            (
+                s.settings_version(),
+                s.profiles_version,
+                s.initial_profiles_loaded,
+            ),
         )
     };
     let (sched_tx, mut sched_rx) = tokio::sync::watch::channel(initial_key);
@@ -63,7 +66,11 @@ pub(super) fn spawn_profile_auto_updater(
 
     cx.observe(&state_entity, move |entity, cx| {
         let s = entity.read(cx);
-        let ver = (s.settings_version(), s.profiles_version, s.initial_profiles_loaded);
+        let ver = (
+            s.settings_version(),
+            s.profiles_version,
+            s.initial_profiles_loaded,
+        );
         if ver == last_sched_ver {
             return;
         }
@@ -204,7 +211,6 @@ fn compute_connections_poll_ms(s: &qzyrium_gpui::AppState) -> Option<u64> {
     }
 }
 
-
 pub(super) fn spawn_connections_poller(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
     tokio_handle: tokio::runtime::Handle,
@@ -289,4 +295,3 @@ pub(super) fn spawn_connections_poller(
     })
     .detach();
 }
-

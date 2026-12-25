@@ -1,12 +1,12 @@
 mod acl;
 mod win_primitives;
 
-pub use acl::{is_path_admin_protected, lock_admin_only_dir, reject_reparse_point};
 #[cfg(all(test, windows))]
 use acl::walk_dir_entries_rejecting_reparse;
-pub use win_primitives::{current_user_sid_string, KillOnCloseJob};
+pub use acl::{is_path_admin_protected, lock_admin_only_dir, reject_reparse_point};
 #[cfg(windows)]
 pub(crate) use win_primitives::sid_to_string;
+pub use win_primitives::{current_user_sid_string, KillOnCloseJob};
 #[cfg(windows)]
 pub use win_primitives::{spawn_elevated_process, ComStaGuard, OwnedSecurityDescriptor};
 
@@ -184,7 +184,9 @@ mod tests {
 
     #[test]
     fn sid_validation_blocks_sddl_injection_and_well_known_groups() {
-        assert!(is_valid_sid_string("S-1-5-21-3623811015-3361044348-30300820-1013"));
+        assert!(is_valid_sid_string(
+            "S-1-5-21-3623811015-3361044348-30300820-1013"
+        ));
         assert!(!is_valid_sid_string("S-1-1-0"));
         assert!(!is_valid_sid_string("S-1-5-11"));
         assert!(!is_valid_sid_string("S-1-5-18"));
@@ -239,10 +241,8 @@ mod tests {
         );
 
         // Child junction inside directory must fail closed (never skipped).
-        let child_err = walk_dir_entries_rejecting_reparse(&root, 32, |child| {
-            Ok(child.is_dir())
-        })
-        .unwrap_err();
+        let child_err =
+            walk_dir_entries_rejecting_reparse(&root, 32, |child| Ok(child.is_dir())).unwrap_err();
         assert!(
             child_err
                 .to_string()

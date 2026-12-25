@@ -7,7 +7,7 @@
 //! - Toolbar: `288px` search + muted segmented Level selector + `36x20` `Autoscroll` Switch
 //! - Bracketless centered level column + semantic connection log syntax highlighting
 
-use crate::components::form::{SelectConfig, mode_card, plain_select};
+use crate::components::form::{mode_card, plain_select, SelectConfig};
 use crate::components::toolbar::{
     icon_btn, icon_btn_disabled, search_toolbar, segmented_tabs, toolbar_checkbox_pill,
 };
@@ -19,15 +19,15 @@ use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
-    prelude::FluentBuilder as _, px,
+    div, list, prelude::FluentBuilder as _, px, Context, Entity, InteractiveElement, IntoElement,
+    ListAlignment, ListState, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::log_format::{
-    ConnectionLogPartKind, clean_log_message, parse_connection_log_parts, parse_mihomo_log_line,
+    clean_log_message, parse_connection_log_parts, parse_mihomo_log_line, ConnectionLogPartKind,
 };
 use qzyrium_core::{LogMessage, LogSource};
 use serde_json::json;
@@ -44,9 +44,7 @@ fn entry_matches_log_filter(
     if level_filter != "all" && normalize_level(&entry.log_type) != norm_filter {
         return false;
     }
-    query.is_empty()
-        || contains_ci(&entry.payload, query)
-        || contains_ci(&entry.time, query)
+    query.is_empty() || contains_ci(&entry.payload, query) || contains_ci(&entry.time, query)
 }
 
 pub struct LogsPageView {
@@ -67,7 +65,12 @@ impl LogsPageView {
         let placeholder = cx.t("logs", "searchLogs");
         let query = state.read(cx).log_search.clone();
         let (search_input, sub1) = super::search_field(
-            &state, placeholder, &query, |s, q| s.log_search = q, window, cx,
+            &state,
+            placeholder,
+            &query,
+            |s, q| s.log_search = q,
+            window,
+            cx,
         );
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
@@ -77,7 +80,13 @@ impl LogsPageView {
             last_clear_gen: 0,
             last_seq: 0,
             last_raw_len: 0,
-            last_scrolled_key: (u64::MAX, LogSource::Mihomo, String::new(), String::new(), false),
+            last_scrolled_key: (
+                u64::MAX,
+                LogSource::Mihomo,
+                String::new(),
+                String::new(),
+                false,
+            ),
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
             previous: Rc::new(Vec::new()),
             _subs: vec![sub1, sub2],
@@ -124,7 +133,10 @@ impl Render for LogsPageView {
                 && self.last_raw_len.saturating_add(pushed) >= raw_logs.len();
 
             if can_incremental {
-                let evicted_raw = self.last_raw_len.saturating_add(pushed).saturating_sub(raw_logs.len());
+                let evicted_raw = self
+                    .last_raw_len
+                    .saturating_add(pushed)
+                    .saturating_sub(raw_logs.len());
                 let prev = Rc::make_mut(&mut self.previous);
                 if evicted_raw > 0 && !prev.is_empty() {
                     // Find how many leading filtered items were evicted from the front of `raw_logs`.
@@ -143,7 +155,9 @@ impl Render for LogsPageView {
                                 .map(std::sync::Arc::as_ptr)
                                 .collect();
                             prev.iter()
-                                .take_while(|item| !raw_ptrs.contains(&std::sync::Arc::as_ptr(item)))
+                                .take_while(|item| {
+                                    !raw_ptrs.contains(&std::sync::Arc::as_ptr(item))
+                                })
                                 .count()
                         }
                     } else {
@@ -177,8 +191,7 @@ impl Render for LogsPageView {
                     .cloned()
                     .collect();
                 let visible_count = filtered.len();
-                self.rows
-                    .reset_with_uniform_height(visible_count, px(28.0));
+                self.rows.reset_with_uniform_height(visible_count, px(28.0));
                 self.previous = Rc::new(filtered);
             }
             self.last_filter_key = filter_key;
@@ -188,7 +201,13 @@ impl Render for LogsPageView {
         }
 
         let visible_count = self.previous.len();
-        let scroll_key = (logs_version, source, level_filter.clone(), query, auto_scroll);
+        let scroll_key = (
+            logs_version,
+            source,
+            level_filter.clone(),
+            query,
+            auto_scroll,
+        );
         if auto_scroll && visible_count > 0 && self.last_scrolled_key != scroll_key {
             self.last_scrolled_key = scroll_key;
             self.rows.scroll_to_end();
@@ -215,7 +234,8 @@ impl Render for LogsPageView {
             .map(|lvl| (lvl.to_string(), cx.t("common", lvl)))
             .collect();
 
-        let (padding, gap) = page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
+        let (padding, gap) =
+            page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
         div()
             .size_full()
             .flex()

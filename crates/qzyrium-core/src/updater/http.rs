@@ -56,8 +56,8 @@ pub(super) fn lookup_sha256_in_sums_bytes(bytes: &[u8], asset_name: &str) -> Opt
 }
 
 fn validate_mirror_https_url(raw: &str, label: &str) -> Result<()> {
-    let parsed = Url::parse(raw)
-        .map_err(|_| SecurityPolicyError::new(format!("Invalid {label} URL")))?;
+    let parsed =
+        Url::parse(raw).map_err(|_| SecurityPolicyError::new(format!("Invalid {label} URL")))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(SecurityPolicyError::new(format!(
             "{label} URL must not contain embedded credentials"
@@ -107,7 +107,8 @@ mod tests {
 
     #[test]
     fn apply_mirror_handles_prefix_and_percent_encoded_template_and_rejects_ssrf() {
-        let target = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb";
+        let target =
+            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb";
 
         // Empty / whitespace mirror leaves URL untouched
         assert_eq!(try_apply_mirror(target, "").unwrap(), target);
@@ -122,11 +123,13 @@ mod tests {
         assert_eq!(apply_mirror(target, "https://ghproxy.net"), expected_prefix);
 
         // `{url}` template mirror percent-encodes target URL
-        let templated =
-            try_apply_mirror(target, "https://mirror.example/?url={url}").unwrap();
+        let templated = try_apply_mirror(target, "https://mirror.example/?url={url}").unwrap();
         assert_eq!(
             templated,
-            format!("https://mirror.example/?url={}", urlencoding::encode(target))
+            format!(
+                "https://mirror.example/?url={}",
+                urlencoding::encode(target)
+            )
         );
         assert_eq!(
             apply_mirror(target, "https://mirror.example/?url={url}"),

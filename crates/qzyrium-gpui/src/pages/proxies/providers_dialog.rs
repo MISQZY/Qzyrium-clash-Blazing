@@ -1,18 +1,16 @@
 //! Scoped ProvidersDialog (Proxy Providers / Rule Providers).
 
-use crate::components::dialog::{
-    dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
-};
-use crate::components::{BadgeTone, badge_pill, lucide_icon, modal_backdrop};
+use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_header, dialog_title_block};
+use crate::components::{badge_pill, lucide_icon, modal_backdrop, BadgeTone};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 
 pub fn render_providers_dialog(
     state_entity: Entity<AppState>,
@@ -174,7 +172,9 @@ pub fn render_providers_dialog(
                                                     .font_semibold()
                                                     .text_color(p.foreground)
                                                     .truncate()
-                                                    .child(crate::components::flag_text(&item.name)),
+                                                    .child(crate::components::flag_text(
+                                                        &item.name,
+                                                    )),
                                             )
                                             .child(badge_pill(
                                                 &p,
@@ -193,7 +193,10 @@ pub fn render_providers_dialog(
                             .when(is_http, |row| {
                                 row.child(
                                     div()
-                                        .id(SharedString::from(format!("upd-prov-{}", pname.clone())))
+                                        .id(SharedString::from(format!(
+                                            "upd-prov-{}",
+                                            pname.clone()
+                                        )))
                                         .flex_shrink_0()
                                         .px(px(10.0))
                                         .py(px(5.0))
@@ -209,14 +212,14 @@ pub fn render_providers_dialog(
                                                 .hover(move |s| s.bg(p.primary.opacity(0.9)))
                                                 .active(move |s| s.bg(p.primary.opacity(0.8)))
                                                 .on_click(move |_, _, cx| {
-                                                st_u.update(cx, |s, cx| {
-                                                    s.update_provider(
-                                                        pname.clone(),
-                                                        item.is_proxy,
-                                                        cx,
-                                                    );
-                                                });
-                                            })
+                                                    st_u.update(cx, |s, cx| {
+                                                        s.update_provider(
+                                                            pname.clone(),
+                                                            item.is_proxy,
+                                                            cx,
+                                                        );
+                                                    });
+                                                })
                                         })
                                         .child(if is_upd {
                                             cx.t("common", "loading")

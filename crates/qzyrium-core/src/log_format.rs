@@ -34,9 +34,8 @@ pub struct LogMessagePart {
 /// Remove ANSI terminal escapes and non-printable control characters while keeping newlines.
 pub fn clean_log_message(message: &str) -> String {
     static ANSI_RE: OnceLock<Regex> = OnceLock::new();
-    let ansi = ANSI_RE.get_or_init(|| {
-        Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("valid ANSI escape regex")
-    });
+    let ansi = ANSI_RE
+        .get_or_init(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("valid ANSI escape regex"));
     let stripped = ansi.replace_all(message, "");
     let normalized = stripped.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::with_capacity(normalized.len());
@@ -189,7 +188,9 @@ pub fn parse_connection_log_parts(message: &str) -> Option<Vec<LogMessagePart>> 
         .expect("valid failed connection log regex")
     });
 
-    let caps = routed.captures(message).or_else(|| failed.captures(message))?;
+    let caps = routed
+        .captures(message)
+        .or_else(|| failed.captures(message))?;
 
     let mut groups: Vec<(usize, usize, ConnectionLogPartKind)> = Vec::with_capacity(6);
     for (name, kind) in [
@@ -255,11 +256,7 @@ fn is_bracket(c: char) -> bool {
     matches!(c, '(' | ')' | '[' | ']')
 }
 
-fn split_neutral_brackets(
-    slice: &str,
-    kind: ConnectionLogPartKind,
-    out: &mut Vec<LogMessagePart>,
-) {
+fn split_neutral_brackets(slice: &str, kind: ConnectionLogPartKind, out: &mut Vec<LogMessagePart>) {
     let mut seg_start = 0usize;
     let mut in_bracket: Option<bool> = None;
 
@@ -317,14 +314,31 @@ mod tests {
         }
 
         // Verify key semantic tokens
-        assert!(parts.iter().any(|p| p.text == "127.0.0.1:52341" && p.kind == Some(ConnectionLogPartKind::Source)));
-        assert!(parts.iter().any(|p| p.text == "chrome.exe" && p.kind == Some(ConnectionLogPartKind::Source)));
-        assert!(parts.iter().any(|p| p.text == "→" && p.kind == Some(ConnectionLogPartKind::Arrow)));
-        assert!(parts.iter().any(|p| p.text == "example.com:443" && p.kind == Some(ConnectionLogPartKind::Destination)));
-        assert!(parts.iter().any(|p| p.text == "DomainSuffix" && p.kind == Some(ConnectionLogPartKind::Rule)));
-        assert!(parts.iter().any(|p| p.text == "example.com" && p.kind == Some(ConnectionLogPartKind::Rule)));
-        assert!(parts.iter().any(|p| p.text == "PROXY" && p.kind == Some(ConnectionLogPartKind::Proxy)));
-        assert!(parts.iter().any(|p| p.text == "🇩🇪 DE-1" && p.kind == Some(ConnectionLogPartKind::Node)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "127.0.0.1:52341" && p.kind == Some(ConnectionLogPartKind::Source)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "chrome.exe" && p.kind == Some(ConnectionLogPartKind::Source)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "→" && p.kind == Some(ConnectionLogPartKind::Arrow)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "example.com:443"
+                && p.kind == Some(ConnectionLogPartKind::Destination)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "DomainSuffix" && p.kind == Some(ConnectionLogPartKind::Rule)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "example.com" && p.kind == Some(ConnectionLogPartKind::Rule)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "PROXY" && p.kind == Some(ConnectionLogPartKind::Proxy)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "🇩🇪 DE-1" && p.kind == Some(ConnectionLogPartKind::Node)));
     }
 
     #[test]
@@ -336,10 +350,19 @@ mod tests {
                 assert_eq!(p.kind, None, "Bracket {:?} must stay neutral", p.text);
             }
         }
-        assert!(parts.iter().any(|p| p.text == "RuleSet" && p.kind == Some(ConnectionLogPartKind::Rule)));
-        assert!(parts.iter().any(|p| p.text == "::1" && p.kind == Some(ConnectionLogPartKind::Source)));
-        assert!(parts.iter().any(|p| p.text == "dns.google:443" && p.kind == Some(ConnectionLogPartKind::Destination)));
-        assert!(parts.last().is_some_and(|p| p.text.contains("error: i/o timeout") && p.kind.is_none()));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "RuleSet" && p.kind == Some(ConnectionLogPartKind::Rule)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "::1" && p.kind == Some(ConnectionLogPartKind::Source)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "dns.google:443"
+                && p.kind == Some(ConnectionLogPartKind::Destination)));
+        assert!(parts
+            .last()
+            .is_some_and(|p| p.text.contains("error: i/o timeout") && p.kind.is_none()));
     }
 
     #[test]
@@ -359,13 +382,27 @@ mod tests {
             msg,
             "[TCP] 127.0.0.1:60511(agy.exe) --> daily-cloudcode-pa.googleapis.com:443 match RuleSet(ai) using AI[🇩🇪 EU-2]"
         );
-        let parts = parse_connection_log_parts(&msg).expect("extracted msg must parse as connection log");
-        assert!(parts.iter().any(|p| p.text == "agy.exe" && p.kind == Some(ConnectionLogPartKind::Source)));
-        assert!(parts.iter().any(|p| p.text == "→" && p.kind == Some(ConnectionLogPartKind::Arrow)));
-        assert!(parts.iter().any(|p| p.text == "daily-cloudcode-pa.googleapis.com:443" && p.kind == Some(ConnectionLogPartKind::Destination)));
-        assert!(parts.iter().any(|p| p.text == "RuleSet" && p.kind == Some(ConnectionLogPartKind::Rule)));
-        assert!(parts.iter().any(|p| p.text == "AI" && p.kind == Some(ConnectionLogPartKind::Proxy)));
-        assert!(parts.iter().any(|p| p.text == "🇩🇪 EU-2" && p.kind == Some(ConnectionLogPartKind::Node)));
+        let parts =
+            parse_connection_log_parts(&msg).expect("extracted msg must parse as connection log");
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "agy.exe" && p.kind == Some(ConnectionLogPartKind::Source)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "→" && p.kind == Some(ConnectionLogPartKind::Arrow)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "daily-cloudcode-pa.googleapis.com:443"
+                && p.kind == Some(ConnectionLogPartKind::Destination)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "RuleSet" && p.kind == Some(ConnectionLogPartKind::Rule)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "AI" && p.kind == Some(ConnectionLogPartKind::Proxy)));
+        assert!(parts
+            .iter()
+            .any(|p| p.text == "🇩🇪 EU-2" && p.kind == Some(ConnectionLogPartKind::Node)));
     }
 
     #[test]
@@ -385,7 +422,10 @@ mod tests {
         )
         .expect("json line should parse");
         assert_eq!(json_msg.log_type, "warning");
-        assert_eq!(json_msg.payload, "[TCP] mihomo --> 1.1.1.1:443 using DIRECT");
+        assert_eq!(
+            json_msg.payload,
+            "[TCP] mihomo --> 1.1.1.1:443 using DIRECT"
+        );
         assert_eq!(json_msg.source, crate::models::LogSource::Mihomo);
 
         let fallback = parse_mihomo_log_message("ERRO[0001] bind: address already in use")
@@ -396,7 +436,10 @@ mod tests {
 
     #[test]
     fn normalize_newlines_borrows_lf_and_normalizes_crlf_and_cr() {
-        assert!(matches!(normalize_newlines("a\nb\n"), Cow::Borrowed("a\nb\n")));
+        assert!(matches!(
+            normalize_newlines("a\nb\n"),
+            Cow::Borrowed("a\nb\n")
+        ));
         assert_eq!(normalize_newlines("a\r\nb\rc\n").as_ref(), "a\nb\nc\n");
     }
 }

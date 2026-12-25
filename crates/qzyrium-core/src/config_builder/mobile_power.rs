@@ -73,12 +73,12 @@ pub(super) fn apply_mobile_power_save(settings: &Json, doc: &mut Json) {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if matches!(gtype.as_str(), "url-test" | "fallback" | "load-balance" | "smart") {
+                if matches!(
+                    gtype.as_str(),
+                    "url-test" | "fallback" | "load-balance" | "smart"
+                ) {
                     obj.insert("lazy".to_string(), json!(true));
-                    let interval = obj
-                        .get("interval")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(300);
+                    let interval = obj.get("interval").and_then(|v| v.as_u64()).unwrap_or(300);
                     if interval < min_auto_interval {
                         obj.insert("interval".to_string(), json!(min_auto_interval));
                     }
@@ -92,8 +92,7 @@ pub(super) fn apply_mobile_power_save(settings: &Json, doc: &mut Json) {
                         && matches!(gtype.as_str(), "url-test" | "smart")
                         && !has_use_providers
                     {
-                        if let Some(proxies) =
-                            obj.get_mut("proxies").and_then(|v| v.as_array_mut())
+                        if let Some(proxies) = obj.get_mut("proxies").and_then(|v| v.as_array_mut())
                         {
                             let mut kept: Vec<Json> = Vec::with_capacity(proxies.len());
                             let mut leaf_count = 0usize;

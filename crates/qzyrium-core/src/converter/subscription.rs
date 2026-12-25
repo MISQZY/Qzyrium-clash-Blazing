@@ -226,7 +226,12 @@ fn parse_content_disposition_filename(cd: &str) -> Option<String> {
     for (marker, strip_charset) in [("filename*=", true), ("filename=", false)] {
         if let Some(idx) = lower.find(marker) {
             let rest = &cd[idx + marker.len()..];
-            let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
+            let val = rest
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"');
             let cleaned = if strip_charset {
                 val.strip_prefix("UTF-8''")
                     .or_else(|| val.strip_prefix("utf-8''"))
@@ -281,7 +286,11 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
                     _ => {}
                 }
             }
-            if found { Some(ui) } else { None }
+            if found {
+                Some(ui)
+            } else {
+                None
+            }
         });
 
     let provider_name = header_str(headers, &["profile-title", "x-profile-title"])
@@ -369,14 +378,13 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
         ],
     );
 
-    let device_status =
-        if header_bool(headers, &["x-hwid-max-devices-reached"]).unwrap_or(false) {
-            Some("limit".to_string())
-        } else if header_bool(headers, &["x-hwid-not-supported"]).unwrap_or(false) {
-            Some("hwid".to_string())
-        } else {
-            None
-        };
+    let device_status = if header_bool(headers, &["x-hwid-max-devices-reached"]).unwrap_or(false) {
+        Some("limit".to_string())
+    } else if header_bool(headers, &["x-hwid-not-supported"]).unwrap_or(false) {
+        Some("hwid".to_string())
+    } else {
+        None
+    };
 
     SubscriptionMetadata {
         provider_name,
@@ -571,8 +579,13 @@ mod deep_link_tests {
     #[test]
     fn parse_clash_deep_link_accepts_public_and_rejects_ssrf_and_credentials() {
         assert_eq!(
-            parse_clash_deep_link("clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub&name=MyVPN"),
-            Some(("https://example.com/sub".to_string(), Some("MyVPN".to_string())))
+            parse_clash_deep_link(
+                "clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub&name=MyVPN"
+            ),
+            Some((
+                "https://example.com/sub".to_string(),
+                Some("MyVPN".to_string())
+            ))
         );
         assert_eq!(
             parse_clash_deep_link("clash://install-config?url=http%3A%2F%2F127.0.0.1%3A9095%2Fsub"),
@@ -583,7 +596,9 @@ mod deep_link_tests {
             None
         );
         assert_eq!(
-            parse_clash_deep_link("clash://install-config?url=https%3A%2F%2Fuser%3Apass%40example.com%2Fsub"),
+            parse_clash_deep_link(
+                "clash://install-config?url=https%3A%2F%2Fuser%3Apass%40example.com%2Fsub"
+            ),
             None
         );
     }

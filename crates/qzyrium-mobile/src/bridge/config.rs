@@ -60,8 +60,7 @@ pub fn bridge_build_config_with_settings(
     let parsed: Value = if settings_json.trim().is_empty() {
         Value::Object(Default::default())
     } else {
-        serde_json::from_str(settings_json)
-            .map_err(|e| format!("Invalid settings JSON: {e}"))?
+        serde_json::from_str(settings_json).map_err(|e| format!("Invalid settings JSON: {e}"))?
     };
     let settings = qzyrium_core::settings::normalize_settings(&parsed)
         .map_err(|e| format!("Invalid settings: {e}"))?;
@@ -245,15 +244,12 @@ pub fn bridge_run_service_checks(
 
     validate_service_check_targets(&targets).map_err(|e| e.to_string())?;
 
-    let (ip_info, results) = super::run_blocking_async(
-        Duration::from_secs(45),
-        "Service checks",
-        async move {
+    let (ip_info, results) =
+        super::run_blocking_async(Duration::from_secs(45), "Service checks", async move {
             run_checks_via_proxy(mixed_port, &targets)
                 .await
                 .map_err(|e| e.to_string())
-        },
-    )??;
+        })??;
 
     serde_json::to_string(&json!({
         "ok": true,

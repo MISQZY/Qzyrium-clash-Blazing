@@ -8,12 +8,12 @@ use crate::format::{format_bytes_locale, format_unix_date};
 use crate::i18n::ActiveI18n;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Animation, AnimationExt, App, Context, Div, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Animation, AnimationExt, App, Context, Div, Hsla,
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled,
 };
-use qzyrium_core::ProfileItem;
 use qzyrium_core::converter::compute_subscription_health;
+use qzyrium_core::ProfileItem;
 
 struct CardSubscriptionSummary {
     locale: String,
@@ -242,12 +242,11 @@ impl ProfilesPageView {
                     .gap(px(6.0))
                     .text_size(px(11.0))
                     .text_color(p.foreground)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .pt(px(1.0))
-                            .child(lucide_icon("megaphone", px(12.0), p.primary)),
-                    )
+                    .child(div().flex_shrink_0().pt(px(1.0)).child(lucide_icon(
+                        "megaphone",
+                        px(12.0),
+                        p.primary,
+                    )))
                     .child(div().flex_1().min_w(px(0.0)).whitespace_normal().child(ann));
                 crate::components::animate_enter(
                     SharedString::from(format!("prof-ann-in-{}", prof.id)),

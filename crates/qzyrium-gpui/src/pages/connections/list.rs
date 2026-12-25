@@ -1,28 +1,28 @@
 //! Connections page header, toolbar, Level-2 process hero, and virtualized content list orchestrator.
 
-use super::ConnectionsPageView;
 use super::list_rows::{render_flat_connection_row, render_process_group_row};
 use super::traffic_value::{
-    ActivePulseMap, PulseTarget, TrafficDirection, TrafficPulse, render_traffic_value,
+    render_traffic_value, ActivePulseMap, PulseTarget, TrafficDirection, TrafficPulse,
 };
-use crate::components::form::{SelectConfig, mode_card, plain_select};
+use super::ConnectionsPageView;
+use crate::components::form::{mode_card, plain_select, SelectConfig};
 use crate::components::process_icon::process_icon;
 use crate::components::toolbar::{
     search_toolbar, segmented_tabs, toolbar_btn, toolbar_checkbox_pill,
 };
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, card_frame, copy_with_feedback, empty_state, lucide_icon,
-    page_heading, tour_target_probe,
+    app_tooltip, badge_pill, card_frame, copy_with_feedback, empty_state, lucide_icon,
+    page_heading, tour_target_probe, BadgeTone,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{ConnectionSortMode, QuickRuleTarget};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Animation, AnimationExt as _, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, uniform_list,
+    div, prelude::FluentBuilder as _, px, uniform_list, Animation, AnimationExt as _, Context,
+    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::ConnectionItem;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -183,17 +183,18 @@ impl ConnectionsPageView {
                             .when(has_connections, |b| {
                                 b.cursor_pointer()
                                     .hover(move |st| {
-                                        st.bg(crate::theme::mix_hsla(
-                                            p.destructive,
-                                            0.22,
-                                            p.card,
-                                        ))
+                                        st.bg(crate::theme::mix_hsla(p.destructive, 0.22, p.card))
                                     })
                                     .on_click(move |_, _, cx| {
-                                        st_close_all.update(cx, |s, cx| s.close_all_connections(cx));
+                                        st_close_all
+                                            .update(cx, |s, cx| s.close_all_connections(cx));
                                     })
                             })
-                            .child(lucide_icon("tabler/plug-connected-x", px(14.0), p.destructive))
+                            .child(lucide_icon(
+                                "tabler/plug-connected-x",
+                                px(14.0),
+                                p.destructive,
+                            ))
                             .child(close_all_lbl),
                     ),
             )
@@ -414,69 +415,63 @@ impl ConnectionsPageView {
                                     self.state.read(cx).is_copied("conn:hero-path");
                                 let p_hover = p.clone();
                                 col.child(
-                                    div()
-                                        .flex()
-                                        .min_w(px(0.0))
-                                        .overflow_hidden()
-                                        .child(
-                                            div()
-                                                .id("hero-proc-path")
-                                                .group("hero-path")
-                                                .max_w_full()
-                                                .min_w(px(0.0))
-                                                .overflow_hidden()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .cursor_pointer()
-                                                .text_color(p.muted_foreground)
-                                                .hover(move |st| st.text_color(p_hover.foreground))
-                                                .tooltip(app_tooltip(path_tip))
-                                                .on_click(move |_, _, cx| {
-                                                    copy_with_feedback(
-                                                        &st_copy_path,
-                                                        "conn:hero-path",
-                                                        path_copy.clone(),
-                                                        cx.t("connections", "copied"),
-                                                        cx,
-                                                    );
-                                                })
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w(px(0.0))
-                                                        .truncate()
-                                                        .text_size(px(11.0))
-                                                        .font_family(mono.clone())
-                                                        .child(path_str),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .when(hero_path_copied, |ic| {
-                                                            ic.opacity(1.0)
-                                                        })
-                                                        .when(!hero_path_copied, |ic| {
-                                                            ic.opacity(0.0).group_hover(
-                                                                "hero-path",
-                                                                |st| st.opacity(0.8),
-                                                            )
-                                                        })
-                                                        .child(lucide_icon(
-                                                            if hero_path_copied {
-                                                                "check"
-                                                            } else {
-                                                                "copy"
-                                                            },
-                                                            px(11.0),
-                                                            if hero_path_copied {
-                                                                p.success
-                                                            } else {
-                                                                p.muted_foreground
-                                                            },
-                                                        )),
-                                                ),
-                                        ),
+                                    div().flex().min_w(px(0.0)).overflow_hidden().child(
+                                        div()
+                                            .id("hero-proc-path")
+                                            .group("hero-path")
+                                            .max_w_full()
+                                            .min_w(px(0.0))
+                                            .overflow_hidden()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .cursor_pointer()
+                                            .text_color(p.muted_foreground)
+                                            .hover(move |st| st.text_color(p_hover.foreground))
+                                            .tooltip(app_tooltip(path_tip))
+                                            .on_click(move |_, _, cx| {
+                                                copy_with_feedback(
+                                                    &st_copy_path,
+                                                    "conn:hero-path",
+                                                    path_copy.clone(),
+                                                    cx.t("connections", "copied"),
+                                                    cx,
+                                                );
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .text_size(px(11.0))
+                                                    .font_family(mono.clone())
+                                                    .child(path_str),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .when(hero_path_copied, |ic| ic.opacity(1.0))
+                                                    .when(!hero_path_copied, |ic| {
+                                                        ic.opacity(0.0)
+                                                            .group_hover("hero-path", |st| {
+                                                                st.opacity(0.8)
+                                                            })
+                                                    })
+                                                    .child(lucide_icon(
+                                                        if hero_path_copied {
+                                                            "check"
+                                                        } else {
+                                                            "copy"
+                                                        },
+                                                        px(11.0),
+                                                        if hero_path_copied {
+                                                            p.success
+                                                        } else {
+                                                            p.muted_foreground
+                                                        },
+                                                    )),
+                                            ),
+                                    ),
                                 )
                             }),
                     ),
@@ -633,124 +628,128 @@ impl ConnectionsPageView {
             .flex()
             .flex_col()
             .when(paused, |el| {
-                el.rounded(px(14.0))
-                    .bg(p.warning.opacity(0.05))
-                    .p(px(4.0))
+                el.rounded(px(14.0)).bg(p.warning.opacity(0.05)).p(px(4.0))
             })
             .when(filtered_count == 0, |col| {
-                col.child(
-                    card_frame(&p)
-                        .flex_1()
-                        .min_h(px(160.0))
-                        .child(empty_state(
-                            &p,
-                            "tabler/plug-connected",
-                            true,
-                            if query.is_empty() {
-                                cx.t("connections", "noActiveConnections")
-                            } else {
-                                cx.t("connections", "noConnectionsMatchYourSearch")
-                            },
-                            None,
-                            None,
-                        )),
-                )
+                col.child(card_frame(&p).flex_1().min_h(px(160.0)).child(empty_state(
+                    &p,
+                    "tabler/plug-connected",
+                    true,
+                    if query.is_empty() {
+                        cx.t("connections", "noActiveConnections")
+                    } else {
+                        cx.t("connections", "noConnectionsMatchYourSearch")
+                    },
+                    None,
+                    None,
+                )))
             })
             // Level 1: Virtualized Process Group Cards
-            .when(filtered_count > 0 && group_by_process && no_selected_process, |col| {
-                col.child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .w_full()
-                        .overflow_hidden()
-                        .child(
-                            uniform_list("conn-proc-list", proc_count, move |range, _, cx| {
-                                let mut rows = Vec::with_capacity(range.len());
-                                for idx in range {
-                                    let Some((proc_name, proc_path, count, dl, ul)) =
-                                        proc_groups_rc.get(idx)
-                                    else {
-                                        continue;
-                                    };
-                                    let (dl_pulse, ul_pulse) = pulses_proc
-                                        .get(&PulseTarget::Proc(proc_name.clone()))
-                                        .copied()
-                                        .unwrap_or((None, None));
-                                    rows.push(render_process_group_row(
-                                        idx,
-                                        proc_name,
-                                        proc_path,
-                                        *count,
-                                        *dl,
-                                        *ul,
-                                        &p_proc,
-                                        &st_proc_list,
-                                        &view_proc,
-                                        hovered_proc.as_deref(),
-                                        dl_pulse,
-                                        ul_pulse,
-                                        animate_pulse,
-                                        cx,
-                                    ));
-                                }
-                                rows
-                            })
-                            .track_scroll(&self.proc_scroll)
-                            .size_full()
-                            .pr(px(crate::components::SCROLLBAR_GUTTER)),
-                        )
-                        .vertical_scrollbar(&self.proc_scroll),
-                )
-            })
+            .when(
+                filtered_count > 0 && group_by_process && no_selected_process,
+                |col| {
+                    col.child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .child(
+                                uniform_list("conn-proc-list", proc_count, move |range, _, cx| {
+                                    let mut rows = Vec::with_capacity(range.len());
+                                    for idx in range {
+                                        let Some((proc_name, proc_path, count, dl, ul)) =
+                                            proc_groups_rc.get(idx)
+                                        else {
+                                            continue;
+                                        };
+                                        let (dl_pulse, ul_pulse) = pulses_proc
+                                            .get(&PulseTarget::Proc(proc_name.clone()))
+                                            .copied()
+                                            .unwrap_or((None, None));
+                                        rows.push(render_process_group_row(
+                                            idx,
+                                            proc_name,
+                                            proc_path,
+                                            *count,
+                                            *dl,
+                                            *ul,
+                                            &p_proc,
+                                            &st_proc_list,
+                                            &view_proc,
+                                            hovered_proc.as_deref(),
+                                            dl_pulse,
+                                            ul_pulse,
+                                            animate_pulse,
+                                            cx,
+                                        ));
+                                    }
+                                    rows
+                                })
+                                .track_scroll(&self.proc_scroll)
+                                .size_full()
+                                .pr(px(crate::components::SCROLLBAR_GUTTER)),
+                            )
+                            .vertical_scrollbar(&self.proc_scroll),
+                    )
+                },
+            )
             // Flat / Drilldown Virtualized Connection Cards
-            .when(filtered_count > 0 && (!group_by_process || !no_selected_process), |col| {
-                col.child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .w_full()
-                        .overflow_hidden()
-                        .child(
-                            uniform_list("conn-flat-list", filtered_count, move |range, _, cx| {
-                                let mut rows = Vec::with_capacity(range.len());
-                                for idx in range {
-                                    let Some(conn) =
-                                        filtered_rc.get(idx).and_then(|&i| all_items.get(i))
-                                    else {
-                                        continue;
-                                    };
-                                    let (dl_pulse, ul_pulse) = pulses_flat
-                                        .get(&PulseTarget::Conn(conn.id.clone()))
-                                        .copied()
-                                        .unwrap_or((None, None));
-                                    rows.push(render_flat_connection_row(
-                                        idx,
-                                        conn,
-                                        &p_flat,
-                                        &st_flat_list,
-                                        &view_flat,
-                                        hovered_flat.as_deref(),
-                                        &emoji_paths,
-                                        dl_pulse,
-                                        ul_pulse,
-                                        animate_pulse,
-                                        !no_selected_process,
-                                        cx,
-                                    ));
-                                }
-                                rows
-                            })
-                            .track_scroll(&self.flat_scroll)
-                            .size_full()
-                            .pr(px(crate::components::SCROLLBAR_GUTTER)),
-                        )
-                        .vertical_scrollbar(&self.flat_scroll),
-                )
-            })
+            .when(
+                filtered_count > 0 && (!group_by_process || !no_selected_process),
+                |col| {
+                    col.child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .child(
+                                uniform_list(
+                                    "conn-flat-list",
+                                    filtered_count,
+                                    move |range, _, cx| {
+                                        let mut rows = Vec::with_capacity(range.len());
+                                        for idx in range {
+                                            let Some(conn) = filtered_rc
+                                                .get(idx)
+                                                .and_then(|&i| all_items.get(i))
+                                            else {
+                                                continue;
+                                            };
+                                            let (dl_pulse, ul_pulse) = pulses_flat
+                                                .get(&PulseTarget::Conn(conn.id.clone()))
+                                                .copied()
+                                                .unwrap_or((None, None));
+                                            rows.push(render_flat_connection_row(
+                                                idx,
+                                                conn,
+                                                &p_flat,
+                                                &st_flat_list,
+                                                &view_flat,
+                                                hovered_flat.as_deref(),
+                                                &emoji_paths,
+                                                dl_pulse,
+                                                ul_pulse,
+                                                animate_pulse,
+                                                !no_selected_process,
+                                                cx,
+                                            ));
+                                        }
+                                        rows
+                                    },
+                                )
+                                .track_scroll(&self.flat_scroll)
+                                .size_full()
+                                .pr(px(crate::components::SCROLLBAR_GUTTER)),
+                            )
+                            .vertical_scrollbar(&self.flat_scroll),
+                    )
+                },
+            )
     }
 }

@@ -1,13 +1,11 @@
 use super::ProfileFetchOptions;
 use crate::atomic::{ensure_safe_identifier, read_checked, write_atomic, WriteBatch};
 use crate::converter::{
-    compute_hwid_header, convert_subscription_with_options,
-    extract_yaml_comment_title, parse_metadata, SubscriptionConvertOptions, SubscriptionMetadata,
+    compute_hwid_header, convert_subscription_with_options, extract_yaml_comment_title,
+    parse_metadata, SubscriptionConvertOptions, SubscriptionMetadata,
 };
 use crate::models::ProfileItem;
-use crate::net::{
-    fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts,
-};
+use crate::net::{fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts};
 use crate::settings::{
     generate_controller_secret, subscription_user_agent, DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS,
     DEFAULT_SUBSCRIPTION_USER_AGENT,
@@ -251,7 +249,10 @@ pub(super) fn scopeguard<F: FnOnce()>(f: F) -> ScopeGuard<F> {
     ScopeGuard(Some(f))
 }
 
-pub(super) fn selected_profile<'a>(list: &'a [ProfileItem], id: Option<&str>) -> Option<&'a ProfileItem> {
+pub(super) fn selected_profile<'a>(
+    list: &'a [ProfileItem],
+    id: Option<&str>,
+) -> Option<&'a ProfileItem> {
     match id {
         Some(id) => list.iter().find(|p| p.id == id),
         None => list.first(),
@@ -323,10 +324,7 @@ pub(super) fn normalized_updated_secs(updated_at: i64) -> i64 {
 
 pub(super) fn is_auto_update_eligible_remote(profile: &ProfileItem) -> bool {
     profile.profile_type == "remote"
-        && profile
-            .url
-            .as_deref()
-            .is_some_and(|u| !u.trim().is_empty())
+        && profile.url.as_deref().is_some_and(|u| !u.trim().is_empty())
         && profile.auto_update != Some(false)
 }
 
@@ -369,7 +367,10 @@ pub fn next_auto_update_delay_secs(
         if !is_auto_update_eligible_remote(profile) {
             continue;
         }
-        let interval_secs = i64::from(effective_profile_interval_mins(profile, global_interval_mins)) * 60;
+        let interval_secs = i64::from(effective_profile_interval_mins(
+            profile,
+            global_interval_mins,
+        )) * 60;
         let updated_secs = normalized_updated_secs(profile.updated_at);
         let delay = if updated_secs <= 0 {
             0u64
@@ -384,4 +385,3 @@ pub fn next_auto_update_delay_secs(
     }
     soonest
 }
-

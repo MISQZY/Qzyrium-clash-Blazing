@@ -102,10 +102,7 @@ fn remove_file_with_retry(path: &Path) {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn open_verified_update_source(
-    source_bin: &Path,
-    expected_sha256: &str,
-) -> Result<std::fs::File> {
+fn open_verified_update_source(source_bin: &Path, expected_sha256: &str) -> Result<std::fs::File> {
     if !qzyrium_core::atomic::is_valid_sha256_hex(expected_sha256) {
         bail!("Invalid or missing expected SHA-256 digest for update source");
     }
@@ -142,8 +139,12 @@ fn replace_binary_with_extension_atomically(
     target_bin: &Path,
     required_ext: &str,
 ) -> Result<()> {
-    let link_meta = std::fs::symlink_metadata(source_bin)
-        .with_context(|| format!("Update source executable not found: {}", source_bin.display()))?;
+    let link_meta = std::fs::symlink_metadata(source_bin).with_context(|| {
+        format!(
+            "Update source executable not found: {}",
+            source_bin.display()
+        )
+    })?;
     if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
         bail!(
             "Refusing symlink or non-regular update source: {}",
@@ -177,9 +178,8 @@ fn replace_binary_from_handle_atomically(
     let resolved_target = if std::fs::symlink_metadata(target_bin)
         .is_ok_and(|m| m.file_type().is_symlink())
     {
-        std::fs::canonicalize(target_bin).with_context(|| {
-            format!("Failed to resolve symlink target {}", target_bin.display())
-        })?
+        std::fs::canonicalize(target_bin)
+            .with_context(|| format!("Failed to resolve symlink target {}", target_bin.display()))?
     } else {
         target_bin.to_path_buf()
     };
@@ -306,13 +306,12 @@ fn is_within_updates_dir(candidate: &Path, data_dir: &Path) -> bool {
 
 /// Remove any leftover `.{name}.update.old` / `.{name}.update.tmp` files adjacent to a portable exe.
 pub fn cleanup_portable_update_artifacts(portable_exe: &Path) {
-    let resolved = if std::fs::symlink_metadata(portable_exe)
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        std::fs::canonicalize(portable_exe).ok()
-    } else {
-        None
-    };
+    let resolved =
+        if std::fs::symlink_metadata(portable_exe).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::canonicalize(portable_exe).ok()
+        } else {
+            None
+        };
     let effective = resolved.as_deref().unwrap_or(portable_exe);
     let Some(parent) = effective.parent() else {
         return;

@@ -6,8 +6,8 @@ use crate::state::{AppState, ToastKind};
 use anyhow::Result;
 use gpui::Context;
 use qzyrium_core::updater::{
-    AppReleaseTarget, check_app_update_with_proxy, download_app_installer_with_progress,
-    fetch_whats_new_releases,
+    check_app_update_with_proxy, download_app_installer_with_progress, fetch_whats_new_releases,
+    AppReleaseTarget,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -214,10 +214,8 @@ async fn launch_downloaded_installer(
                 if let Some(target_appimage) = resolve_linux_appimage_target() {
                     if !paths_refer_to_same_file(&target_appimage, &path) {
                         use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(
-                            &path,
-                            std::fs::Permissions::from_mode(0o755),
-                        );
+                        let _ =
+                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
                         let mut cmd = std::process::Command::new(&path);
                         cmd.arg("--apply-appimage-update")
                             .arg(&target_appimage)
@@ -327,9 +325,7 @@ impl AppState {
                     Some(progress_cb),
                 )
                 .await?;
-                let exists = tokio::fs::metadata(&path)
-                    .await
-                    .is_ok_and(|m| m.is_file());
+                let exists = tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file());
                 Ok((path, exists))
             },
             move |res, s, cx| {
@@ -408,12 +404,17 @@ impl AppState {
                         let expected_owned = expected.to_string();
                         let ok = tokio::task::spawn_blocking(move || {
                             p_check.is_file()
-                                && qzyrium_core::atomic::sha256_file(&p_check)
-                                    .is_ok_and(|actual| actual.eq_ignore_ascii_case(&expected_owned))
+                                && qzyrium_core::atomic::sha256_file(&p_check).is_ok_and(|actual| {
+                                    actual.eq_ignore_ascii_case(&expected_owned)
+                                })
                         })
                         .await
                         .unwrap_or(false);
-                        if ok { Some(p) } else { None }
+                        if ok {
+                            Some(p)
+                        } else {
+                            None
+                        }
                     }
                     _ => None,
                 };
@@ -422,25 +423,25 @@ impl AppState {
                     (ready, initial_expected_sha.clone())
                 } else {
                     // Always resolve a real installer URL + SHA-256 instead of opening the browser releases page.
-                    let (installer_url, expected_sha) =
-                        if let (Some(u), Some(sha)) = (initial_installer_url, initial_expected_sha)
-                        {
-                            (u, Some(sha))
-                        } else {
-                            let fresh = check_app_update_with_proxy(
-                                AppReleaseTarget::Desktop,
-                                &services.app_version,
-                                fallback_proxy.as_deref(),
+                    let (installer_url, expected_sha) = if let (Some(u), Some(sha)) =
+                        (initial_installer_url, initial_expected_sha)
+                    {
+                        (u, Some(sha))
+                    } else {
+                        let fresh = check_app_update_with_proxy(
+                            AppReleaseTarget::Desktop,
+                            &services.app_version,
+                            fallback_proxy.as_deref(),
+                        )
+                        .await?;
+                        let url = fresh.installer_url.ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "{}",
+                                no_installer_tpl.replace("{version}", &fresh.latest_version)
                             )
-                            .await?;
-                            let url = fresh.installer_url.ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "{}",
-                                    no_installer_tpl.replace("{version}", &fresh.latest_version)
-                                )
-                            })?;
-                            (url, fresh.installer_sha256)
-                        };
+                        })?;
+                        (url, fresh.installer_sha256)
+                    };
 
                     let downloaded = download_app_installer_with_progress(
                         AppReleaseTarget::Desktop,

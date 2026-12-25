@@ -16,9 +16,7 @@ use qzyrium_core::{
 };
 #[cfg(windows)]
 use qzyrium_desktop::DesktopSysProxy;
-use qzyrium_desktop::{
-    is_elevated, restart_as_admin, set_auto_start, MihomoSupervisor, PacServer,
-};
+use qzyrium_desktop::{is_elevated, restart_as_admin, set_auto_start, MihomoSupervisor, PacServer};
 use qzyrium_gpui::state::BoxFuture;
 use qzyrium_gpui::DesktopHooks;
 use std::future::Future;
@@ -61,7 +59,9 @@ impl DesktopBridgeHooks {
             .core_epoch_counter
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             .wrapping_add(1);
-        let _ = self.core_epoch_tx.send(Some(CoreEpoch { seq, service_pid }));
+        let _ = self
+            .core_epoch_tx
+            .send(Some(CoreEpoch { seq, service_pid }));
     }
 
     pub(super) fn mark_core_stopped(&self) {
@@ -85,11 +85,7 @@ impl DesktopBridgeHooks {
         Fut: Future<Output = Result<T>>,
     {
         let _guard = self.operation.lock().await;
-        if reject_if_shutting_down
-            && self
-                .shutting_down
-                .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        if reject_if_shutting_down && self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             anyhow::bail!("Application is shutting down");
         }
         op().await
@@ -158,10 +154,7 @@ impl DesktopHooks for DesktopBridgeHooks {
 
     fn set_sys_proxy(&self, enabled: bool) -> BoxFuture<Result<()>> {
         self.boxed_serialized_op(false, move |this| async move {
-            if this
-                .shutting_down
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            if this.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(());
             }
             if !enabled {
@@ -250,7 +243,9 @@ impl DesktopHooks for DesktopBridgeHooks {
     fn install_core_binary(&self, download_url: String) -> BoxFuture<Result<String>> {
         self.install_core_binary_for_channel(
             download_url,
-            qzyrium_core::updater::CoreChannel::Stable.as_str().to_string(),
+            qzyrium_core::updater::CoreChannel::Stable
+                .as_str()
+                .to_string(),
         )
     }
 

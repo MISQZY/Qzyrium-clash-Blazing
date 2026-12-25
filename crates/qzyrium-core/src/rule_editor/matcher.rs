@@ -677,7 +677,8 @@ fn match_port_spec(port: u16, spec: &str) -> bool {
             continue;
         }
         if let Some((start_s, end_s)) = tok.split_once('-') {
-            if let (Ok(start), Ok(end)) = (start_s.trim().parse::<u16>(), end_s.trim().parse::<u16>())
+            if let (Ok(start), Ok(end)) =
+                (start_s.trim().parse::<u16>(), end_s.trim().parse::<u16>())
             {
                 if start <= end && (start..=end).contains(&port) {
                     return true;
@@ -861,13 +862,25 @@ mod tests {
         ];
 
         assert_eq!(
-            match_rules(&rules, &RuleMatchQuery { port: Some(8042), ..Default::default() })
-                .map(|r| r.proxy),
+            match_rules(
+                &rules,
+                &RuleMatchQuery {
+                    port: Some(8042),
+                    ..Default::default()
+                }
+            )
+            .map(|r| r.proxy),
             Some("WEB".into())
         );
         assert_eq!(
-            match_rules(&rules, &RuleMatchQuery { port: Some(443), ..Default::default() })
-                .map(|r| r.proxy),
+            match_rules(
+                &rules,
+                &RuleMatchQuery {
+                    port: Some(443),
+                    ..Default::default()
+                }
+            )
+            .map(|r| r.proxy),
             Some("WEB".into())
         );
         assert_eq!(
@@ -999,21 +1012,13 @@ mod tests {
         ];
 
         assert_eq!(
-            match_rules_with_providers(
-                &rules,
-                &parse_match_target("www.youtube.com"),
-                Some(&idx)
-            )
-            .map(|r| (r.proxy, r.skipped_dynamic_rules)),
+            match_rules_with_providers(&rules, &parse_match_target("www.youtube.com"), Some(&idx))
+                .map(|r| (r.proxy, r.skipped_dynamic_rules)),
             Some(("YouTube".into(), 1)) // private-ips without no-resolve is skipped on domain query
         );
         assert_eq!(
-            match_rules_with_providers(
-                &rules,
-                &parse_match_target("10.1.2.3"),
-                Some(&idx)
-            )
-            .map(|r| (r.proxy, r.skipped_dynamic_rules)),
+            match_rules_with_providers(&rules, &parse_match_target("10.1.2.3"), Some(&idx))
+                .map(|r| (r.proxy, r.skipped_dynamic_rules)),
             Some(("DIRECT".into(), 0))
         );
         assert_eq!(
@@ -1054,21 +1059,13 @@ mod tests {
             Some("Discord".into())
         );
         assert_eq!(
-            match_rules_with_providers(
-                &rules,
-                &parse_match_target("ls.apple.com"),
-                Some(&idx)
-            )
-            .map(|r| r.proxy),
+            match_rules_with_providers(&rules, &parse_match_target("ls.apple.com"), Some(&idx))
+                .map(|r| r.proxy),
             Some("DIRECT".into())
         );
         assert_eq!(
-            match_rules_with_providers(
-                &rules,
-                &parse_match_target("example.com"),
-                Some(&idx)
-            )
-            .map(|r| r.proxy),
+            match_rules_with_providers(&rules, &parse_match_target("example.com"), Some(&idx))
+                .map(|r| r.proxy),
             Some("Прочие сервисы".into())
         );
     }
@@ -1125,7 +1122,10 @@ mod tests {
     #[test]
     fn oversized_regex_is_rejected() {
         assert!(compile_rule_regex("a{1000}{1000}").is_none());
-        let rules = vec![rule("DOMAIN-REGEX", "a{1000}{1000}", "BAD"), rule("MATCH", "", "OK")];
+        let rules = vec![
+            rule("DOMAIN-REGEX", "a{1000}{1000}", "BAD"),
+            rule("MATCH", "", "OK"),
+        ];
         let res = match_rules(&rules, &parse_match_target("aaaa.example")).expect("fallback");
         assert_eq!(res.proxy, "OK");
     }

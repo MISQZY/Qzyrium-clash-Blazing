@@ -161,9 +161,15 @@ mod diff_tests {
         assert_eq!(paired[0].0.as_ref().unwrap().line_no, 1);
         assert_eq!(paired[0].1.as_ref().unwrap().text.as_ref(), "mode: global");
         assert_eq!(paired[0].1.as_ref().unwrap().line_no, 1);
-        assert_eq!(paired[1].0.as_ref().unwrap().text.as_ref(), "log-level: info");
+        assert_eq!(
+            paired[1].0.as_ref().unwrap().text.as_ref(),
+            "log-level: info"
+        );
         assert_eq!(paired[1].0.as_ref().unwrap().line_no, 2);
-        assert_eq!(paired[1].1.as_ref().unwrap().text.as_ref(), "log-level: debug");
+        assert_eq!(
+            paired[1].1.as_ref().unwrap().text.as_ref(),
+            "log-level: debug"
+        );
         assert_eq!(paired[1].1.as_ref().unwrap().line_no, 2);
         assert!(paired[2].0.is_none());
         assert_eq!(paired[2].1.as_ref().unwrap().text.as_ref(), "ipv6: true");
@@ -173,10 +179,7 @@ mod diff_tests {
     #[test]
     fn uneven_delete_and_insert_hunks_preserve_line_number_offsets() {
         // 3 lines deleted, 1 inserted -> subsequent equal lines shift by -2 on the new side.
-        let (unified, paired) = compute_normalized_diff(
-            "a\nb\nc\nd\ne\n",
-            "a\nX\ne\n",
-        );
+        let (unified, paired) = compute_normalized_diff("a\nb\nc\nd\ne\n", "a\nX\ne\n");
         assert_eq!(unified.last().unwrap().tag, ChangeTag::Equal);
         assert_eq!(unified.last().unwrap().old_line, Some(5));
         assert_eq!(unified.last().unwrap().new_line, Some(3));
@@ -199,10 +202,7 @@ mod diff_tests {
         assert_eq!(paired[4].1.as_ref().unwrap().line_no, 3);
 
         // 1 line deleted, 3 inserted -> subsequent equal lines shift by +2 on the new side.
-        let (unified2, paired2) = compute_normalized_diff(
-            "a\nX\ne\n",
-            "a\nb\nc\nd\ne\n",
-        );
+        let (unified2, paired2) = compute_normalized_diff("a\nX\ne\n", "a\nb\nc\nd\ne\n");
         assert_eq!(unified2.last().unwrap().old_line, Some(3));
         assert_eq!(unified2.last().unwrap().new_line, Some(5));
         assert_eq!(paired2.len(), 5);
@@ -224,7 +224,9 @@ mod diff_tests {
         // Pure insert (empty -> 2 lines)
         let (u_ins, p_ins) = compute_normalized_diff("", "line1\nline2\n");
         assert_eq!(u_ins.len(), 2);
-        assert!(u_ins.iter().all(|r| r.tag == ChangeTag::Insert && r.old_line.is_none()));
+        assert!(u_ins
+            .iter()
+            .all(|r| r.tag == ChangeTag::Insert && r.old_line.is_none()));
         assert_eq!(u_ins[0].new_line, Some(1));
         assert_eq!(u_ins[1].new_line, Some(2));
         assert_eq!(p_ins.len(), 2);
@@ -234,7 +236,9 @@ mod diff_tests {
         // Pure delete (2 lines -> empty)
         let (u_del, p_del) = compute_normalized_diff("line1\nline2\n", "");
         assert_eq!(u_del.len(), 2);
-        assert!(u_del.iter().all(|r| r.tag == ChangeTag::Delete && r.new_line.is_none()));
+        assert!(u_del
+            .iter()
+            .all(|r| r.tag == ChangeTag::Delete && r.new_line.is_none()));
         assert_eq!(u_del[0].old_line, Some(1));
         assert_eq!(u_del[1].old_line, Some(2));
         assert_eq!(p_del.len(), 2);

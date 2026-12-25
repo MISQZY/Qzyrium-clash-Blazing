@@ -59,8 +59,8 @@ pub(crate) fn precheck_yaml_limits(cleaned: &str) -> Result<()> {
                 b'"' => in_double = true,
                 b'\'' => in_single = true,
                 b'<' if bytes.get(i + 1) == Some(&b'<') => {
-                    let prev_ok = i == 0
-                        || matches!(bytes[i - 1], b' ' | b'\t' | b'{' | b',' | b'-');
+                    let prev_ok =
+                        i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'{' | b',' | b'-');
                     let mut j = i + 2;
                     while matches!(bytes.get(j), Some(b' ' | b'\t')) {
                         j += 1;
@@ -305,7 +305,9 @@ impl SkippedBudget {
     fn enter<E: serde::de::Error>(&mut self) -> std::result::Result<(), E> {
         self.depth = self.depth.saturating_add(1);
         if self.depth > MAX_YAML_DEPTH {
-            return Err(E::custom("Skipped YAML section exceeds nesting depth limit"));
+            return Err(E::custom(
+                "Skipped YAML section exceeds nesting depth limit",
+            ));
         }
         self.tick()
     }
@@ -386,29 +388,50 @@ struct RootKeySeed<'a>(&'a mut SkippedBudget);
 impl<'de> DeserializeSeed<'de> for RootKeySeed<'_> {
     type Value = Option<String>;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
         struct RootKeyVisitor<'a>(&'a mut SkippedBudget);
         impl<'de> Visitor<'de> for RootKeyVisitor<'_> {
             type Value = Option<String>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 f.write_str("a YAML mapping key")
             }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Option<String>, E> {
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Option<String>, E> {
                 Ok(Some(v.to_string()))
             }
-            fn visit_string<E: serde::de::Error>(self, v: String) -> std::result::Result<Option<String>, E> {
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Option<String>, E> {
                 Ok(Some(v))
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<Option<String>, E> {
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Option<String>, E> {
                 Ok(None)
             }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Option<String>, E> {
+            fn visit_i64<E: serde::de::Error>(
+                self,
+                _: i64,
+            ) -> std::result::Result<Option<String>, E> {
                 Ok(None)
             }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Option<String>, E> {
+            fn visit_u64<E: serde::de::Error>(
+                self,
+                _: u64,
+            ) -> std::result::Result<Option<String>, E> {
                 Ok(None)
             }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Option<String>, E> {
+            fn visit_f64<E: serde::de::Error>(
+                self,
+                _: f64,
+            ) -> std::result::Result<Option<String>, E> {
                 Ok(None)
             }
             fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Option<String>, E> {
@@ -417,13 +440,19 @@ impl<'de> DeserializeSeed<'de> for RootKeySeed<'_> {
             fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Option<String>, E> {
                 Ok(None)
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Option<String>, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Option<String>, A::Error> {
                 self.0.enter()?;
                 while seq.next_element_seed(BoundedIgnoredSeed(self.0))?.is_some() {}
                 self.0.exit();
                 Ok(None)
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Option<String>, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Option<String>, A::Error> {
                 self.0.enter()?;
                 while map.next_key_seed(BoundedIgnoredSeed(self.0))?.is_some() {
                     map.next_value_seed(BoundedIgnoredSeed(self.0))?;
@@ -491,7 +520,10 @@ pub(crate) fn parse_yaml_top_keys_to_json(raw: &str, allowed_keys: &[&str]) -> R
     precheck_yaml_limits(cleaned)?;
     let deserializer = serde_yaml::Deserializer::from_str(cleaned);
     let mut budget = BoundedBudget { nodes: 0, depth: 0 };
-    let mut skipped = SkippedBudget { events: 0, depth: 0 };
+    let mut skipped = SkippedBudget {
+        events: 0,
+        depth: 0,
+    };
     let val = deserializer.deserialize_any(FilteredRootMapVisitor {
         allowed_keys,
         budget: &mut budget,

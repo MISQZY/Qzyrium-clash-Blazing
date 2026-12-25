@@ -23,7 +23,10 @@ pub fn lookup_country_center(code: &str) -> Option<(f32, f32)> {
 }
 
 const COUNTRY_KEYWORD_PATTERNS: &[(&[&str], &str)] = &[
-    (&["GERMANY", "FRANKFURT", "BERLIN", "MUNICH", "ГЕРМАН"], "DE"),
+    (
+        &["GERMANY", "FRANKFURT", "BERLIN", "MUNICH", "ГЕРМАН"],
+        "DE",
+    ),
     (&["NETHERLANDS", "AMSTERDAM", "HOLLAND", "НИДЕРЛАНД"], "NL"),
     (
         &[
@@ -84,15 +87,18 @@ const COUNTRY_KEYWORD_PATTERNS: &[(&[&str], &str)] = &[
 ];
 
 const ISO2_STOP_TOKENS: &[&str] = &[
-    "V2", "SS", "IP", "WS", "H2", "UP", "OK", "NO", "ON", "TV", "AI", "IN", "AT", "TO", "BY",
-    "IS", "IT", "MY", "ME", "AM", "DO", "ID", "BE", "SO", "OR", "AS", "OF", "IF", "AN", "GO",
+    "V2", "SS", "IP", "WS", "H2", "UP", "OK", "NO", "ON", "TV", "AI", "IN", "AT", "TO", "BY", "IS",
+    "IT", "MY", "ME", "AM", "DO", "ID", "BE", "SO", "OR", "AS", "OF", "IF", "AN", "GO",
 ];
 
 /// Extract ISO-2 country code from regional indicator flag emoji (e.g. 🇩🇪 -> DE) or proxy name keywords.
 /// Uses pre-lowercased patterns with zero inner-loop heap allocations.
 pub fn guess_country_from_name(name: &str) -> Option<String> {
     use unicode_segmentation::UnicodeSegmentation;
-    if name.chars().any(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c)) {
+    if name
+        .chars()
+        .any(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c))
+    {
         for code in name.graphemes(true).filter_map(crate::converter::flag_code) {
             if lookup_country_center(&code).is_some() {
                 return Some(code);

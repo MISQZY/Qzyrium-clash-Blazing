@@ -20,7 +20,10 @@ async fn test_profile_manager_lifecycle() {
     let profiles = mgr.get_profiles().await;
     assert_eq!(profiles.len(), 1);
 
-    let content = mgr.get_active_profile_content().await.expect("read active profile");
+    let content = mgr
+        .get_active_profile_content()
+        .await
+        .expect("read active profile");
     assert!(content.contains("TestProxy"));
 
     mgr.delete_profile(&item.id).await.expect("delete profile");

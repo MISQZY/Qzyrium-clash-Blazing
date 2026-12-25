@@ -152,8 +152,7 @@ mod whats_new_tests {
           <a href="/MISQZY/Qzyrium-clash-Blazing/releases/download/desktop-v0.2.1/Qzyrium-clash-Blazing_0.2.1_x64_setup.exe">setup</a>
           <a href="/MISQZY/Qzyrium-clash-Blazing/releases/download/desktop-v0.2.1/SHA256SUMS-windows">sums</a>
         "#;
-        let assets =
-            parse_expanded_assets(html, "MISQZY/Qzyrium-clash-Blazing", "desktop-v0.2.1");
+        let assets = parse_expanded_assets(html, "MISQZY/Qzyrium-clash-Blazing", "desktop-v0.2.1");
         assert_eq!(assets.len(), 3);
         #[cfg(windows)]
         {

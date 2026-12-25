@@ -33,8 +33,8 @@ mod imp {
 
     impl ScHandle {
         fn open_manager(access: u32) -> Result<Self> {
-            let raw = unsafe { OpenSCManagerW(None, None, access) }
-                .context("OpenSCManagerW failed")?;
+            let raw =
+                unsafe { OpenSCManagerW(None, None, access) }.context("OpenSCManagerW failed")?;
             Ok(Self(raw))
         }
 
@@ -664,10 +664,8 @@ mod tests {
 
     #[test]
     fn install_binary_rejects_oversized_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "qzyrium-installer-bin-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("qzyrium-installer-bin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -685,10 +683,8 @@ mod tests {
 
     #[test]
     fn install_binary_verifies_expected_sha256_before_writing() {
-        let dir = std::env::temp_dir().join(format!(
-            "qzyrium-installer-sha-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("qzyrium-installer-sha-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -712,7 +708,8 @@ mod tests {
         assert!(!dst.exists());
 
         // Matching digest (case-insensitive) succeeds and writes exact bytes
-        install_binary_with_limit(&src, &dst, 1024, Some(&actual_sha.to_ascii_uppercase())).unwrap();
+        install_binary_with_limit(&src, &dst, 1024, Some(&actual_sha.to_ascii_uppercase()))
+            .unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), payload);
 
         // Matching lowercase digest also succeeds

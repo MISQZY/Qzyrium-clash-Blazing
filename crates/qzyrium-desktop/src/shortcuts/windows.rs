@@ -169,7 +169,9 @@ pub(super) fn install(
         while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
             match msg.message {
                 WM_APP => {
-                    let Ok(mut value) = rx.try_recv() else { continue };
+                    let Ok(mut value) = rx.try_recv() else {
+                        continue;
+                    };
                     // Drain to the latest pending settings value so a dropped PostThreadMessageW
                     // can never leave the worker one update behind.
                     while let Ok(newer) = rx.try_recv() {

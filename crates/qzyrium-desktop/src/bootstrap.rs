@@ -1,7 +1,7 @@
-#[cfg(any(windows, target_os = "linux"))]
-use crate::paths::get_app_data_dir;
 #[cfg(unix)]
 use crate::hooks::DesktopBridgeHooks;
+#[cfg(any(windows, target_os = "linux"))]
+use crate::paths::get_app_data_dir;
 #[cfg(unix)]
 use qzyrium_desktop::FileLogger;
 use qzyrium_desktop::TrayController;
@@ -125,11 +125,7 @@ pub(crate) fn spawn_unix_signal_handler(
                 }
             } => {}
         }
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            hooks.shutdown_and_restore_proxy(),
-        )
-        .await
+        match tokio::time::timeout(Duration::from_secs(5), hooks.shutdown_and_restore_proxy()).await
         {
             Ok(Ok(())) => {}
             Ok(Err(e)) => warn!("Cleanup on Unix signal reported error: {e}"),

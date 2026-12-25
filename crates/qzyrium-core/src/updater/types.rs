@@ -174,10 +174,7 @@ fn is_stable_semver(version: &str) -> bool {
     }) && parts.next().is_none()
 }
 
-pub(super) fn stable_release_for_target(
-    release: &GithubRelease,
-    target: AppReleaseTarget,
-) -> bool {
+pub(super) fn stable_release_for_target(release: &GithubRelease, target: AppReleaseTarget) -> bool {
     !release.draft
         && !release.prerelease
         && target.parse_stable_version(&release.tag_name).is_some()
@@ -272,8 +269,14 @@ mod semver_tests {
     fn compare_semver_respects_prerelease_precedence() {
         assert_eq!(compare_semver("0.4.0", "0.4.0-beta.1"), Ordering::Greater);
         assert_eq!(compare_semver("0.4.0-beta.1", "0.4.0"), Ordering::Less);
-        assert_eq!(compare_semver("0.4.0-beta.2", "0.4.0-beta.10"), Ordering::Less);
-        assert_eq!(compare_semver("0.4.0-alpha.1", "0.4.0-beta.1"), Ordering::Less);
+        assert_eq!(
+            compare_semver("0.4.0-beta.2", "0.4.0-beta.10"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_semver("0.4.0-alpha.1", "0.4.0-beta.1"),
+            Ordering::Less
+        );
         assert_eq!(compare_semver("0.5.0", "0.4.9"), Ordering::Greater);
     }
 }

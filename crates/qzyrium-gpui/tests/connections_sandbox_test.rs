@@ -1,17 +1,15 @@
 use gpui::{
-    AppContext as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, point, px,
-    size,
+    point, px, size, AppContext as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+    TouchPhase,
 };
-use qzyrium_core::{
-    ConnectionItem, MihomoApiClient, ProfileManager, ProxyGroup, SettingService,
-};
+use qzyrium_core::{ConnectionItem, MihomoApiClient, ProfileManager, ProxyGroup, SettingService};
 use qzyrium_gpui::pages::connections::ConnectionsPageView;
 use qzyrium_gpui::pages::settings::SettingsPageView;
 use qzyrium_gpui::state::{
     AppState, ConnectionSortMode, CoreServices, CoreState, NavTab, NoopDesktopHooks,
     QuickRuleTarget,
 };
-use qzyrium_gpui::{CustomThemePack, ThemeModeKind, init_gpui_headless};
+use qzyrium_gpui::{init_gpui_headless, CustomThemePack, ThemeModeKind};
 use std::sync::Arc;
 
 #[allow(clippy::too_many_arguments)]
@@ -151,7 +149,11 @@ fn sample_proxy_groups() -> Vec<ProxyGroup> {
         .collect()
 }
 
-fn create_sandbox_services() -> (tokio::runtime::Runtime, std::path::PathBuf, Arc<CoreServices>) {
+fn create_sandbox_services() -> (
+    tokio::runtime::Runtime,
+    std::path::PathBuf,
+    Arc<CoreServices>,
+) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -219,12 +221,22 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
     vcx.simulate_resize(size(px(1200.0), px(800.0)));
     vcx.run_until_parked();
 
-    let state = state_holder.lock().unwrap().clone().expect("state initialized");
+    let state = state_holder
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("state initialized");
 
     // 1. Level-1 Process Group Cards: rapid hover sweep across cards, traffic, '+' and 'x' areas.
     // This specifically stress-tests the hover-action show/hide cycle that previously panicked
     // with `must call prepaint before paint`.
-    sweep_mouse_vertical(&mut vcx, &[300.0, 980.0, 1080.0, 1110.0, 1140.0], 170.0, 560.0, 28.0);
+    sweep_mouse_vertical(
+        &mut vcx,
+        &[300.0, 980.0, 1080.0, 1110.0, 1140.0],
+        170.0,
+        560.0,
+        28.0,
+    );
 
     // 1b. Find the first process card row by hovering & scanning across the right-side action
     //     area, resetting selected_process if a probe click hits the card body outside '+'.
@@ -343,7 +355,12 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
     });
     vcx.run_until_parked();
 
-    for (w, h) in [(1200.0, 800.0), (860.0, 700.0), (740.0, 680.0), (1440.0, 900.0)] {
+    for (w, h) in [
+        (1200.0, 800.0),
+        (860.0, 700.0),
+        (740.0, 680.0),
+        (1440.0, 900.0),
+    ] {
         vcx.simulate_resize(size(px(w), px(h)));
         vcx.run_until_parked();
         // Hover hero path (triggers tooltip probe) and all connection rows inside the process.
@@ -366,7 +383,9 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
             vcx.simulate_click(point(px(x as f32), px(y as f32)), Modifiers::none());
             vcx.run_until_parked();
             if vcx.read(|cx| state.read(cx).connections_ui.quick_rule_target.is_some()) {
-                eprintln!("[sandbox] Hero 'Create Rule' clicked cleanly at ({x}, {y}) on 860px viewport");
+                eprintln!(
+                    "[sandbox] Hero 'Create Rule' clicked cleanly at ({x}, {y}) on 860px viewport"
+                );
                 hero_rule_clicked = true;
                 break 'hero_scan;
             }
@@ -522,7 +541,13 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
         });
     });
     vcx.run_until_parked();
-    sweep_mouse_vertical(&mut vcx, &[260.0, 1280.0, 1340.0, 1370.0], 170.0, 620.0, 26.0);
+    sweep_mouse_vertical(
+        &mut vcx,
+        &[260.0, 1280.0, 1340.0, 1370.0],
+        170.0,
+        620.0,
+        26.0,
+    );
 
     for proto in ["tcp", "udp", "all"] {
         for sort in [
@@ -700,8 +725,10 @@ fn settings_subpages_and_dialogs_sandbox_no_crash(cx: &mut TestAppContext) {
     vcx.simulate_resize(size(px(1200.0), px(820.0)));
     vcx.update(|_, cx| {
         state.update(cx, |s, cx| {
-            s.config_preview_raw = "mixed-port: 7890\nmode: rule\nrules:\n  - MATCH,DIRECT\n".into();
-            s.config_preview_yaml = "mixed-port: 7895\nmode: rule\nlog-level: info\nrules:\n  - MATCH,DIRECT\n".into();
+            s.config_preview_raw =
+                "mixed-port: 7890\nmode: rule\nrules:\n  - MATCH,DIRECT\n".into();
+            s.config_preview_yaml =
+                "mixed-port: 7895\nmode: rule\nlog-level: info\nrules:\n  - MATCH,DIRECT\n".into();
             s.config_preview_diff = false;
             s.config_preview_side_by_side = true;
             s.config_preview_open = true;

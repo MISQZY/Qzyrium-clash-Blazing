@@ -7,8 +7,8 @@ pub(crate) use main_window::{open_main_window, quit_all_windows};
 use crate::ipc::apply_deep_link_async;
 use crate::tray_popup;
 use lifecycle::{
-    close_any_window, detach_gpu_if_empty_and_trim, ensure_windowed,
-    schedule_memory_trim_guarded, DwellGuard, WarmPopup,
+    close_any_window, detach_gpu_if_empty_and_trim, ensure_windowed, schedule_memory_trim_guarded,
+    DwellGuard, WarmPopup,
 };
 use main_window::restore_window;
 use popup_controller::{open_tray_popup, spawn_popup_watchers};
@@ -153,8 +153,7 @@ pub(crate) fn spawn_window_coordinator(
                         width,
                         height,
                     };
-                    let scale =
-                        popup_controller::resolve_scale_for_tray_rect(rect, fallback_scale);
+                    let scale = popup_controller::resolve_scale_for_tray_rect(rect, fallback_scale);
                     let pad = 2.0 * f64::from(scale);
                     if let Some((cx_pos, cy_pos)) = tray_popup::win_hover::cursor_pos_physical() {
                         if !tray_popup::win_hover::point_in_rect(
@@ -457,7 +456,10 @@ pub(crate) fn spawn_window_coordinator(
                     let scale = popup_controller::resolve_scale_for_tray_rect(rect, fallback_scale);
 
                     #[cfg(windows)]
-                    let mut reused: Option<(isize, gpui::Entity<tray_popup::TrayPopupView>)> = None;
+                    let mut reused: Option<(
+                        isize,
+                        gpui::Entity<tray_popup::TrayPopupView>,
+                    )> = None;
                     #[cfg(windows)]
                     if let Some(mut warm) = popup_win.take() {
                         if (warm.scale - scale).abs() < 0.001 && warm.hwnd != 0 {

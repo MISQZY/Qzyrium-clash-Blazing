@@ -7,10 +7,10 @@
 
 use crate::components::lucide_icon;
 use crate::format::format_bytes_locale;
-use crate::theme::{QzyriumPalette, mix_hsla};
+use crate::theme::{mix_hsla, QzyriumPalette};
 use gpui::{
-    AnyElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, AnyElement, IntoElement, ParentElement, Pixels,
+    SharedString, Styled,
 };
 use gpui_component::StyledExt as _;
 use std::collections::HashMap;
@@ -74,12 +74,7 @@ pub(super) struct TrafficPulseTracker {
     epoch: u64,
 }
 
-fn update_single_entry(
-    entry: &mut TrafficEntry,
-    value: u64,
-    now: Instant,
-    next_gen: &mut u64,
-) {
+fn update_single_entry(entry: &mut TrafficEntry, value: u64, now: Instant, next_gen: &mut u64) {
     if value > entry.last_value {
         entry.last_value = value;
         *next_gen = next_gen.wrapping_add(1);
@@ -143,14 +138,12 @@ impl TrafficPulseTracker {
         self.entries
             .iter()
             .filter_map(|(target, pair)| {
-                let dl = pair
-                    .dl
-                    .pulse
-                    .filter(|p| now.saturating_duration_since(p.started_at) < TRAFFIC_PULSE_DURATION);
-                let ul = pair
-                    .ul
-                    .pulse
-                    .filter(|p| now.saturating_duration_since(p.started_at) < TRAFFIC_PULSE_DURATION);
+                let dl = pair.dl.pulse.filter(|p| {
+                    now.saturating_duration_since(p.started_at) < TRAFFIC_PULSE_DURATION
+                });
+                let ul = pair.ul.pulse.filter(|p| {
+                    now.saturating_duration_since(p.started_at) < TRAFFIC_PULSE_DURATION
+                });
                 if dl.is_some() || ul.is_some() {
                     Some((target.clone(), (dl, ul)))
                 } else {
@@ -256,7 +249,10 @@ mod tests {
         tracker.begin_sync();
         tracker.observe_pair_at(key.clone(), 200, 50, t0 + Duration::from_millis(200));
         tracker.finish_sync();
-        assert_eq!(tracker.entries[&key].dl.pulse.expect("pulse").gen, pulse_gen);
+        assert_eq!(
+            tracker.entries[&key].dl.pulse.expect("pulse").gen,
+            pulse_gen
+        );
 
         // Decrease cancels pulse.
         tracker.begin_sync();

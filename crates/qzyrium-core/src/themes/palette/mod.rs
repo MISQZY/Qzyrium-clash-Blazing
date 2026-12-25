@@ -404,8 +404,11 @@ impl SemanticPalette {
             4.5,
         );
 
-        let default_secondary =
-            mix_rgba(base.foreground, if is_dark { 0.09 } else { 0.05 }, base.card);
+        let default_secondary = mix_rgba(
+            base.foreground,
+            if is_dark { 0.09 } else { 0.05 },
+            base.card,
+        );
         base.secondary = get("--secondary", default_secondary);
         base.secondary_foreground = ensure_readable_contrast(
             get("--secondary-foreground", base.foreground),
@@ -413,7 +416,11 @@ impl SemanticPalette {
             4.5,
         );
 
-        let default_muted = mix_rgba(base.foreground, if is_dark { 0.07 } else { 0.04 }, base.card);
+        let default_muted = mix_rgba(
+            base.foreground,
+            if is_dark { 0.07 } else { 0.04 },
+            base.card,
+        );
         base.muted = get("--muted", default_muted);
         base.muted_foreground = ensure_readable_on_surfaces(
             get("--muted-foreground", base.muted_foreground),
@@ -426,11 +433,8 @@ impl SemanticPalette {
         // instead of leaking the built-in emerald green accent into unrelated custom themes.
         let default_accent = mix_rgba(base.primary, if is_dark { 0.20 } else { 0.12 }, base.card);
         base.accent = get("--accent", default_accent);
-        base.accent_foreground = ensure_readable_contrast(
-            get("--accent-foreground", base.primary),
-            base.accent,
-            4.5,
-        );
+        base.accent_foreground =
+            ensure_readable_contrast(get("--accent-foreground", base.primary), base.accent, 4.5);
 
         let raw_destructive = get("--destructive", base.destructive);
         base.destructive =
@@ -458,12 +462,8 @@ impl SemanticPalette {
             base.warning,
             4.5,
         );
-        base.info = ensure_readable_on_surfaces(
-            get("--info", base.info),
-            base.card,
-            base.background,
-            3.0,
-        );
+        base.info =
+            ensure_readable_on_surfaces(get("--info", base.info), base.card, base.background, 3.0);
 
         base.border = get("--border", base.border);
         base.input = get("--input", base.border);
@@ -517,7 +517,8 @@ impl SemanticPalette {
         let transparent = RgbaF32::TRANSPARENT;
         base.glow = mix_rgba(base.primary, if is_dark { 0.45 } else { 0.35 }, transparent);
         base.glow_bg = mix_rgba(base.primary, if is_dark { 0.12 } else { 0.07 }, transparent);
-        base.glow_secondary = mix_rgba(base.primary, if is_dark { 0.14 } else { 0.07 }, transparent);
+        base.glow_secondary =
+            mix_rgba(base.primary, if is_dark { 0.14 } else { 0.07 }, transparent);
         base.globe_active = base.primary;
         base.globe_inactive = base.muted_foreground;
         base.globe_surface = mix_rgba(

@@ -7,11 +7,11 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    AnyView, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, AnyView, App, Div, Entity, InteractiveElement,
+    IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::SubscriptionHealth;
 
 #[allow(clippy::too_many_arguments)]

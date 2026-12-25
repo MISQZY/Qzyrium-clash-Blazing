@@ -1,18 +1,18 @@
 //! GitHub-backed WhatsNewDialog and floating SmartClipboardBanner.
 
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+    dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header, DialogBtnTone,
 };
 use crate::components::{app_tooltip, lucide_icon, root_modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 
 /// Real GitHub-backed WhatsNewDialog matching `WhatsNewDialog.tsx`.
 pub fn render_whats_new_dialog(
@@ -87,22 +87,21 @@ pub fn render_whats_new_dialog(
                     .gap(px(12.0))
                     .overflow_y_scrollbar()
                     .when(loading, |col| {
-                        col.items_center()
-                            .justify_center()
-                            .py(px(40.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(loading_lbl),
-                            )
+                        col.items_center().justify_center().py(px(40.0)).child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child(loading_lbl),
+                        )
                     })
                     .when(!loading && has_releases, |col| {
                         col.children(releases.iter().map(|rel| {
                             let heading = match &rel.previous_version {
-                                Some(from) => cx.t_args("app", "whatsNewDescription", &[
-                                    ("from", from.as_str()), ("to", rel.version.as_str()),
-                                ]),
+                                Some(from) => cx.t_args(
+                                    "app",
+                                    "whatsNewDescription",
+                                    &[("from", from.as_str()), ("to", rel.version.as_str())],
+                                ),
                                 None => format!("v{}", rel.version),
                             };
                             div()
@@ -113,7 +112,12 @@ pub fn render_whats_new_dialog(
                                 .gap(px(8.0))
                                 .text_size(px(13.0))
                                 .text_color(p.muted_foreground)
-                                .child(div().font_semibold().text_color(p.foreground).child(heading))
+                                .child(
+                                    div()
+                                        .font_semibold()
+                                        .text_color(p.foreground)
+                                        .child(heading),
+                                )
                                 .when(rel.notes.is_empty(), |el| el.child(empty_lbl.clone()))
                                 .children(rel.notes.iter().map(|note| {
                                     div()
@@ -121,20 +125,23 @@ pub fn render_whats_new_dialog(
                                         .flex_shrink_0()
                                         .gap(px(8.0))
                                         .child(div().text_color(p.primary).child("\u{2022}"))
-                                        .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(note.clone()))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .whitespace_normal()
+                                                .child(note.clone()),
+                                        )
                                 }))
                         }))
                     })
                     .when(!loading && !has_releases, |col| {
-                        col.items_center()
-                            .justify_center()
-                            .py(px(36.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(empty_lbl),
-                            )
+                        col.items_center().justify_center().py(px(36.0)).child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child(empty_lbl),
+                        )
                     }),
             )
             .child(dialog_footer(

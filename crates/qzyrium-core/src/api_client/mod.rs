@@ -100,7 +100,12 @@ impl MihomoApiClient {
         self.endpoint
             .read()
             .map(|e| (e.base_url.clone(), e.secret.clone()))
-            .unwrap_or_else(|_| (format!("http://127.0.0.1:{}", DEFAULT_CONTROLLER_PORT), None))
+            .unwrap_or_else(|_| {
+                (
+                    format!("http://127.0.0.1:{}", DEFAULT_CONTROLLER_PORT),
+                    None,
+                )
+            })
     }
 
     fn request_for(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
@@ -378,7 +383,10 @@ impl MihomoApiClient {
     pub async fn close_connection_or_gone(&self, id: &str) -> Result<()> {
         let encoded_id = Self::encode_path_segment(id)?;
         let resp = self
-            .request_for(reqwest::Method::DELETE, &format!("/connections/{}", encoded_id))
+            .request_for(
+                reqwest::Method::DELETE,
+                &format!("/connections/{}", encoded_id),
+            )
             .send()
             .await?;
         let status = resp.status();
@@ -464,8 +472,8 @@ impl MihomoApiClient {
             .await,
             Ok(Ok(()))
         );
-        let _ = tokio::time::timeout(Duration::from_millis(800), self.close_all_connections())
-            .await;
+        let _ =
+            tokio::time::timeout(Duration::from_millis(800), self.close_all_connections()).await;
         #[cfg(windows)]
         if tun_disabled {
             tokio::time::sleep(Duration::from_millis(350)).await;

@@ -90,9 +90,11 @@ async fn broken_active_profile_never_falls_back_to_direct() {
     );
     fs::remove_file(profiles.profile_yaml_path(&id)).unwrap();
     assert!(profiles.get_active_profile_content().await.is_err());
-    assert!(export_backup_json(&settings, &profiles, dir.path(), "0.1.0")
-        .await
-        .is_err());
+    assert!(
+        export_backup_json(&settings, &profiles, dir.path(), "0.1.0")
+            .await
+            .is_err()
+    );
     fs::write(profiles.profile_yaml_path(&id), "  ").unwrap();
     assert!(profiles.get_active_profile_content().await.is_err());
     assert!(ActiveConfigBuilder::new(7890, 9090, None, false)

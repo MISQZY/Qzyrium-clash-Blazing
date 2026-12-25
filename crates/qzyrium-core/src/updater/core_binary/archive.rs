@@ -128,8 +128,8 @@ mod tests {
             }
             zw.finish().unwrap();
         }
-        let err = unpack_core_archive(too_many_buf.into_inner(), true, "mihomo", &dest)
-            .unwrap_err();
+        let err =
+            unpack_core_archive(too_many_buf.into_inner(), true, "mihomo", &dest).unwrap_err();
         assert!(err.to_string().contains("too many entries"), "{err}");
 
         // 2. Directory entry named `fake.exe/` must be skipped; real binary must be extracted

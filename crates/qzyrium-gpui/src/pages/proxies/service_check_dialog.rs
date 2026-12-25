@@ -7,18 +7,18 @@ use crate::components::dialog::{
 use crate::components::form::mode_card;
 use crate::components::toolbar::segmented_tabs_full;
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, copy_with_feedback, lucide_icon, modal_backdrop,
-    reduced_motion, render_emoji_text, rotating_icon,
+    app_tooltip, badge_pill, copy_with_feedback, lucide_icon, modal_backdrop, reduced_motion,
+    render_emoji_text, rotating_icon, BadgeTone,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 
 pub(super) fn render_service_check_dialog(
     state_entity: Entity<AppState>,
@@ -190,11 +190,7 @@ pub(super) fn render_service_check_dialog(
                                 .gap(px(4.0))
                                 .text_size(px(11.0))
                                 .whitespace_nowrap()
-                                .text_color(if ip_copied {
-                                    p.success
-                                } else {
-                                    p.foreground
-                                })
+                                .text_color(if ip_copied { p.success } else { p.foreground })
                                 .cursor_pointer()
                                 .hover(move |st| st.bg(copy_hover))
                                 .active(move |st| st.bg(copy_active))
@@ -332,9 +328,7 @@ pub(super) fn render_service_check_dialog(
                                                     .text_size(px(10.5))
                                                     .font_family(crate::theme::mono_font(cx))
                                                     .text_color(p.muted_foreground)
-                                                    .tooltip(app_tooltip(
-                                                        detail_subtitle.clone(),
-                                                    ))
+                                                    .tooltip(app_tooltip(detail_subtitle.clone()))
                                                     .child(render_emoji_text(
                                                         &detail_subtitle,
                                                         &emoji_paths,
@@ -395,12 +389,7 @@ pub(super) fn render_service_check_dialog(
                             .hover(move |st| st.bg(hover_bg))
                             .on_click(move |_, _, cx| {
                                 st_recheck.update(cx, |s, cx| {
-                                    s.run_service_check_opts(
-                                        node_recheck.clone(),
-                                        tab,
-                                        true,
-                                        cx,
-                                    );
+                                    s.run_service_check_opts(node_recheck.clone(), tab, true, cx);
                                 });
                             })
                     })
@@ -408,8 +397,10 @@ pub(super) fn render_service_check_dialog(
                     .child(recheck_lbl);
                 dialog_footer(
                     Some(recheck_btn.into_any_element()),
-                    [dialog_cancel_btn(&p, "svc-done-btn", close_lbl, state_entity.clone())
-                        .into_any_element()],
+                    [
+                        dialog_cancel_btn(&p, "svc-done-btn", close_lbl, state_entity.clone())
+                            .into_any_element(),
+                    ],
                 )
             }),
     )

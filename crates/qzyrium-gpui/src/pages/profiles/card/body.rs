@@ -1,15 +1,15 @@
-use super::CardSubscriptionSummary;
 use super::super::ProfilesPageView;
+use super::CardSubscriptionSummary;
 use crate::components::{lucide_icon, quota_progress_bar};
 use crate::format::format_bytes_locale;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Div, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::ProfileItem;
 
 impl ProfilesPageView {
@@ -26,8 +26,10 @@ impl ProfilesPageView {
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
             .filter(|&m| m > 0);
-        let interval_val =
-            qzyrium_core::profile_manager::effective_profile_interval_mins(prof, global_interval_mins);
+        let interval_val = qzyrium_core::profile_manager::effective_profile_interval_mins(
+            prof,
+            global_interval_mins,
+        );
         let auto_upd_val = if is_remote {
             if prof.auto_update.unwrap_or(true) {
                 cx.t_args(
@@ -49,7 +51,11 @@ impl ProfilesPageView {
 
         let mut meta_parts = Vec::with_capacity(4);
         if is_remote {
-            meta_parts.push(format!("{}: {}", cx.t("profiles", "autoUpdate"), auto_upd_val));
+            meta_parts.push(format!(
+                "{}: {}",
+                cx.t("profiles", "autoUpdate"),
+                auto_upd_val
+            ));
         }
         meta_parts.push(if disp_mode == "single" {
             cx.t("profiles", "displayModeSingle")

@@ -7,7 +7,7 @@ use qzyrium_core::converter::{
     download_emoji_svg, download_profile_logo, emoji_cache_path, logo_cache_path,
     parse_offline_proxies, split_emoji_segments,
 };
-use qzyrium_core::geo::{LocalGeoIp, fetch_direct_origin, resolve_globe_chains};
+use qzyrium_core::geo::{fetch_direct_origin, resolve_globe_chains, LocalGeoIp};
 use qzyrium_core::service_check::{
     default_service_check_targets, remnawave_geocheck_targets, run_service_checks_for_node,
 };
@@ -74,7 +74,10 @@ impl AppState {
         self.proxies_ui.nodes = Arc::new(nodes.into_iter().map(|n| (n.name.clone(), n)).collect());
         self.proxies_ui.groups = Arc::new(groups);
         if self.proxies_ui.expanded_groups.is_empty() {
-            let first = self.selectable_proxy_groups().next().map(|g| g.name.clone());
+            let first = self
+                .selectable_proxy_groups()
+                .next()
+                .map(|g| g.name.clone());
             if let Some(name) = first {
                 self.proxies_ui.expanded_groups.insert(name);
             }
@@ -162,7 +165,12 @@ impl AppState {
             .groups
             .iter()
             .filter_map(|g| g.icon.as_deref())
-            .chain(self.proxies_ui.nodes.values().filter_map(|n| n.icon.as_deref()))
+            .chain(
+                self.proxies_ui
+                    .nodes
+                    .values()
+                    .filter_map(|n| n.icon.as_deref()),
+            )
             .map(str::to_owned)
             .collect();
         let pending_icons = self.collect_pending_logo_urls(&icon_urls);
@@ -219,7 +227,12 @@ impl AppState {
         }
         let tokio = self.services.tokio.clone();
         let (hit_tx, hit_rx) = tokio::sync::oneshot::channel();
-        let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel::<(Option<(String, PathBuf)>, Option<(String, PathBuf)>, Option<String>, Option<String>)>(64);
+        let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel::<(
+            Option<(String, PathBuf)>,
+            Option<(String, PathBuf)>,
+            Option<String>,
+            Option<String>,
+        )>(64);
 
         let pending_icons_cleanup = pending_icons.clone();
         let pending_emojis_cleanup = pending_emojis.clone();
@@ -227,54 +240,60 @@ impl AppState {
         let pending_emojis_guard = pending_emojis.clone();
         tokio.spawn(async move {
             use futures_util::stream::{self, StreamExt};
-            let (cached_icons, icons_to_dl, cached_emojis, emojis_to_dl, failed_icons, failed_emojis) =
-                match tokio::task::spawn_blocking({
-                    let logos_dir = logos_dir.clone();
-                    let emoji_dir = emoji_dir.clone();
-                    move || {
-                        let mut hit_i: Vec<(String, PathBuf)> = Vec::new();
-                        let mut miss_i: Vec<String> = Vec::new();
-                        for url in pending_icons {
-                            let cached = logo_cache_path(&url, &logos_dir);
-                            if cached.exists()
-                                && std::fs::metadata(&cached)
-                                    .map(|m| m.len() > 0)
-                                    .unwrap_or(false)
-                            {
-                                hit_i.push((url, cached));
-                            } else {
-                                miss_i.push(url);
-                            }
+            let (
+                cached_icons,
+                icons_to_dl,
+                cached_emojis,
+                emojis_to_dl,
+                failed_icons,
+                failed_emojis,
+            ) = match tokio::task::spawn_blocking({
+                let logos_dir = logos_dir.clone();
+                let emoji_dir = emoji_dir.clone();
+                move || {
+                    let mut hit_i: Vec<(String, PathBuf)> = Vec::new();
+                    let mut miss_i: Vec<String> = Vec::new();
+                    for url in pending_icons {
+                        let cached = logo_cache_path(&url, &logos_dir);
+                        if cached.exists()
+                            && std::fs::metadata(&cached)
+                                .map(|m| m.len() > 0)
+                                .unwrap_or(false)
+                        {
+                            hit_i.push((url, cached));
+                        } else {
+                            miss_i.push(url);
                         }
-                        let mut hit_e: Vec<(String, PathBuf)> = Vec::new();
-                        let mut miss_e: Vec<String> = Vec::new();
-                        for em in pending_emojis {
-                            let cached = emoji_cache_path(&em, &emoji_dir);
-                            if cached.exists()
-                                && std::fs::metadata(&cached)
-                                    .map(|m| m.len() > 0)
-                                    .unwrap_or(false)
-                            {
-                                hit_e.push((em, cached));
-                            } else {
-                                miss_e.push(em);
-                            }
-                        }
-                        (hit_i, miss_i, hit_e, miss_e)
                     }
-                })
-                .await
-                {
-                    Ok((hi, mi, he, me)) => (hi, mi, he, me, Vec::new(), Vec::new()),
-                    Err(_) => (
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        pending_icons_cleanup,
-                        pending_emojis_cleanup,
-                    ),
-                };
+                    let mut hit_e: Vec<(String, PathBuf)> = Vec::new();
+                    let mut miss_e: Vec<String> = Vec::new();
+                    for em in pending_emojis {
+                        let cached = emoji_cache_path(&em, &emoji_dir);
+                        if cached.exists()
+                            && std::fs::metadata(&cached)
+                                .map(|m| m.len() > 0)
+                                .unwrap_or(false)
+                        {
+                            hit_e.push((em, cached));
+                        } else {
+                            miss_e.push(em);
+                        }
+                    }
+                    (hit_i, miss_i, hit_e, miss_e)
+                }
+            })
+            .await
+            {
+                Ok((hi, mi, he, me)) => (hi, mi, he, me, Vec::new(), Vec::new()),
+                Err(_) => (
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    pending_icons_cleanup,
+                    pending_emojis_cleanup,
+                ),
+            };
 
             // Phase 1: publish local disk hits immediately before any network I/O begins.
             let _ = hit_tx.send((cached_icons, cached_emojis, failed_icons, failed_emojis));
@@ -808,9 +827,9 @@ impl AppState {
         });
 
         let flush_batch = move |batch: Vec<(String, u32)>,
-                           group_ref: &Option<String>,
-                           s: &mut AppState,
-                           cx: &mut Context<AppState>| {
+                                group_ref: &Option<String>,
+                                s: &mut AppState,
+                                cx: &mut Context<AppState>| {
             if s.session_gen != session_gen {
                 return false;
             }
@@ -1122,7 +1141,8 @@ impl AppState {
                     Ok(()) => {
                         let msg = cx.t_args("profiles", "profileUpdated", &[("name", &name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
-                        if s.proxies_ui.providers_open && s.proxies_ui.providers_is_proxy == is_proxy
+                        if s.proxies_ui.providers_open
+                            && s.proxies_ui.providers_is_proxy == is_proxy
                         {
                             s.fetch_providers(cx);
                         }
@@ -1140,7 +1160,12 @@ impl AppState {
         );
     }
 
-    pub fn run_service_check(&mut self, node: String, tab: ServiceCheckTab, cx: &mut Context<Self>) {
+    pub fn run_service_check(
+        &mut self,
+        node: String,
+        tab: ServiceCheckTab,
+        cx: &mut Context<Self>,
+    ) {
         self.run_service_check_opts(node, tab, false, cx);
     }
 
@@ -1234,7 +1259,7 @@ impl AppState {
                             Some((node.clone(), results.clone()));
                     }
                 }
-                    if s.proxies_ui.service_check_tab == tab {
+                if s.proxies_ui.service_check_tab == tab {
                     s.proxies_ui.service_check_results = results;
                 }
                 cx.notify();

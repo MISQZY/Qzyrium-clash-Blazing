@@ -3,10 +3,10 @@
 use super::ProfilesPageView;
 use crate::state::rules::validate_rule_pair;
 use crate::state::{AppState, ToastKind};
-use gpui::{App, Context, Focusable, Window, px};
+use gpui::{px, App, Context, Focusable, Window};
 use qzyrium_core::rule_editor::{
-    RULE_DEFINITIONS, VisualRuleItem, convert_visual_rule_to_string, supports_no_resolve,
-    supports_src, validate_rule_proxy,
+    convert_visual_rule_to_string, supports_no_resolve, supports_src, validate_rule_proxy,
+    VisualRuleItem, RULE_DEFINITIONS,
 };
 
 fn inline_edit_differs(
@@ -69,23 +69,21 @@ impl ProfilesPageView {
             return;
         }
         self.rule_drag_scroll_running = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(16))
-                    .await;
-                let keep_going = this
-                    .update(cx, |page, cx| {
-                        let cont = page.step_rule_drag_scroll(cx);
-                        if !cont {
-                            page.rule_drag_scroll_running = false;
-                        }
-                        cont
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            let keep_going = this
+                .update(cx, |page, cx| {
+                    let cont = page.step_rule_drag_scroll(cx);
+                    if !cont {
+                        page.rule_drag_scroll_running = false;
+                    }
+                    cont
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
             }
         })
         .detach();
@@ -109,7 +107,8 @@ impl ProfilesPageView {
             .cloned()
             .unwrap_or_else(|| "DIRECT".to_string());
         if let Err(err) = validate_rule_pair(def.name, &payload, &proxy) {
-            self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+            self.state
+                .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
             return;
         }
         let mut additional_params = Vec::new();
@@ -171,7 +170,11 @@ impl ProfilesPageView {
                 let cur_payload = if is_match {
                     String::new()
                 } else {
-                    self.edit_rule_payload_input.read(cx).value().trim().to_string()
+                    self.edit_rule_payload_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .to_string()
                 };
                 if inline_edit_differs(
                     r,
@@ -189,13 +192,20 @@ impl ProfilesPageView {
     }
 
     fn find_filtered_rule_pos(&self, rule_id: &str, cx: &App) -> Option<usize> {
-        let search_q = self.rule_search_input.read(cx).value().trim().to_lowercase();
+        let search_q = self
+            .rule_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         let s = self.state.read(cx);
         if let Some((v, q, indices, _, _)) = self.rule_filter_cache.as_ref() {
             if *v == s.visual_rules_version && q == &search_q {
-                return indices
-                    .iter()
-                    .position(|&orig_idx| s.visual_rules.get(orig_idx).is_some_and(|item| item.id == rule_id));
+                return indices.iter().position(|&orig_idx| {
+                    s.visual_rules
+                        .get(orig_idx)
+                        .is_some_and(|item| item.id == rule_id)
+                });
             }
         }
         s.visual_rules

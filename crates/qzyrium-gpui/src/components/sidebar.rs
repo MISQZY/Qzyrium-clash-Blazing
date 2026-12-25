@@ -3,9 +3,9 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, SidebarPosition};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Div, Edges, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Task, Window, canvas, div, point,
-    prelude::FluentBuilder as _, px, quad, size,
+    canvas, div, point, prelude::FluentBuilder as _, px, quad, size, App, BorderStyle, Bounds,
+    Corners, Div, Edges, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Task, Window,
 };
 use gpui_component::StyledExt;
 use qzyrium_core::{VpnMode, VpnStatusKind};
@@ -195,7 +195,10 @@ impl gpui::Render for VpnRippleDotView {
                     let alpha = (0.65 * (1.0 - k)).clamp(0.0, 1.0);
                     if alpha > 0.01 {
                         window.paint_quad(quad(
-                            Bounds::new(point(px(cx_f - d * 0.5), px(cy_f - d * 0.5)), size(px(d), px(d))),
+                            Bounds::new(
+                                point(px(cx_f - d * 0.5), px(cy_f - d * 0.5)),
+                                size(px(d), px(d)),
+                            ),
                             Corners::all(px(d * 0.5)),
                             Hsla::transparent_black(),
                             Edges::all(px(1.0)),
@@ -205,7 +208,10 @@ impl gpui::Render for VpnRippleDotView {
                     }
                 } else if !animate_ripple && has_halo {
                     window.paint_quad(quad(
-                        Bounds::new(point(px(cx_f - 8.0), px(cy_f - 8.0)), size(px(16.0), px(16.0))),
+                        Bounds::new(
+                            point(px(cx_f - 8.0), px(cy_f - 8.0)),
+                            size(px(16.0), px(16.0)),
+                        ),
                         Corners::all(px(8.0)),
                         dot_color.opacity(0.22),
                         Edges::all(px(1.0)),
@@ -215,7 +221,10 @@ impl gpui::Render for VpnRippleDotView {
                 }
 
                 window.paint_quad(quad(
-                    Bounds::new(point(px(cx_f - 5.0), px(cy_f - 5.0)), size(px(10.0), px(10.0))),
+                    Bounds::new(
+                        point(px(cx_f - 5.0), px(cy_f - 5.0)),
+                        size(px(10.0), px(10.0)),
+                    ),
                     Corners::all(px(5.0)),
                     dot_color,
                     Edges::default(),
@@ -325,7 +334,11 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
     let st = frame.state.clone();
     let hover_bg = p.primary.opacity(0.22);
     let tip = if app_update_ready {
-        cx.t_args("networksettings", "updateReadyToRestart", &[("version", &ver)])
+        cx.t_args(
+            "networksettings",
+            "updateReadyToRestart",
+            &[("version", &ver)],
+        )
     } else {
         cx.t_args("networksettings", "updateAvailable", &[("version", &ver)])
     };
@@ -441,35 +454,36 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
     let rules_mode_tip = cx.t("common", "rulesMode");
     let global_mode_tip = cx.t("common", "globalMode");
 
-    let render_mode_btn = |id: &'static str,
-                           icon: &'static str,
-                           tip: String,
-                           active: bool,
-                           target_mode: VpnMode| {
-        let mode_entity = frame.state.clone();
-        let hover_bg = p.muted;
-        let fg = if active { p.primary } else { p.muted_foreground };
-        div()
-            .id(id)
-            .flex_shrink_0()
-            .when(busy, |b| b.opacity(0.5))
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(32.0))
-            .h(px(28.0))
-            .rounded(px(6.0))
-            .when(!busy, |m| m.cursor_pointer())
-            .tooltip(app_tooltip(tip))
-            .text_color(fg)
-            .when(!busy && !active, |m| m.hover(move |s| s.bg(hover_bg)))
-            .on_click(move |_, _, cx| {
-                if !busy {
-                    mode_entity.update(cx, |s, cx| s.update_mode(target_mode, cx));
-                }
-            })
-            .child(lucide_icon(icon, px(16.0), fg))
-    };
+    let render_mode_btn =
+        |id: &'static str, icon: &'static str, tip: String, active: bool, target_mode: VpnMode| {
+            let mode_entity = frame.state.clone();
+            let hover_bg = p.muted;
+            let fg = if active {
+                p.primary
+            } else {
+                p.muted_foreground
+            };
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .when(busy, |b| b.opacity(0.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(32.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .when(!busy, |m| m.cursor_pointer())
+                .tooltip(app_tooltip(tip))
+                .text_color(fg)
+                .when(!busy && !active, |m| m.hover(move |s| s.bg(hover_bg)))
+                .on_click(move |_, _, cx| {
+                    if !busy {
+                        mode_entity.update(cx, |s, cx| s.update_mode(target_mode, cx));
+                    }
+                })
+                .child(lucide_icon(icon, px(16.0), fg))
+        };
 
     let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
     // Run the ripple animation only during transitional/busy states so idle connected mode stays at 0 FPS.
@@ -549,20 +563,18 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
                     r.child(
                         div()
                             .absolute()
-                            .left(px(
-                                3.0 + if vertical {
+                            .left(px(3.0
+                                + if vertical {
                                     0.0
                                 } else {
                                     34.0 * frame.route_progress
-                                },
-                            ))
-                            .top(px(
-                                3.0 + if vertical {
+                                }))
+                            .top(px(3.0
+                                + if vertical {
                                     30.0 * frame.route_progress
                                 } else {
                                     0.0
-                                },
-                            ))
+                                }))
                             .w(px(32.0))
                             .h(px(28.0))
                             .rounded(px(7.0))
@@ -678,9 +690,7 @@ pub fn render_sidebar(
             .items_center()
             .gap(px(10.0))
             .rounded(px(8.0))
-            .when(is_horizontal, |el| {
-                el.size(px(36.0)).justify_center()
-            })
+            .when(is_horizontal, |el| el.size(px(36.0)).justify_center())
             .when(!is_horizontal, |el| {
                 el.w_full()
                     .h(px(36.0))

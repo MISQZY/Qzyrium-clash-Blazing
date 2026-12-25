@@ -14,8 +14,8 @@ use crate::state::{AppState, ConnectionSortMode};
 use crate::theme::ActiveQzyriumPalette;
 use details_dialog::render_connection_details_dialog;
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _,
+    div, prelude::FluentBuilder as _, AppContext, Context, Entity, IntoElement, ParentElement,
+    Render, Styled, Subscription, UniformListScrollHandle, Window,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use quick_rule_dialog::quick_rule_candidates;
@@ -179,7 +179,10 @@ impl Render for ConnectionsPageView {
 
         // Sync quick rule modal seed when target changes; reset on close (mirrors Electron QuickRuleDialog.tsx)
         if let Some(ref qt) = quick_target {
-            let seed = format!("{}|{}|{}|{}", qt.host, qt.process, qt.process_path, qt.dest_ip);
+            let seed = format!(
+                "{}|{}|{}|{}",
+                qt.host, qt.process, qt.process_path, qt.dest_ip
+            );
             if seed != self.quick_rule_last_seed {
                 self.quick_rule_last_seed = seed;
                 self.quick_rule_position = "top".to_string();
@@ -273,7 +276,8 @@ impl Render for ConnectionsPageView {
                         filtered.sort_by(|&a, &b| all_items[b].start.cmp(&all_items[a].start));
                     }
                     ConnectionSortMode::Process => {
-                        filtered.sort_by_cached_key(|&i| all_items[i].display_process().to_lowercase());
+                        filtered
+                            .sort_by_cached_key(|&i| all_items[i].display_process().to_lowercase());
                     }
                 }
             }
@@ -324,16 +328,12 @@ impl Render for ConnectionsPageView {
         }
 
         let selected_conn = selected_id.as_ref().and_then(|id| {
-            all_items
-                .iter()
-                .find(|c| c.id == *id)
-                .cloned()
-                .or_else(|| {
-                    selected_snapshot
-                        .as_ref()
-                        .filter(|snap| snap.id == *id)
-                        .cloned()
-                })
+            all_items.iter().find(|c| c.id == *id).cloned().or_else(|| {
+                selected_snapshot
+                    .as_ref()
+                    .filter(|snap| snap.id == *id)
+                    .cloned()
+            })
         });
 
         let has_connections = !all_items.is_empty();
@@ -409,7 +409,8 @@ impl Render for ConnectionsPageView {
             .as_ref()
             .map(|proc_name| format!("hero:{proc_name}:{query}:{proto}"));
 
-        let (padding, gap) = page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
+        let (padding, gap) =
+            page_spacing_for(content_viewport_size(self.state.read(cx), window).width);
         div()
             .relative()
             .size_full()

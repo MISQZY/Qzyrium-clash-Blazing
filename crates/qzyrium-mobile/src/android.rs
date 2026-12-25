@@ -482,10 +482,8 @@ mod jni_exports {
                     if jstr.is_null() {
                         // JVM failed to allocate the return string: kill + reap child and let
                         // `spawned.stdout_fd` drop/close cleanly so nothing leaks.
-                        let _ = crate::process_fd::bridge_signal_process(
-                            spawned.pid,
-                            libc::SIGKILL,
-                        );
+                        let _ =
+                            crate::process_fd::bridge_signal_process(spawned.pid, libc::SIGKILL);
                         let _ = crate::process_fd::bridge_wait_process_exit(spawned.pid);
                         return std::ptr::null_mut();
                     }

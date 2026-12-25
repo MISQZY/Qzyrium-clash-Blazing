@@ -99,8 +99,7 @@ pub(super) fn apply_transport(
         "h2" => {
             node["h2-opts"] = json!({"path": if path.is_empty() { "/" } else { path }});
             if !host.is_empty() {
-                node["h2-opts"]["host"] =
-                    json!(host.split(',').map(str::trim).collect::<Vec<_>>());
+                node["h2-opts"]["host"] = json!(host.split(',').map(str::trim).collect::<Vec<_>>());
             }
         }
         "http" => {
@@ -178,9 +177,14 @@ pub(super) fn apply_tls_fields(node: &mut Value, ctx: &UrlContext) {
             "sni"
         }] = json!(sni);
     }
-    if ["insecure", "allowInsecure", "allow_insecure", "skip-cert-verify"]
-        .iter()
-        .any(|k| ctx.is_truthy(k))
+    if [
+        "insecure",
+        "allowInsecure",
+        "allow_insecure",
+        "skip-cert-verify",
+    ]
+    .iter()
+    .any(|k| ctx.is_truthy(k))
     {
         node["skip-cert-verify"] = json!(true);
     }

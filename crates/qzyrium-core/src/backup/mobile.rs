@@ -104,9 +104,13 @@ fn parse_desktop_usage(val: Option<&Value>) -> Option<Value> {
     let upload = obj_i64(obj, "upload").unwrap_or(0).max(0);
     let download = obj_i64(obj, "download").unwrap_or(0).max(0);
     let total = obj_i64(obj, "total").unwrap_or(0).max(0);
-    let expire = obj_i64(obj, "expire")
-        .filter(|&v| v > 0)
-        .map(|v| if v > 10_000_000_000 { v / 1000 } else { v });
+    let expire = obj_i64(obj, "expire").filter(|&v| v > 0).map(|v| {
+        if v > 10_000_000_000 {
+            v / 1000
+        } else {
+            v
+        }
+    });
     if total <= 0 && upload <= 0 && download <= 0 && expire.is_none() {
         return None;
     }
@@ -199,7 +203,10 @@ fn sanitize_android_settings(settings: &Map<String, Value>) -> Map<String, Value
     if let Some(sel) = out.get("selectedGroupProxies").and_then(Value::as_object) {
         let cleaned: Map<String, Value> = sel
             .iter()
-            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), Value::String(s.to_string()))))
+            .filter_map(|(k, v)| {
+                v.as_str()
+                    .map(|s| (k.clone(), Value::String(s.to_string())))
+            })
             .collect();
         out.insert("selectedGroupProxies".to_string(), Value::Object(cleaned));
     }
@@ -213,7 +220,11 @@ fn sanitize_android_settings(settings: &Map<String, Value>) -> Map<String, Value
     out
 }
 
-fn sanitize_url_field(obj: &mut Map<String, Value>, key: &str, check: impl Fn(&str) -> Option<String>) {
+fn sanitize_url_field(
+    obj: &mut Map<String, Value>,
+    key: &str,
+    check: impl Fn(&str) -> Option<String>,
+) {
     if let Some(val) = obj.get(key) {
         match val.as_str().and_then(|s| check(s.trim())) {
             Some(clean) => {
@@ -332,7 +343,9 @@ fn parse_desktop_settings(
         .and_then(|k| obj_i64(k, "controllerPort"))
         .filter(|&p| (1..=65535).contains(&p))
         .unwrap_or(i64::from(DEFAULT_CONTROLLER_PORT));
-    let allow_lan = kernel.and_then(|k| obj_bool(k, "allowLan")).unwrap_or(false);
+    let allow_lan = kernel
+        .and_then(|k| obj_bool(k, "allowLan"))
+        .unwrap_or(false);
     let ipv6 = kernel
         .and_then(|k| obj_bool(k, "ipv6"))
         .or_else(|| tun.and_then(|t| obj_bool(t, "ipv6")))
@@ -340,7 +353,12 @@ fn parse_desktop_settings(
     let log_level = kernel
         .and_then(|k| obj_str(k, "logLevel"))
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| matches!(s.as_str(), "silent" | "error" | "warning" | "info" | "debug"))
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "silent" | "error" | "warning" | "info" | "debug"
+            )
+        })
         .unwrap_or_else(|| "warning".to_string());
     let enable_tun = tun.and_then(|t| obj_bool(t, "enable")).unwrap_or(true);
     let auto_update_profiles = general
@@ -564,8 +582,8 @@ pub fn normalize_mobile_backup_json(raw_json: &str) -> Result<String> {
     if raw_json.len() > MAX_BACKUP_BYTES {
         bail!("Backup JSON exceeds 100 MiB size limit");
     }
-    let val: Value =
-        serde_json::from_str(raw_json).map_err(|_| anyhow::anyhow!("Invalid Qzyrium backup format"))?;
+    let val: Value = serde_json::from_str(raw_json)
+        .map_err(|_| anyhow::anyhow!("Invalid Qzyrium backup format"))?;
     let Some(root) = val.as_object() else {
         bail!("Invalid Qzyrium backup format");
     };
@@ -809,7 +827,10 @@ mod tests {
         assert_eq!(profiles.len(), 4);
         assert_eq!(profiles[0]["updateIntervalHours"], 12);
         assert_eq!(profiles[0]["usage"]["expire"], 1_900_000_000i64);
-        assert_eq!(profiles[0]["supportUrl"], "https://support.example.com/chat");
+        assert_eq!(
+            profiles[0]["supportUrl"],
+            "https://support.example.com/chat"
+        );
         assert_eq!(profiles[0]["logo"], "https://cdn.example.com/logo.png");
         assert_eq!(profiles[1]["updateIntervalHours"], 2);
         assert!(profiles[1]["supportUrl"].is_null());
@@ -832,8 +853,7 @@ mod tests {
         assert_eq!(out_a["settings"]["mixedPort"], 7999);
         assert_eq!(out_a["profiles"][0]["name"], "Mobile");
 
-        let legacy =
-            r#"{"version":1,"exportedAt":1700000000000,"profiles":[{"id":"leg-1","name":"Legacy"}]}"#;
+        let legacy = r#"{"version":1,"exportedAt":1700000000000,"profiles":[{"id":"leg-1","name":"Legacy"}]}"#;
         let out_l: Value =
             serde_json::from_str(&normalize_mobile_backup_json(legacy).unwrap()).unwrap();
         assert_eq!(out_l["format"], ANDROID_BACKUP_FORMAT);
@@ -852,7 +872,11 @@ mod tests {
             r#"{"format":"qzyrium-android-backup","version":1,"settings":123}"#,
         ] {
             let err = normalize_mobile_backup_json(invalid).unwrap_err();
-            assert_eq!(err.to_string(), "Invalid Qzyrium backup format", "case: {invalid}");
+            assert_eq!(
+                err.to_string(),
+                "Invalid Qzyrium backup format",
+                "case: {invalid}"
+            );
         }
     }
 
@@ -931,7 +955,8 @@ mod tests {
             }]
         })
         .to_string();
-        let out: Value = serde_json::from_str(&normalize_mobile_backup_json(&android_urls).unwrap()).unwrap();
+        let out: Value =
+            serde_json::from_str(&normalize_mobile_backup_json(&android_urls).unwrap()).unwrap();
         assert_eq!(out["settings"]["delayTestUrl"], DEFAULT_DELAY_TEST_URL);
         assert!(out["profiles"][0]["supportUrl"].is_null());
         assert!(out["profiles"][0]["homeUrl"].is_null());

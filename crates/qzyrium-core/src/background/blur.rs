@@ -34,11 +34,7 @@ fn is_unc_or_network_path(path: &Path) -> bool {
 
 /// Deterministic cache path for a pre-baked blurred background PNG:
 /// `<backgrounds_dir>/blur-<sha256_16>-r<blur>.png`.
-pub fn blurred_background_cache_path(
-    source: &Path,
-    blur: u32,
-    backgrounds_dir: &Path,
-) -> PathBuf {
+pub fn blurred_background_cache_path(source: &Path, blur: u32, backgrounds_dir: &Path) -> PathBuf {
     let clamped = blur.min(MAX_BACKGROUND_BLUR);
     let fname = source.file_name().and_then(|n| n.to_str()).unwrap_or("bg");
     let (len, mtime_nanos) = if is_unc_or_network_path(source) {

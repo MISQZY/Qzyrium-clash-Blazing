@@ -39,11 +39,7 @@ const EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
     "tproxy-port",
 ];
 
-const GEO_UPDATE_KEYS: &[&str] = &[
-    "geox-url",
-    "geo-auto-update",
-    "geo-update-interval",
-];
+const GEO_UPDATE_KEYS: &[&str] = &["geox-url", "geo-auto-update", "geo-update-interval"];
 
 fn is_blocked_kernel_option_key(key: &str) -> bool {
     BLOCKED_KERNEL_OPTION_KEYS.contains(&key)
@@ -98,7 +94,11 @@ fn is_safe_relative_provider_path(raw: &str) -> bool {
         return false;
     }
     for seg in &segs {
-        if seg.is_empty() || *seg == "." || *seg == ".." || crate::atomic::is_windows_reserved_name(seg) {
+        if seg.is_empty()
+            || *seg == "."
+            || *seg == ".."
+            || crate::atomic::is_windows_reserved_name(seg)
+        {
             return false;
         }
     }
@@ -154,17 +154,10 @@ pub(crate) fn sanitize_provider_paths(doc: &mut Json) -> Result<()> {
             if is_http_provider {
                 if let Some(url_str) = prov_map.get("url").and_then(|v| v.as_str()) {
                     let parsed = url::Url::parse(url_str.trim()).map_err(|_| {
-                        anyhow::anyhow!(
-                            "Provider '{}' in '{}' has an invalid URL",
-                            name,
-                            section
-                        )
+                        anyhow::anyhow!("Provider '{}' in '{}' has an invalid URL", name, section)
                     })?;
                     crate::net::validate_external_url(&parsed, true).with_context(|| {
-                        format!(
-                            "Provider '{}' in '{}' has a disallowed URL",
-                            name, section
-                        )
+                        format!("Provider '{}' in '{}' has a disallowed URL", name, section)
                     })?;
                 }
             }
@@ -265,7 +258,11 @@ impl ActiveConfigBuilder {
     }
 
     fn parse_profile(profile_yaml: &str) -> Result<Json> {
-        if profile_yaml.trim_start_matches('\u{feff}').trim().is_empty() {
+        if profile_yaml
+            .trim_start_matches('\u{feff}')
+            .trim()
+            .is_empty()
+        {
             bail!("Profile YAML is empty");
         }
         let doc = parse_yaml_to_json(profile_yaml).context("Invalid profile YAML")?;
@@ -460,8 +457,16 @@ impl ActiveConfigBuilder {
                             p > 0 && p != effective.controller_port && p != effective.mixed_port
                         })
                 };
-                let parsed_http_port = if !strict { parse_opt_port("port") } else { None };
-                let parsed_socks_port = if !strict { parse_opt_port("socks-port") } else { None };
+                let parsed_http_port = if !strict {
+                    parse_opt_port("port")
+                } else {
+                    None
+                };
+                let parsed_socks_port = if !strict {
+                    parse_opt_port("socks-port")
+                } else {
+                    None
+                };
                 let ports_collide = matches!(
                     (parsed_http_port, parsed_socks_port),
                     (Some(p), Some(s)) if p == s
@@ -528,10 +533,7 @@ impl ActiveConfigBuilder {
                     allowed.then_some(k)
                 });
                 // Never allow loopback, private, file://, or non-HTTPS geox-url overrides.
-                if let Some(geox) = doc_map
-                    .get_mut("geox-url")
-                    .and_then(|v| v.as_object_mut())
-                {
+                if let Some(geox) = doc_map.get_mut("geox-url").and_then(|v| v.as_object_mut()) {
                     geox.retain(|_, v| {
                         v.as_str()
                             .and_then(|u| reqwest::Url::parse(u.trim()).ok())
@@ -638,8 +640,14 @@ rules:
             .expect("http providers with unsafe paths should be rewritten safely");
         let doc: Json = serde_yaml::from_str(&rendered).unwrap();
 
-        assert_eq!(doc["proxy-providers"]["safe-rel"]["path"], "./providers/safe.yaml");
-        assert_eq!(doc["proxy-providers"]["safe-nested"]["path"], "ruleset/local.yaml");
+        assert_eq!(
+            doc["proxy-providers"]["safe-rel"]["path"],
+            "./providers/safe.yaml"
+        );
+        assert_eq!(
+            doc["proxy-providers"]["safe-nested"]["path"],
+            "ruleset/local.yaml"
+        );
 
         for (section, key) in [
             ("proxy-providers", "win-abs"),
@@ -725,11 +733,9 @@ rules:
                 }
             }
         });
-        assert!(
-            ActiveConfigBuilder::from_settings(hostile_res_settings)
-                .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
-                .is_err()
-        );
+        assert!(ActiveConfigBuilder::from_settings(hostile_res_settings)
+            .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+            .is_err());
     }
 
     #[test]

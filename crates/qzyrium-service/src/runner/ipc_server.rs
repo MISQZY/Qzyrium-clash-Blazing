@@ -54,10 +54,7 @@ fn open_verified_local_geo_file(
     let handle = HANDLE(file.as_raw_handle());
     let file_type = unsafe { GetFileType(handle) };
     if file_type != FILE_TYPE_DISK {
-        anyhow::bail!(
-            "Refusing non-disk geo source object: {}",
-            path.display()
-        );
+        anyhow::bail!("Refusing non-disk geo source object: {}", path.display());
     }
 
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -75,7 +72,8 @@ fn open_verified_local_geo_file(
 
     // Verify the resolved final path on the open handle sits on a fixed local drive (never UNC/pipe).
     let mut wide_buf = vec![0u16; 1024];
-    let final_len = unsafe { GetFinalPathNameByHandleW(handle, &mut wide_buf, FILE_NAME_NORMALIZED) };
+    let final_len =
+        unsafe { GetFinalPathNameByHandleW(handle, &mut wide_buf, FILE_NAME_NORMALIZED) };
     if final_len == 0 || final_len as usize >= wide_buf.len() {
         anyhow::bail!(
             "Failed to resolve final path for geo source: {}",
@@ -90,7 +88,9 @@ fn open_verified_local_geo_file(
     if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
         anyhow::bail!("Geo source resolved to non-local drive path");
     }
-    let drive_root: Vec<u16> = format!("{}:\\\0", bytes[0] as char).encode_utf16().collect();
+    let drive_root: Vec<u16> = format!("{}:\\\0", bytes[0] as char)
+        .encode_utf16()
+        .collect();
     const DRIVE_FIXED: u32 = 3;
     if unsafe { GetDriveTypeW(windows::core::PCWSTR(drive_root.as_ptr())) } != DRIVE_FIXED {
         anyhow::bail!("Geo source resolved to non-fixed drive");
@@ -159,12 +159,8 @@ fn sync_verified_geo_handle(
             }
         }
         // Replace target atomically on Windows via MoveFileExW(MOVEFILE_REPLACE_EXISTING).
-        let src_w: Vec<u16> = tmp_path
-            .as_os_str()
-            .encode_wide_nul();
-        let dst_w: Vec<u16> = dst
-            .as_os_str()
-            .encode_wide_nul();
+        let src_w: Vec<u16> = tmp_path.as_os_str().encode_wide_nul();
+        let dst_w: Vec<u16> = dst.as_os_str().encode_wide_nul();
         unsafe {
             windows::Win32::Storage::FileSystem::MoveFileExW(
                 windows::core::PCWSTR(src_w.as_ptr()),
@@ -229,7 +225,9 @@ fn validate_local_sync_geo_source_dir(raw: &str) -> Result<PathBuf> {
     for comp in comps {
         match comp {
             Component::Normal(_) => normal_count += 1,
-            _ => anyhow::bail!("Invalid SyncGeo source directory (traversal segments are forbidden)"),
+            _ => {
+                anyhow::bail!("Invalid SyncGeo source directory (traversal segments are forbidden)")
+            }
         }
     }
     if normal_count == 0 {
@@ -269,8 +267,8 @@ fn create_secured_pipe(
     sddl: &str,
     first_instance: bool,
 ) -> Result<NamedPipeServer> {
-    let sd =
-        OwnedSecurityDescriptor::from_sddl(sddl).context("Failed to create pipe security descriptor")?;
+    let sd = OwnedSecurityDescriptor::from_sddl(sddl)
+        .context("Failed to create pipe security descriptor")?;
     let mut sa = sd.security_attributes();
     let mut opts = ServerOptions::new();
     opts.first_pipe_instance(first_instance)
@@ -566,65 +564,79 @@ async fn handle_pipe_client(
                     // Never hold `CoreManager`'s mutex while reading from a user-writable
                     // directory: a stalled or raced I/O operation must never deadlock
                     // StartCore/ReloadCore/StopCore or graceful service shutdown.
-                    run_detached_mutation(Duration::from_secs(15), "sync_geo", move |cancel| async move {
-                        if cancel.is_abandoned() {
-                            return ServiceResponse::Error {
-                                message: "Geo sync cancelled after IPC timeout".to_string(),
-                            };
-                        }
-                        let cancel_bg = cancel.clone();
-                        let res = tokio::task::spawn_blocking(move || -> Result<usize> {
-                            reject_reparse_points_with_ancestors(&src)?;
-                            let src_meta = std::fs::symlink_metadata(&src)
-                                .with_context(|| format!("Geo source dir inaccessible: {}", src.display()))?;
-                            if !src_meta.is_dir() {
-                                anyhow::bail!("Geo source path is not a directory: {}", src.display());
+                    run_detached_mutation(
+                        Duration::from_secs(15),
+                        "sync_geo",
+                        move |cancel| async move {
+                            if cancel.is_abandoned() {
+                                return ServiceResponse::Error {
+                                    message: "Geo sync cancelled after IPC timeout".to_string(),
+                                };
                             }
-                            let run_dir = root_dir.join("run");
-                            crate::security::reject_reparse_point(&run_dir)?;
-                            let mut copied = 0usize;
-                            for name in qzyrium_core::geo::GEO_FILES {
-                                if cancel_bg.is_abandoned() {
-                                    anyhow::bail!("Geo sync cancelled after IPC timeout");
+                            let cancel_bg = cancel.clone();
+                            let res = tokio::task::spawn_blocking(move || -> Result<usize> {
+                                reject_reparse_points_with_ancestors(&src)?;
+                                let src_meta =
+                                    std::fs::symlink_metadata(&src).with_context(|| {
+                                        format!("Geo source dir inaccessible: {}", src.display())
+                                    })?;
+                                if !src_meta.is_dir() {
+                                    anyhow::bail!(
+                                        "Geo source path is not a directory: {}",
+                                        src.display()
+                                    );
                                 }
-                                let (opened, dst_name) = if name.eq_ignore_ascii_case("country.mmdb") {
-                                    let upper = open_verified_local_geo_file(&src.join("Country.mmdb"))?;
-                                    if upper.is_some() {
-                                        (upper, "Country.mmdb")
-                                    } else {
-                                        (
-                                            open_verified_local_geo_file(&src.join("country.mmdb"))?,
-                                            "Country.mmdb",
-                                        )
+                                let run_dir = root_dir.join("run");
+                                crate::security::reject_reparse_point(&run_dir)?;
+                                let mut copied = 0usize;
+                                for name in qzyrium_core::geo::GEO_FILES {
+                                    if cancel_bg.is_abandoned() {
+                                        anyhow::bail!("Geo sync cancelled after IPC timeout");
                                     }
-                                } else {
-                                    (open_verified_local_geo_file(&src.join(name))?, *name)
-                                };
-                                let Some((mut src_file, src_mtime)) = opened else {
-                                    continue;
-                                };
-                                let d = run_dir.join(dst_name);
-                                if sync_verified_geo_handle(&mut src_file, src_mtime, &d)? {
-                                    copied += 1;
+                                    let (opened, dst_name) =
+                                        if name.eq_ignore_ascii_case("country.mmdb") {
+                                            let upper = open_verified_local_geo_file(
+                                                &src.join("Country.mmdb"),
+                                            )?;
+                                            if upper.is_some() {
+                                                (upper, "Country.mmdb")
+                                            } else {
+                                                (
+                                                    open_verified_local_geo_file(
+                                                        &src.join("country.mmdb"),
+                                                    )?,
+                                                    "Country.mmdb",
+                                                )
+                                            }
+                                        } else {
+                                            (open_verified_local_geo_file(&src.join(name))?, *name)
+                                        };
+                                    let Some((mut src_file, src_mtime)) = opened else {
+                                        continue;
+                                    };
+                                    let d = run_dir.join(dst_name);
+                                    if sync_verified_geo_handle(&mut src_file, src_mtime, &d)? {
+                                        copied += 1;
+                                    }
                                 }
+                                if copied > 0 {
+                                    crate::security::lock_admin_only_dir(&run_dir)?;
+                                }
+                                Ok(copied)
+                            })
+                            .await;
+                            let _ = cancel.try_complete();
+                            match res {
+                                Ok(Ok(copied)) => ServiceResponse::GeoSynced { copied },
+                                Ok(Err(e)) => ServiceResponse::Error {
+                                    message: format!("Failed to sync geo resources: {e:#}"),
+                                },
+                                Err(e) => ServiceResponse::Error {
+                                    message: format!("Geo sync task panicked: {e}"),
+                                },
                             }
-                            if copied > 0 {
-                                crate::security::lock_admin_only_dir(&run_dir)?;
-                            }
-                            Ok(copied)
-                        })
-                        .await;
-                        let _ = cancel.try_complete();
-                        match res {
-                            Ok(Ok(copied)) => ServiceResponse::GeoSynced { copied },
-                            Ok(Err(e)) => ServiceResponse::Error {
-                                message: format!("Failed to sync geo resources: {e:#}"),
-                            },
-                            Err(e) => ServiceResponse::Error {
-                                message: format!("Geo sync task panicked: {e}"),
-                            },
-                        }
-                    })
+                        },
+                    )
                     .await
                 }
             }
@@ -790,15 +802,19 @@ mod tests {
         let observed_bg = observed_abandoned.clone();
         let done_bg = done.clone();
 
-        let resp = run_detached_mutation(Duration::from_millis(40), "startup", move |cancel| async move {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            observed_bg.store(cancel.is_abandoned(), Ordering::SeqCst);
-            if !cancel.try_complete() {
-                cleaned_bg.store(true, Ordering::SeqCst);
-            }
-            done_bg.notify_one();
-            ServiceResponse::Stopped
-        })
+        let resp = run_detached_mutation(
+            Duration::from_millis(40),
+            "startup",
+            move |cancel| async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                observed_bg.store(cancel.is_abandoned(), Ordering::SeqCst);
+                if !cancel.try_complete() {
+                    cleaned_bg.store(true, Ordering::SeqCst);
+                }
+                done_bg.notify_one();
+                ServiceResponse::Stopped
+            },
+        )
         .await;
 
         match resp {
@@ -826,12 +842,13 @@ mod tests {
 
     #[tokio::test]
     async fn run_detached_mutation_returns_result_when_completed_in_time() {
-        let resp = run_detached_mutation(Duration::from_secs(1), "stop", move |cancel| async move {
-            assert!(!cancel.is_abandoned());
-            assert!(cancel.try_complete());
-            ServiceResponse::Stopped
-        })
-        .await;
+        let resp =
+            run_detached_mutation(Duration::from_secs(1), "stop", move |cancel| async move {
+                assert!(!cancel.is_abandoned());
+                assert!(cancel.try_complete());
+                ServiceResponse::Stopped
+            })
+            .await;
 
         assert!(matches!(resp, ServiceResponse::Stopped));
     }

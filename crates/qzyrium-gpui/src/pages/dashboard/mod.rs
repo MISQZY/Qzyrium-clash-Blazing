@@ -14,8 +14,8 @@ use crate::theme::ActiveQzyriumPalette;
 use control_panel::render_control_panel;
 use globe_footer::render_globe_panel;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use traffic::render_announce_box;
@@ -163,8 +163,7 @@ pub fn render_dashboard(
         _ => None,
     };
 
-    let control_panel =
-        render_control_panel(&p, &state_entity, &globe_entity, &layout, window, cx);
+    let control_panel = render_control_panel(&p, &state_entity, &globe_entity, &layout, window, cx);
 
     // Right column: floating control card + optional DashboardMapNotes directly underneath
     let right_column = div()
@@ -240,15 +239,9 @@ pub fn render_dashboard(
                         .items_center()
                         .justify_between()
                         .gap(px(14.0))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .child(crate::components::page_heading(
-                                    cx.t("dashboard", "overview"),
-                                    &p,
-                                )),
-                        )
+                        .child(div().flex_shrink_0().whitespace_nowrap().child(
+                            crate::components::page_heading(cx.t("dashboard", "overview"), &p),
+                        ))
                         .when(!layout.lite_mode, |hdr| {
                             hdr.when_some(announce, |h, msg| {
                                 h.child(render_announce_box(

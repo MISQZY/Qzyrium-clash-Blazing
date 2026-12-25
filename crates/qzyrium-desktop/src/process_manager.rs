@@ -2,11 +2,11 @@ use anyhow::{bail, Context, Result};
 use qzyrium_core::geo::{sync_geo_file, GEO_FILES};
 pub use qzyrium_core::log_format::detect_log_level;
 use qzyrium_core::log_format::parse_mihomo_log_message;
+pub use qzyrium_core::process::classify_kernel_failure;
 use qzyrium_core::process::{
     build_mihomo_command, format_mihomo_test_error, hidden_tokio_command, run_mihomo_config_test,
     SIDECAR_REL_PATH,
 };
-pub use qzyrium_core::process::classify_kernel_failure;
 use qzyrium_core::{LogMessage, MihomoApiClient};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -185,8 +185,8 @@ impl MihomoSupervisor {
         }
         let wd = work_dir.to_path_buf();
         let _ = tokio::task::spawn_blocking(move || install_geo_resources(&wd)).await;
-        let out = run_mihomo_config_test(&bin, work_dir, config_path, Duration::from_secs(20))
-            .await?;
+        let out =
+            run_mihomo_config_test(&bin, work_dir, config_path, Duration::from_secs(20)).await?;
         if !out.status.success() {
             let detail = format_mihomo_test_error(&out);
             let fail = classify_kernel_failure(&detail);

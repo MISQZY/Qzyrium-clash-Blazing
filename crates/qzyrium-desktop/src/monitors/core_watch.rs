@@ -215,4 +215,3 @@ pub(super) fn spawn_core_exit_watcher(
     })
     .detach();
 }
-

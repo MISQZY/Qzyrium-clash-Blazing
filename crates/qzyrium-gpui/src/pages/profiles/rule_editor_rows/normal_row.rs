@@ -1,13 +1,13 @@
 use super::super::{DraggedRule, DraggedRulePreview};
-use super::{RuleRowContext, rule_row_action_btn, swap_visual_rules};
+use super::{rule_row_action_btn, swap_visual_rules, RuleRowContext};
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, badge_pill_el, proxy_target_colors, render_emoji_text,
+    app_tooltip, badge_pill, badge_pill_el, proxy_target_colors, render_emoji_text, BadgeTone,
 };
 use gpui::{
-    AnyElement, AppContext, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, AnyElement, AppContext, Div, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
-use qzyrium_core::rule_editor::{VisualRuleItem, convert_visual_rule_to_string};
+use qzyrium_core::rule_editor::{convert_visual_rule_to_string, VisualRuleItem};
 
 fn render_normal_row_actions(
     ctx: &RuleRowContext,
@@ -60,7 +60,9 @@ fn render_normal_row_actions(
                         if s.rule_editor_saving {
                             return;
                         }
-                        if let Some(item) = std::sync::Arc::make_mut(&mut s.visual_rules).get_mut(orig_idx) {
+                        if let Some(item) =
+                            std::sync::Arc::make_mut(&mut s.visual_rules).get_mut(orig_idx)
+                        {
                             item.enabled = !item.enabled;
                             s.sync_rule_editor_dirty();
                             cx.notify();
@@ -109,11 +111,7 @@ fn render_normal_row_actions(
                 p_c,
                 ("re-del", orig_idx),
                 if is_del { "undo-2" } else { "trash" },
-                if is_del {
-                    p_c.primary
-                } else {
-                    p_c.destructive
-                },
+                if is_del { p_c.primary } else { p_c.destructive },
                 move |window, cx| {
                     let mut removed_or_deleted = false;
                     st_del.update(cx, |s, cx| {

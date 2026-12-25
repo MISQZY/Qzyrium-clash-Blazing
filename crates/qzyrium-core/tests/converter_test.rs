@@ -64,7 +64,10 @@ fn test_subscription_conversion_manual_and_auto_options() {
     assert_eq!(manual_groups.len(), 1);
     assert_eq!(manual_groups[0]["name"], "PROXY");
     assert_eq!(manual_groups[0]["type"], "select");
-    assert_eq!(manual_groups[0]["proxies"], serde_json::json!(["N1", "N2", "N3"]));
+    assert_eq!(
+        manual_groups[0]["proxies"],
+        serde_json::json!(["N1", "N2", "N3"])
+    );
 
     let auto_yaml = convert_subscription_with_options(
         list,
@@ -78,7 +81,10 @@ fn test_subscription_conversion_manual_and_auto_options() {
     let auto_doc: serde_json::Value = serde_yaml::from_str(&auto_yaml).unwrap();
     let auto_groups = auto_doc["proxy-groups"].as_array().unwrap();
     assert_eq!(auto_groups.len(), 2);
-    assert_eq!(auto_groups[0]["proxies"], serde_json::json!(["AUTO", "N1", "N2", "N3"]));
+    assert_eq!(
+        auto_groups[0]["proxies"],
+        serde_json::json!(["AUTO", "N1", "N2", "N3"])
+    );
     assert_eq!(auto_groups[1]["type"], "url-test");
     assert_eq!(auto_groups[1]["interval"], 1800);
     assert_eq!(auto_groups[1]["lazy"], true);

@@ -1,6 +1,6 @@
-use anyhow::{bail, Result};
 #[cfg(windows)]
 use anyhow::Context;
+use anyhow::{bail, Result};
 #[cfg(windows)]
 use std::path::Path;
 use std::sync::OnceLock;
@@ -138,8 +138,9 @@ pub fn spawn_elevated_process(
         ..Default::default()
     };
     unsafe {
-        ShellExecuteExW(&mut info)
-            .with_context(|| format!("UAC prompt cancelled or failed to launch {}", exe.display()))?;
+        ShellExecuteExW(&mut info).with_context(|| {
+            format!("UAC prompt cancelled or failed to launch {}", exe.display())
+        })?;
         if info.hProcess.is_invalid() {
             bail!("Windows did not return an elevated process handle");
         }

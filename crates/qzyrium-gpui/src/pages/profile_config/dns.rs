@@ -1,6 +1,6 @@
 //! DNS section loading, patch serialization, and rendering for ProfileConfigPageView.
 
-use super::{ProfileConfigPageView, insert_non_empty_list};
+use super::{insert_non_empty_list, ProfileConfigPageView};
 use crate::components::form::{
     checkbox_chip, join_json_string_list, multiline_field, parse_optional_u64_field,
     parse_string_list, pill_choice_row, setting_input_row,
@@ -9,12 +9,12 @@ use crate::components::{render_checkbox_visual, render_switch_visual, surface_ca
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Context, Div, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Context, Div, InteractiveElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::Textarea;
-use serde_json::{Value, json};
+use gpui_component::StyledExt;
+use serde_json::{json, Value};
 
 impl ProfileConfigPageView {
     pub(super) fn load_dns_from_kernel(
@@ -63,12 +63,13 @@ impl ProfileConfigPageView {
             .as_str()
             .unwrap_or("blacklist")
             .to_string();
-        self.dns_cache_algorithm = dns["cache-algorithm"]
-            .as_str()
-            .unwrap_or("lru")
-            .to_string();
+        self.dns_cache_algorithm = dns["cache-algorithm"].as_str().unwrap_or("lru").to_string();
         self.dns_default_ns_input.update(cx, |i, cx| {
-            i.set_value(join_json_string_list(&dns["default-nameserver"]), window, cx);
+            i.set_value(
+                join_json_string_list(&dns["default-nameserver"]),
+                window,
+                cx,
+            );
         });
         self.dns_nameserver_input.update(cx, |i, cx| {
             i.set_value(join_json_string_list(&dns["nameserver"]), window, cx);
@@ -157,12 +158,8 @@ impl ProfileConfigPageView {
     ) -> Option<Value> {
         let dns_val = if self.dns_override {
             let field = cx.t("profileconfig", "dnsIpv6Timeout");
-            let timeout_val = parse_optional_u64_field(
-                &self.dns_ipv6_timeout_input,
-                &field,
-                &self.state,
-                cx,
-            )?;
+            let timeout_val =
+                parse_optional_u64_field(&self.dns_ipv6_timeout_input, &field, &self.state, cx)?;
             self.dns_ipv6_timeout_input.update(cx, |i, cx| {
                 i.set_value(
                     timeout_val.map(|v| v.to_string()).unwrap_or_default(),
@@ -183,19 +180,39 @@ impl ProfileConfigPageView {
                 "fake-ip-filter-mode": self.dns_fakeip_filter_mode,
                 "cache-algorithm": self.dns_cache_algorithm,
             });
-            let r6 = self.dns_fakeip_range6_input.read(cx).value().trim().to_string();
+            let r6 = self
+                .dns_fakeip_range6_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
             if !r6.is_empty() {
                 obj["fake-ip-range6"] = json!(r6);
             }
             if let Some(t) = timeout_val {
                 obj["ipv6-timeout"] = json!(t);
             }
-            insert_non_empty_list(&mut obj, "default-nameserver", &self.dns_default_ns_input, cx);
+            insert_non_empty_list(
+                &mut obj,
+                "default-nameserver",
+                &self.dns_default_ns_input,
+                cx,
+            );
             insert_non_empty_list(&mut obj, "nameserver", &self.dns_nameserver_input, cx);
-            insert_non_empty_list(&mut obj, "proxy-server-nameserver", &self.dns_proxy_server_ns_input, cx);
+            insert_non_empty_list(
+                &mut obj,
+                "proxy-server-nameserver",
+                &self.dns_proxy_server_ns_input,
+                cx,
+            );
             insert_non_empty_list(&mut obj, "direct-nameserver", &self.dns_direct_ns_input, cx);
             insert_non_empty_list(&mut obj, "fallback", &self.dns_fallback_input, cx);
-            insert_non_empty_list(&mut obj, "fake-ip-filter", &self.dns_fakeip_filter_input, cx);
+            insert_non_empty_list(
+                &mut obj,
+                "fake-ip-filter",
+                &self.dns_fakeip_filter_input,
+                cx,
+            );
             obj
         } else {
             Value::Null
@@ -231,7 +248,11 @@ impl ProfileConfigPageView {
     fn render_doh_presets_card(&self, p: &QzyriumPalette, cx: &Context<Self>) -> Div {
         let p = p.clone();
         let doh_presets: &[(&str, &str, &str)] = &[
-            ("Cloudflare", "https://dns.cloudflare.com/dns-query", "1.1.1.1"),
+            (
+                "Cloudflare",
+                "https://dns.cloudflare.com/dns-query",
+                "1.1.1.1",
+            ),
             ("Google", "https://dns.google/dns-query", "8.8.8.8"),
             (
                 "AdGuard",
@@ -302,9 +323,8 @@ impl ProfileConfigPageView {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.dns_override = true;
                                 this.dns_enable = true;
-                                let mut cur_ns = parse_string_list(
-                                    &this.dns_nameserver_input.read(cx).value(),
-                                );
+                                let mut cur_ns =
+                                    parse_string_list(&this.dns_nameserver_input.read(cx).value());
                                 if cur_ns.contains(&u) {
                                     cur_ns.retain(|entry| entry != &u);
                                 } else {
@@ -313,9 +333,8 @@ impl ProfileConfigPageView {
                                 this.dns_nameserver_input.update(cx, |i, cx| {
                                     i.set_value(cur_ns.join("\n"), window, cx);
                                 });
-                                let mut cur_boot = parse_string_list(
-                                    &this.dns_default_ns_input.read(cx).value(),
-                                );
+                                let mut cur_boot =
+                                    parse_string_list(&this.dns_default_ns_input.read(cx).value());
                                 if cur_ns.contains(&u) && !cur_boot.contains(&b) {
                                     cur_boot.push(b.clone());
                                 }
@@ -363,10 +382,9 @@ impl ProfileConfigPageView {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(p.muted_foreground)
-                                    .child(cx.t(
-                                        "networksettings",
-                                        "resilientDnsFallbackDescription",
-                                    )),
+                                    .child(
+                                        cx.t("networksettings", "resilientDnsFallbackDescription"),
+                                    ),
                             ),
                     )
                     .child(

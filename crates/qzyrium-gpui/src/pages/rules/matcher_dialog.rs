@@ -1,24 +1,24 @@
-use super::{RuleMatcherCacheKey, RulesPageView, filtered_indices};
+use super::{filtered_indices, RuleMatcherCacheKey, RulesPageView};
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
-    dialog_title_block,
+    dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+    dialog_title_block, DialogBtnTone,
 };
-use crate::components::form::{SelectConfig, mode_card, plain_select, settings_input};
+use crate::components::form::{mode_card, plain_select, settings_input, SelectConfig};
 use crate::components::toolbar::segmented_tabs_full;
 use crate::components::{
-    BadgeTone, badge_pill, badge_pill_el, copy_with_feedback, lucide_icon, modal_backdrop,
-    proxy_target_colors, render_emoji_text,
+    badge_pill, badge_pill_el, copy_with_feedback, lucide_icon, modal_backdrop,
+    proxy_target_colors, render_emoji_text, BadgeTone,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::StyledExt;
 use qzyrium_core::rule_editor::{
-    RuleMatchQuery, RuleProviderIndex, match_rules_with_providers, parse_match_target,
+    match_rules_with_providers, parse_match_target, RuleMatchQuery, RuleProviderIndex,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -131,8 +131,7 @@ impl RulesPageView {
             cx.notify();
             (s.rules_version, indices)
         });
-        self.rows
-            .reset_with_uniform_height(indices.len(), px(45.0));
+        self.rows.reset_with_uniform_height(indices.len(), px(45.0));
         self.indices = Rc::new(indices);
         self.filter_key = Some((rules_version, "all".to_string(), String::new()));
 
@@ -468,7 +467,8 @@ impl RulesPageView {
                                                 .child(active_field_label),
                                         )
                                         .child(
-                                            settings_input(&self.matcher_target_input).cleanable(true),
+                                            settings_input(&self.matcher_target_input)
+                                                .cleanable(true),
                                         ),
                                 )
                                 .when(is_ip, |col| {
@@ -488,9 +488,13 @@ impl RulesPageView {
                                                         div()
                                                             .text_xs()
                                                             .text_color(p.muted_foreground)
-                                                            .child(cx.t("rules", "matcherPortLabel")),
+                                                            .child(
+                                                                cx.t("rules", "matcherPortLabel"),
+                                                            ),
                                                     )
-                                                    .child(settings_input(&self.matcher_port_input)),
+                                                    .child(settings_input(
+                                                        &self.matcher_port_input,
+                                                    )),
                                             )
                                             .child(
                                                 div()
@@ -503,7 +507,10 @@ impl RulesPageView {
                                                         div()
                                                             .text_xs()
                                                             .text_color(p.muted_foreground)
-                                                            .child(cx.t("rules", "matcherProtocolLabel")),
+                                                            .child(cx.t(
+                                                                "rules",
+                                                                "matcherProtocolLabel",
+                                                            )),
                                                     )
                                                     .child(plain_select(
                                                         "rules-matcher-network-btn",

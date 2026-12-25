@@ -13,7 +13,7 @@ use qzyrium_core::{
     ActiveConfigBuilder, CustomLocalizationPack, CustomLocalizationStore, LogMessage, LogSource,
     ProfileItem, ThemeStore, VpnMode,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 
 pub(super) async fn write_settings_via_queue(
@@ -94,7 +94,8 @@ impl AppState {
     }
 
     pub fn reload_custom_localizations(&mut self) {
-        self.custom_localizations = CustomLocalizationStore::new(&self.services.data_dir).load_all();
+        self.custom_localizations =
+            CustomLocalizationStore::new(&self.services.data_dir).load_all();
     }
 
     pub fn apply_settings_snapshot(
@@ -111,7 +112,9 @@ impl AppState {
         self.settings_mutation_gen = self.settings_mutation_gen.wrapping_add(1);
         self.settings = settings.clone();
         self.mode = VpnMode::from_str_loose(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
-        self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
+        self.tun_enabled = settings["kernel"]["tun"]["enable"]
+            .as_bool()
+            .unwrap_or(false);
         self.sys_proxy_enabled = settings["sysProxy"]["enable"].as_bool().unwrap_or(false);
         self.sidebar_position = SidebarPosition::from_setting(
             settings["general"]["sidebarPosition"]
@@ -136,9 +139,7 @@ impl AppState {
         self.background_enabled = settings["general"]["backgroundEnabled"]
             .as_bool()
             .unwrap_or(true);
-        self.background_blur = (settings["general"]["backgroundBlur"]
-            .as_u64()
-            .unwrap_or(0) as u32)
+        self.background_blur = (settings["general"]["backgroundBlur"].as_u64().unwrap_or(0) as u32)
             .min(MAX_BACKGROUND_BLUR);
         self.custom_background_path = settings["general"]["customBackgroundPath"]
             .as_str()
@@ -201,11 +202,10 @@ impl AppState {
     }
 
     pub fn on_system_appearance_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let theme_pref = self.settings["general"]["theme"]
-            .as_str()
-            .unwrap_or("dark");
+        let theme_pref = self.settings["general"]["theme"].as_str().unwrap_or("dark");
         if theme_pref == "system" {
-            let palette = QzyriumPalette::resolve("system", window.appearance(), &self.custom_themes);
+            let palette =
+                QzyriumPalette::resolve("system", window.appearance(), &self.custom_themes);
             palette.apply(cx);
             cx.notify();
         }
@@ -218,7 +218,11 @@ impl AppState {
     pub fn save_settings_with_toast(&mut self, patch: Value, cx: &mut Context<Self>) {
         self.save_settings_patch_then(patch, cx, |saved, s, cx| {
             if saved {
-                s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                s.push_toast(
+                    cx.t("networksettings", "changesSaved"),
+                    ToastKind::Success,
+                    cx,
+                );
             }
         });
     }
@@ -877,12 +881,11 @@ impl AppState {
                     .spawn_blocking(move || -> anyhow::Result<Option<CustomLocalizationPack>> {
                         let len = std::fs::metadata(&path)?.len();
                         if len > MAX_LOCALIZATION_BYTES {
-                            anyhow::bail!(
-                                "Localization file exceeds maximum allowed size (2 MiB)"
-                            );
+                            anyhow::bail!("Localization file exceeds maximum allowed size (2 MiB)");
                         }
                         let raw = std::fs::read_to_string(&path)?;
-                        let pack = CustomLocalizationStore::new(&data_dir).import_from_json(&raw)?;
+                        let pack =
+                            CustomLocalizationStore::new(&data_dir).import_from_json(&raw)?;
                         Ok(Some(pack))
                     })
                     .await

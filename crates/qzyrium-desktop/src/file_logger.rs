@@ -79,10 +79,9 @@ impl StreamWriter {
             let path = self.dir.join(self.filename);
             let ts = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
             self.rotation_seq = self.rotation_seq.wrapping_add(1);
-            let archived = self.dir.join(format!(
-                "{}.{}-{}.log",
-                self.prefix, ts, self.rotation_seq
-            ));
+            let archived = self
+                .dir
+                .join(format!("{}.{}-{}.log", self.prefix, ts, self.rotation_seq));
             if fs::rename(&path, archived).is_ok() {
                 self.bytes_written = 0;
                 self.next_rotation_retry = None;
@@ -301,7 +300,8 @@ fn prune_archives(dir: &Path, prefix: &str, keep: usize, retention_days: u64) {
             let p = e.path();
             let name = p.file_name()?.to_str()?;
             // Only prune rotated archives matching `<prefix>.*.log`; never touch `panic.log` or active logs
-            if name == active_name || !name.starts_with(&archive_prefix) || !name.ends_with(".log") {
+            if name == active_name || !name.starts_with(&archive_prefix) || !name.ends_with(".log")
+            {
                 return None;
             }
             let modified = e.metadata().ok()?.modified().ok()?;

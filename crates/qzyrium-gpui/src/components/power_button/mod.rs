@@ -10,16 +10,17 @@ mod geometry;
 #[cfg(test)]
 mod tests;
 
-use crate::components::{directed_rotating_icon, hsla_bits, lucide_icon, reduced_motion, rotating_icon};
-use crate::theme::{QzyriumPalette, ThemeModeKind, mix_hsla};
+use crate::components::{
+    directed_rotating_icon, hsla_bits, lucide_icon, reduced_motion, rotating_icon,
+};
+use crate::theme::{mix_hsla, QzyriumPalette, ThemeModeKind};
 use geometry::*;
 use gpui::{
-    AnyElement, App, AppContext as _, BorderStyle, Bounds, BoxShadow, Context, Corners,
-    DispatchPhase, Edges, ElementId, Entity, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, RenderOnce,
-    StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, point,
-    prelude::FluentBuilder as _, px, quad, size,
+    canvas, div, point, prelude::FluentBuilder as _, px, quad, size, AnyElement, App,
+    AppContext as _, BorderStyle, Bounds, BoxShadow, Context, Corners, DispatchPhase, Edges,
+    ElementId, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderOnce,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::f32::consts::PI;
@@ -742,11 +743,10 @@ impl RenderOnce for PowerButtonElement {
         let spin_id = format!("{id_el:?}-spin");
 
         let bounds_click = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-        let handle = window.use_keyed_state(
-            (id_el.clone(), "power-btn-surface"),
-            cx,
-            |window, cx| SurfaceHandle(cx.new(|cx| PowerButtonSurface::new(window, cx))),
-        );
+        let handle =
+            window.use_keyed_state((id_el.clone(), "power-btn-surface"), cx, |window, cx| {
+                SurfaceHandle(cx.new(|cx| PowerButtonSurface::new(window, cx)))
+            });
         let surface_entity = handle.read(cx).0.clone();
         let next_props =
             PowerButtonProps::from_inputs(diameter, state, self.animate, &self.palette);
@@ -810,4 +810,3 @@ impl RenderOnce for PowerButtonElement {
             })
     }
 }
-

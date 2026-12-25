@@ -1,11 +1,11 @@
 use super::SettingsPageView;
 use crate::components::toolbar::outline_btn;
-use crate::components::{BadgeTone, badge_pill, lucide_icon, maybe_scroll_box, modal_backdrop};
+use crate::components::{badge_pill, lucide_icon, maybe_scroll_box, modal_backdrop, BadgeTone};
 use crate::i18n::ActiveI18n;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled,
 };
 use gpui_component::StyledExt;
 use serde_json::json;
@@ -41,7 +41,12 @@ fn cached_theme_swatches(theme: &crate::theme::CustomThemePack) -> [gpui::Hsla; 
             }
         }
         let colors = QzyriumPalette::from_pack(theme);
-        let swatches = [colors.background, colors.card, colors.primary, colors.foreground];
+        let swatches = [
+            colors.background,
+            colors.card,
+            colors.primary,
+            colors.foreground,
+        ];
         cache.insert(theme.id.clone(), (fingerprint, swatches));
         swatches
     })
@@ -119,13 +124,22 @@ impl SettingsPageView {
                             .child(cx.t("networksettings", key))
                             .when(count > 0, |el| {
                                 el.child(
-                                    badge_pill(&p, count.to_string(), BadgeTone::MutedSubtle, false)
-                                        .rounded(px(999.)),
+                                    badge_pill(
+                                        &p,
+                                        count.to_string(),
+                                        BadgeTone::MutedSubtle,
+                                        false,
+                                    )
+                                    .rounded(px(999.)),
                                 )
                             }),
                     )
                     .child(lucide_icon(
-                        if open { "chevron-down" } else { "chevron-right" },
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
                         px(14.),
                         p.muted_foreground,
                     )),
@@ -180,11 +194,7 @@ impl SettingsPageView {
             })
             .child(actions);
         let state = self.state.read(cx);
-        let mut list = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(5.));
+        let mut list = div().w_full().flex().flex_col().gap(px(5.));
         let page_e = cx.entity();
         let row = |id: &str,
                    name: &str,
@@ -350,10 +360,10 @@ impl SettingsPageView {
                                 .size(px(14.))
                                 .flex_shrink_0()
                                 .rounded_full()
-                            .bg(color)
-                            .border_1()
-                            .border_color(p.border.opacity(0.35))
-                    }));
+                                .bg(color)
+                                .border_1()
+                                .border_color(p.border.opacity(0.35))
+                        }));
                     let is_active = active_theme_id == theme.id;
                     list = list.child(row(
                         &theme.id,
@@ -415,8 +425,8 @@ impl SettingsPageView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use crate::components::dialog::{
-            DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer,
-            dialog_header, dialog_title_block,
+            dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+            dialog_title_block, DialogBtnTone,
         };
         let p = cx.palette().clone();
         let appearance = window.appearance();

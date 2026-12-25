@@ -98,7 +98,8 @@ async fn sandbox_ipc_rapid_status_and_ping_no_disconnect_race() {
 
     let srv_root = sandbox.path().to_path_buf();
     let srv_pipe = pipe_name.clone();
-    let srv_task = tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
+    let srv_task =
+        tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
 
     // Wait for listener creation
     wait_for_pipe_ready(&pipe_name).await;
@@ -164,7 +165,10 @@ async fn sandbox_ipc_server_exits_cleanly_when_shutdown_sender_is_dropped() {
         .await
         .expect("IPC server must exit promptly when shutdown_tx is dropped")
         .expect("IPC server task join");
-    assert!(res.is_ok(), "IPC server returned error on dropped shutdown_tx: {res:?}");
+    assert!(
+        res.is_ok(),
+        "IPC server returned error on dropped shutdown_tx: {res:?}"
+    );
 }
 
 #[tokio::test]
@@ -174,7 +178,10 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
         if std::env::var_os("CI").is_some() {
             panic!("Mihomo sidecar missing at {}", src_mihomo.display());
         }
-        eprintln!("SKIPPED: Mihomo sidecar not found at {}", src_mihomo.display());
+        eprintln!(
+            "SKIPPED: Mihomo sidecar not found at {}",
+            src_mihomo.display()
+        );
         return;
     }
 
@@ -188,7 +195,8 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let srv_root = sandbox.path().to_path_buf();
     let srv_pipe = pipe_name.clone();
-    let srv_task = tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
+    let srv_task =
+        tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
     wait_for_pipe_ready(&pipe_name).await;
 
     let sample_yaml = "proxies: []\nrules:\n  - MATCH,DIRECT\n".to_string();
@@ -236,7 +244,10 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
     }
 
     let api = MihomoApiClient::new(handle1.controller_port, Some(handle1.secret.clone()));
-    let ver = api.get_version().await.expect("GET /version with runtime secret");
+    let ver = api
+        .get_version()
+        .await
+        .expect("GET /version with runtime secret");
     assert!(!ver.is_empty());
     let wrong_api = MihomoApiClient::new(handle1.controller_port, Some("wrong-secret".into()));
     assert!(
@@ -266,15 +277,22 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
     })
     .await
     .expect("traffic WS should yield a sample within 5s");
-    assert!(first_sample.is_some(), "must receive live TrafficSample from service Mihomo");
+    assert!(
+        first_sample.is_some(),
+        "must receive live TrafficSample from service Mihomo"
+    );
     drop(ws);
 
-    let logs_resp = send_request_on_pipe(&pipe_name, &ServiceRequest::GetLogs, Duration::from_secs(3))
-        .await
-        .expect("GetLogs IPC should succeed");
+    let logs_resp =
+        send_request_on_pipe(&pipe_name, &ServiceRequest::GetLogs, Duration::from_secs(3))
+            .await
+            .expect("GetLogs IPC should succeed");
     match logs_resp {
         ServiceResponse::Logs { lines } => {
-            assert!(!lines.is_empty(), "service should buffer Mihomo startup logs");
+            assert!(
+                !lines.is_empty(),
+                "service should buffer Mihomo startup logs"
+            );
         }
         other => panic!("expected Logs, got {other:?}"),
     }
@@ -316,8 +334,14 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
         ServiceResponse::CoreReloaded(info) => info,
         other => panic!("expected CoreReloaded, got {other:?}"),
     };
-    assert_eq!(handle_reloaded.pid, handle1.pid, "hot reload should keep PID");
-    assert_eq!(handle_reloaded.secret, handle1.secret, "hot reload should keep runtime secret");
+    assert_eq!(
+        handle_reloaded.pid, handle1.pid,
+        "hot reload should keep PID"
+    );
+    assert_eq!(
+        handle_reloaded.secret, handle1.secret,
+        "hot reload should keep runtime secret"
+    );
 
     // Verify live `/logs` WebSocket accepts authenticated connection on service Mihomo
     let logs_url = format!(
@@ -331,14 +355,19 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
     drop(logs_ws);
 
     // 5. Full Restart (StopCore -> StartCore on SAME ports) must cleanly rotate PID & secret
-    let stop_resp = send_request_on_pipe(&pipe_name, &ServiceRequest::StopCore, Duration::from_secs(15))
-        .await
-        .expect("StopCore IPC should succeed");
+    let stop_resp = send_request_on_pipe(
+        &pipe_name,
+        &ServiceRequest::StopCore,
+        Duration::from_secs(15),
+    )
+    .await
+    .expect("StopCore IPC should succeed");
     assert!(matches!(stop_resp, ServiceResponse::Stopped));
 
-    let st_stopped = send_request_on_pipe(&pipe_name, &ServiceRequest::Status, Duration::from_secs(3))
-        .await
-        .expect("Status after StopCore should succeed");
+    let st_stopped =
+        send_request_on_pipe(&pipe_name, &ServiceRequest::Status, Duration::from_secs(3))
+            .await
+            .expect("Status after StopCore should succeed");
     assert!(matches!(st_stopped, ServiceResponse::Status(s) if !s.core_running));
 
     let restart_resp = send_request_on_pipe(
@@ -356,11 +385,20 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
         ServiceResponse::CoreStarted(info) => info,
         other => panic!("expected CoreStarted after restart, got {other:?}"),
     };
-    assert_ne!(handle2.pid, handle1.pid, "Restart must spawn a fresh Mihomo process");
-    assert_ne!(handle2.secret, handle1.secret, "Restart must rotate controller secret");
+    assert_ne!(
+        handle2.pid, handle1.pid,
+        "Restart must spawn a fresh Mihomo process"
+    );
+    assert_ne!(
+        handle2.secret, handle1.secret,
+        "Restart must rotate controller secret"
+    );
 
     let api2 = MihomoApiClient::new(handle2.controller_port, Some(handle2.secret));
-    assert!(api2.get_version().await.is_ok(), "Restarted Mihomo must respond on controller");
+    assert!(
+        api2.get_version().await.is_ok(),
+        "Restarted Mihomo must respond on controller"
+    );
 
     // 6. Clean server shutdown must stop Mihomo cleanly
     let _ = shutdown_tx.send(true);
@@ -385,7 +423,10 @@ async fn sandbox_adversarial_empty_settings_auth_nonblocking_status_and_slowlori
         if std::env::var_os("CI").is_some() {
             panic!("Mihomo sidecar missing at {}", src_mihomo.display());
         }
-        eprintln!("SKIPPED: Mihomo sidecar not found at {}", src_mihomo.display());
+        eprintln!(
+            "SKIPPED: Mihomo sidecar not found at {}",
+            src_mihomo.display()
+        );
         return;
     }
 

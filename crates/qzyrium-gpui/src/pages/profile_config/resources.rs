@@ -7,11 +7,11 @@ use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Context, Div, Entity, InteractiveElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Context, Div, Entity, InteractiveElement,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::StyledExt;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 impl ProfileConfigPageView {
     pub(super) fn load_resources_from_kernel(
@@ -30,7 +30,10 @@ impl ProfileConfigPageView {
         self.res_geo_auto_update = res["geo-auto-update"].as_bool().unwrap_or(true);
         self.res_geo_interval_input.update(cx, |i, cx| {
             i.set_value(
-                res["geo-update-interval"].as_u64().unwrap_or(24).to_string(),
+                res["geo-update-interval"]
+                    .as_u64()
+                    .unwrap_or(24)
+                    .to_string(),
                 window,
                 cx,
             );
@@ -62,14 +65,14 @@ impl ProfileConfigPageView {
         }
         self.res_geodata_mode != res["geodata-mode"].as_bool().unwrap_or(true)
             || self.res_geodata_loader
-                != res["geodata-loader"]
-                    .as_str()
-                    .unwrap_or("memconservative")
+                != res["geodata-loader"].as_str().unwrap_or("memconservative")
             || self.res_geo_auto_update != res["geo-auto-update"].as_bool().unwrap_or(true)
             || self.res_geo_interval_input.read(cx).value().trim()
-                != res["geo-update-interval"].as_u64().unwrap_or(24).to_string()
-            || self.res_store_selected
-                != res["profile"]["store-selected"].as_bool().unwrap_or(true)
+                != res["geo-update-interval"]
+                    .as_u64()
+                    .unwrap_or(24)
+                    .to_string()
+            || self.res_store_selected != res["profile"]["store-selected"].as_bool().unwrap_or(true)
             || self.res_store_fake_ip != res["profile"]["store-fake-ip"].as_bool().unwrap_or(true)
             || self.res_geox_mmdb_input.read(cx).value().trim()
                 != res["geox-url"]["mmdb"].as_str().unwrap_or("")
@@ -108,8 +111,18 @@ impl ProfileConfigPageView {
             });
             let mut geox = serde_json::Map::new();
             let mmdb = self.res_geox_mmdb_input.read(cx).value().trim().to_string();
-            let geoip = self.res_geox_geoip_input.read(cx).value().trim().to_string();
-            let geosite = self.res_geox_geosite_input.read(cx).value().trim().to_string();
+            let geoip = self
+                .res_geox_geoip_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            let geosite = self
+                .res_geox_geosite_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
             if !mmdb.is_empty() {
                 geox.insert("mmdb".into(), json!(mmdb));
             }

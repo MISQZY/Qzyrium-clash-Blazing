@@ -98,7 +98,8 @@ pub fn build_client(opts: HttpClientOpts<'_>) -> Result<Client> {
 
 pub fn shared_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
-    match CLIENT.get_or_init(|| build_client(HttpClientOpts::default()).map_err(|e| e.to_string())) {
+    match CLIENT.get_or_init(|| build_client(HttpClientOpts::default()).map_err(|e| e.to_string()))
+    {
         Ok(c) => Ok(c),
         Err(msg) => bail!("Failed to create shared HTTP client: {}", msg),
     }
@@ -113,10 +114,7 @@ fn format_byte_limit(max_bytes: usize) -> String {
     }
 }
 
-pub async fn read_response_capped(
-    resp: reqwest::Response,
-    max_bytes: usize,
-) -> Result<Vec<u8>> {
+pub async fn read_response_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
     read_response_capped_with_progress(resp, max_bytes, None).await
 }
 
@@ -142,7 +140,10 @@ const MAX_INITIAL_RESPONSE_CAPACITY: usize = 1024 * 1024;
 fn initial_response_capacity(content_length: Option<u64>, max_bytes: usize) -> Result<usize> {
     if let Some(cl) = content_length {
         if cl > max_bytes as u64 {
-            bail!("Response exceeds {} size limit", format_byte_limit(max_bytes));
+            bail!(
+                "Response exceeds {} size limit",
+                format_byte_limit(max_bytes)
+            );
         }
     }
     Ok(content_length
@@ -160,7 +161,10 @@ pub async fn read_response_capped_with_progress(
     let mut last_pct: u8 = u8::MAX;
     while let Some(chunk) = resp.chunk().await? {
         if out.len().saturating_add(chunk.len()) > max_bytes {
-            bail!("Response exceeds {} size limit", format_byte_limit(max_bytes));
+            bail!(
+                "Response exceeds {} size limit",
+                format_byte_limit(max_bytes)
+            );
         }
         out.extend_from_slice(&chunk);
         if let (Some(cb), Some(total)) = (on_progress, total) {
@@ -192,17 +196,12 @@ pub fn format_host_port(host: &str, port: u16) -> String {
 /// Extract the registrable domain suffix from a hostname, recognizing common two-level public suffixes.
 pub fn extract_domain_suffix(host: &str) -> String {
     const TWO_LEVEL_SUFFIXES: &[&str] = &[
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
-        "com.au", "net.au", "org.au", "edu.au", "gov.au",
-        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-        "co.kr", "or.kr", "ne.kr",
-        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-        "com.br", "net.br", "org.br", "gov.br",
-        "com.ua", "org.ua", "net.ua", "gov.ua",
-        "com.tr", "org.tr", "net.tr", "gov.tr",
-        "com.sg", "com.hk", "com.tw", "org.tw",
-        "co.nz", "co.za", "co.in", "co.il",
-        "com.mx", "com.ar", "spb.ru", "msk.ru",
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "edu.au",
+        "gov.au", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "co.kr", "or.kr", "ne.kr", "com.cn",
+        "net.cn", "org.cn", "gov.cn", "edu.cn", "com.br", "net.br", "org.br", "gov.br", "com.ua",
+        "org.ua", "net.ua", "gov.ua", "com.tr", "org.tr", "net.tr", "gov.tr", "com.sg", "com.hk",
+        "com.tw", "org.tw", "co.nz", "co.za", "co.in", "co.il", "com.mx", "com.ar", "spb.ru",
+        "msk.ru",
     ];
     let clean = host.trim().trim_end_matches('.');
     let parts: Vec<&str> = clean.split('.').filter(|s| !s.is_empty()).collect();

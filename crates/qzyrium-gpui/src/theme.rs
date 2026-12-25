@@ -372,7 +372,8 @@ impl QzyriumPalette {
             theme.danger_hover = p.destructive.opacity(0.9);
             theme.danger_active = p.destructive.opacity(0.8);
             theme.success = p.success;
-            theme.success_foreground = ensure_readable_contrast(p.primary_foreground, p.success, 4.5);
+            theme.success_foreground =
+                ensure_readable_contrast(p.primary_foreground, p.success, 4.5);
             theme.warning = p.warning;
             theme.warning_foreground = p.warning_foreground;
             theme.info = p.info;

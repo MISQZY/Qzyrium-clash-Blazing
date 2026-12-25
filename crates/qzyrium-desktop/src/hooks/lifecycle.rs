@@ -1,9 +1,9 @@
 #[cfg(windows)]
 use super::service_sync::ServiceSyncMode;
 use super::DesktopBridgeHooks;
+use crate::paths::locate_sidecar_for_channel;
 #[cfg(target_os = "linux")]
 use crate::paths::{channel_binary_path, core_binary_name};
-use crate::paths::locate_sidecar_for_channel;
 #[cfg(windows)]
 use crate::win_sys;
 use anyhow::Result;
@@ -41,7 +41,8 @@ impl DesktopBridgeHooks {
         // Skip already-applied and absent pairs when a fresh snapshot is available (without
         // deleting stale entries belonging to other profiles from settings).
         let pairs_to_apply: Vec<(String, String)> =
-            match tokio::time::timeout(Duration::from_secs(1), self.api_client.get_proxies()).await {
+            match tokio::time::timeout(Duration::from_secs(1), self.api_client.get_proxies()).await
+            {
                 Ok(Ok((groups, _))) => saved_pairs
                     .into_iter()
                     .filter(|(group, target)| {
@@ -357,10 +358,7 @@ impl DesktopBridgeHooks {
                 drop(file);
                 let stage_res = (|| -> Result<()> {
                     std::fs::copy(&src, &staged_path)?;
-                    std::fs::set_permissions(
-                        &staged_path,
-                        std::fs::Permissions::from_mode(0o700),
-                    )?;
+                    std::fs::set_permissions(&staged_path, std::fs::Permissions::from_mode(0o700))?;
                     qzyrium_desktop::elevation::grant_linux_tun_caps(&staged_path)?;
                     qzyrium_core::atomic::rename_with_retry(&staged_path, &dst)?;
                     Ok(())
@@ -554,7 +552,8 @@ impl DesktopBridgeHooks {
         // so selecting an uninstalled channel while running never kills the live core on reload.
         let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
         let expected_bin = locate_sidecar_for_channel(&self.data_dir, selected_channel);
-        let binary_changed = expected_bin.is_file() && self.supervisor.binary_path().await != expected_bin;
+        let binary_changed =
+            expected_bin.is_file() && self.supervisor.binary_path().await != expected_bin;
         let new_low_mem = s["general"]["lowMemoryMode"].as_bool().unwrap_or(false);
         let low_mem_changed = self.supervisor.low_memory_mode() != new_low_mem;
         let endpoint_changed = self.api_client.ws_url()
@@ -615,7 +614,9 @@ impl DesktopBridgeHooks {
                         .apply_sys_proxy_from_settings(true, &prev_settings, prev_port)
                         .await
                     {
-                        warn!("Failed to restore previous system proxy after hot-reload failure: {e}");
+                        warn!(
+                            "Failed to restore previous system proxy after hot-reload failure: {e}"
+                        );
                     }
                 }
                 return Err(reload_err);

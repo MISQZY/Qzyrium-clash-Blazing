@@ -6,7 +6,7 @@ mod mascot;
 mod overlay;
 mod whats_new;
 
-pub use mascot::{MascotPose, render_tour_mascot};
+pub use mascot::{render_tour_mascot, MascotPose};
 pub use overlay::render_tour_overlay;
 pub use whats_new::{render_smart_clipboard_banner, render_whats_new_dialog};
 

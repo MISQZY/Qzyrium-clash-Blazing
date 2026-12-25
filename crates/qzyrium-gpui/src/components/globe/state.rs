@@ -2,8 +2,8 @@ use super::geometry::{CachedRouteGeom, GlobeCamera};
 use super::tooltip::CachedLabel;
 use crate::components::{cubic_bezier, ease_ui};
 use gpui::{
-    BorderStyle, Bounds, ContentMask, Context, Corners, Edges, Hsla, IntoElement, Pixels,
-    Render, Styled, Window, canvas, div, point, px, quad, size,
+    canvas, div, point, px, quad, size, BorderStyle, Bounds, ContentMask, Context, Corners, Edges,
+    Hsla, IntoElement, Pixels, Render, Styled, Window,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -237,8 +237,10 @@ pub(super) fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, c
 pub(super) const REVEAL_SECONDS: f32 = 2.5;
 pub(super) const DRAG_STALE_SECS: f32 = 0.08;
 pub(super) const EDGE_FADE_TRIGGER_PX: f32 = 24.0;
-pub(super) const TWINKLE_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
-pub(super) const TWINKLE_POWER_SAVER_INTERVAL: std::time::Duration = std::time::Duration::from_millis(240);
+pub(super) const TWINKLE_FRAME_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(120);
+pub(super) const TWINKLE_POWER_SAVER_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(240);
 
 pub(super) fn twinkle_frame_interval(power_saver: bool) -> std::time::Duration {
     if power_saver {
@@ -404,7 +406,12 @@ pub(super) fn pinch_zoom_factor(delta: f32) -> Option<f32> {
 }
 
 #[inline]
-pub(super) fn drag_velocity_step(prev_vel: f32, delta_angle: f32, elapsed: f32, max_vel: f32) -> f32 {
+pub(super) fn drag_velocity_step(
+    prev_vel: f32,
+    delta_angle: f32,
+    elapsed: f32,
+    max_vel: f32,
+) -> f32 {
     let dt = elapsed.max(0.004);
     let inst = (delta_angle / dt).clamp(-max_vel, max_vel);
     if elapsed > DRAG_STALE_SECS {
@@ -505,7 +512,11 @@ pub(super) fn segment_draw_fraction(draw: f32, seg_idx: usize, seg_count: usize)
     (draw * seg_count as f32 - seg_idx as f32).clamp(0.0, 1.0)
 }
 
-pub(super) fn hop_marker_alpha(frame: &RouteAnimationFrame, hop_idx: usize, seg_count: usize) -> f32 {
+pub(super) fn hop_marker_alpha(
+    frame: &RouteAnimationFrame,
+    hop_idx: usize,
+    seg_count: usize,
+) -> f32 {
     if !frame.retracting {
         return frame.hop_base;
     }
@@ -577,4 +588,3 @@ pub(super) fn effective_globe_intensity(
     let glow = (p + 0.32 * h * (1.0 - p) - glow_dim).clamp(0.0, 1.0);
     (dot, glow)
 }
-

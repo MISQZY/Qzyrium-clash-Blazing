@@ -1,17 +1,17 @@
 //! Accordion group header and multi-column proxy node grid row rendering for ProxiesPage.
 
-use super::ProxiesPageView;
-use super::carousel::{CYCLE_DIVIDER_HEIGHT, CarouselRowTransform, EMPTY_GROUP_BOX_HEIGHT};
+use super::carousel::{CarouselRowTransform, CYCLE_DIVIDER_HEIGHT, EMPTY_GROUP_BOX_HEIGHT};
 use super::node_card::render_proxy_node_card;
+use super::ProxiesPageView;
 use crate::components::{lucide_icon, render_emoji_text, stable_label};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Bounds, ContentMask, Entity, Hsla, InteractiveElement, IntoElement, LineCap, LineJoin,
-    ObjectFit, ParentElement, PathBuilder, PathStyle, Pixels, SharedString,
-    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, canvas, div, img,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, size,
+    canvas, div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
+    size, App, Bounds, ContentMask, Entity, Hsla, InteractiveElement, IntoElement, LineCap,
+    LineJoin, ObjectFit, ParentElement, PathBuilder, PathStyle, Pixels, SharedString,
+    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage,
 };
 use gpui_component::StyledExt;
 use std::collections::HashMap;
@@ -47,8 +47,7 @@ fn build_group_progress_path(
         let cy = y0 + h - r;
         pb.move_to(point(px(x0 + half), px(cy)));
         for i in 1..=segs {
-            let a =
-                std::f32::consts::PI - (i as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
+            let a = std::f32::consts::PI - (i as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
             pb.line_to(point(px(lx + rc * a.cos()), px(cy + rc * a.sin())));
         }
         let rx = x0 + w - r;
@@ -287,7 +286,11 @@ pub(super) fn render_proxy_list_row(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(lucide_icon("server", px(18.0), p_c.muted_foreground))
+                                        .child(lucide_icon(
+                                            "server",
+                                            px(18.0),
+                                            p_c.muted_foreground,
+                                        ))
                                         .into_any_element()
                                 })
                                 .child(
@@ -323,7 +326,9 @@ pub(super) fn render_proxy_list_row(
                                                         .px(px(6.0))
                                                         .py(px(1.5))
                                                         .rounded(px(6.0))
-                                                        .bg(crate::components::tonal_control_bg(&p_c))
+                                                        .bg(crate::components::tonal_control_bg(
+                                                            &p_c,
+                                                        ))
                                                         .text_size(px(10.5))
                                                         .font_medium()
                                                         .font_family(crate::theme::mono_font(cx))
@@ -383,7 +388,9 @@ pub(super) fn render_proxy_list_row(
                                             } else {
                                                 p_c.muted_foreground
                                             })
-                                            .when(grp_busy, |b| b.opacity(0.65 + 0.35 * border_pulse))
+                                            .when(grp_busy, |b| {
+                                                b.opacity(0.65 + 0.35 * border_pulse)
+                                            })
                                             .when(disabled && !grp_busy, |b| b.opacity(0.45))
                                             .when(!disabled, |b| {
                                                 b.cursor_pointer().hover(move |st| {
@@ -553,7 +560,11 @@ pub(super) fn render_proxy_list_row(
                 .px(px(8.0 + carousel.inset_x))
                 .opacity(carousel.opacity * *opacity)
                 .pb(px(if *last {
-                    if suppress_bottom_pad { 0.0 } else { 14.0 }
+                    if suppress_bottom_pad {
+                        0.0
+                    } else {
+                        14.0
+                    }
                 } else {
                     6.0
                 }))

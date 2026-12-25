@@ -60,50 +60,290 @@ impl EcBlockSpec {
 
 /// ISO/IEC 18004 Table 9 entries for Versions 1–20, Error Correction Level L.
 const EC_TABLE_L: [EcBlockSpec; 20] = [
-    EcBlockSpec { ec_per_block: 7, g1_blocks: 1, g1_data_cw: 19, g2_blocks: 0, g2_data_cw: 0 },   // V1  (26)
-    EcBlockSpec { ec_per_block: 10, g1_blocks: 1, g1_data_cw: 34, g2_blocks: 0, g2_data_cw: 0 },  // V2  (44)
-    EcBlockSpec { ec_per_block: 15, g1_blocks: 1, g1_data_cw: 55, g2_blocks: 0, g2_data_cw: 0 },  // V3  (70)
-    EcBlockSpec { ec_per_block: 20, g1_blocks: 1, g1_data_cw: 80, g2_blocks: 0, g2_data_cw: 0 },  // V4  (100)
-    EcBlockSpec { ec_per_block: 26, g1_blocks: 1, g1_data_cw: 108, g2_blocks: 0, g2_data_cw: 0 }, // V5  (134)
-    EcBlockSpec { ec_per_block: 18, g1_blocks: 2, g1_data_cw: 68, g2_blocks: 0, g2_data_cw: 0 },  // V6  (172)
-    EcBlockSpec { ec_per_block: 20, g1_blocks: 2, g1_data_cw: 78, g2_blocks: 0, g2_data_cw: 0 },  // V7  (196)
-    EcBlockSpec { ec_per_block: 24, g1_blocks: 2, g1_data_cw: 97, g2_blocks: 0, g2_data_cw: 0 },  // V8  (242)
-    EcBlockSpec { ec_per_block: 30, g1_blocks: 2, g1_data_cw: 116, g2_blocks: 0, g2_data_cw: 0 }, // V9  (292)
-    EcBlockSpec { ec_per_block: 18, g1_blocks: 2, g1_data_cw: 68, g2_blocks: 2, g2_data_cw: 69 }, // V10 (346)
-    EcBlockSpec { ec_per_block: 20, g1_blocks: 4, g1_data_cw: 81, g2_blocks: 0, g2_data_cw: 0 },  // V11 (404)
-    EcBlockSpec { ec_per_block: 24, g1_blocks: 2, g1_data_cw: 92, g2_blocks: 2, g2_data_cw: 93 }, // V12 (466)
-    EcBlockSpec { ec_per_block: 26, g1_blocks: 4, g1_data_cw: 107, g2_blocks: 0, g2_data_cw: 0 }, // V13 (532)
-    EcBlockSpec { ec_per_block: 30, g1_blocks: 3, g1_data_cw: 115, g2_blocks: 1, g2_data_cw: 116 },// V14 (581)
-    EcBlockSpec { ec_per_block: 22, g1_blocks: 5, g1_data_cw: 87, g2_blocks: 1, g2_data_cw: 88 }, // V15 (655)
-    EcBlockSpec { ec_per_block: 24, g1_blocks: 5, g1_data_cw: 98, g2_blocks: 1, g2_data_cw: 99 }, // V16 (733)
-    EcBlockSpec { ec_per_block: 28, g1_blocks: 1, g1_data_cw: 107, g2_blocks: 5, g2_data_cw: 108 },// V17 (815)
-    EcBlockSpec { ec_per_block: 30, g1_blocks: 5, g1_data_cw: 120, g2_blocks: 1, g2_data_cw: 121 },// V18 (901)
-    EcBlockSpec { ec_per_block: 28, g1_blocks: 3, g1_data_cw: 113, g2_blocks: 4, g2_data_cw: 114 },// V19 (991)
-    EcBlockSpec { ec_per_block: 28, g1_blocks: 3, g1_data_cw: 107, g2_blocks: 5, g2_data_cw: 108 },// V20 (1085)
+    EcBlockSpec {
+        ec_per_block: 7,
+        g1_blocks: 1,
+        g1_data_cw: 19,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V1  (26)
+    EcBlockSpec {
+        ec_per_block: 10,
+        g1_blocks: 1,
+        g1_data_cw: 34,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V2  (44)
+    EcBlockSpec {
+        ec_per_block: 15,
+        g1_blocks: 1,
+        g1_data_cw: 55,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V3  (70)
+    EcBlockSpec {
+        ec_per_block: 20,
+        g1_blocks: 1,
+        g1_data_cw: 80,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V4  (100)
+    EcBlockSpec {
+        ec_per_block: 26,
+        g1_blocks: 1,
+        g1_data_cw: 108,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V5  (134)
+    EcBlockSpec {
+        ec_per_block: 18,
+        g1_blocks: 2,
+        g1_data_cw: 68,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V6  (172)
+    EcBlockSpec {
+        ec_per_block: 20,
+        g1_blocks: 2,
+        g1_data_cw: 78,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V7  (196)
+    EcBlockSpec {
+        ec_per_block: 24,
+        g1_blocks: 2,
+        g1_data_cw: 97,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V8  (242)
+    EcBlockSpec {
+        ec_per_block: 30,
+        g1_blocks: 2,
+        g1_data_cw: 116,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V9  (292)
+    EcBlockSpec {
+        ec_per_block: 18,
+        g1_blocks: 2,
+        g1_data_cw: 68,
+        g2_blocks: 2,
+        g2_data_cw: 69,
+    }, // V10 (346)
+    EcBlockSpec {
+        ec_per_block: 20,
+        g1_blocks: 4,
+        g1_data_cw: 81,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V11 (404)
+    EcBlockSpec {
+        ec_per_block: 24,
+        g1_blocks: 2,
+        g1_data_cw: 92,
+        g2_blocks: 2,
+        g2_data_cw: 93,
+    }, // V12 (466)
+    EcBlockSpec {
+        ec_per_block: 26,
+        g1_blocks: 4,
+        g1_data_cw: 107,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V13 (532)
+    EcBlockSpec {
+        ec_per_block: 30,
+        g1_blocks: 3,
+        g1_data_cw: 115,
+        g2_blocks: 1,
+        g2_data_cw: 116,
+    }, // V14 (581)
+    EcBlockSpec {
+        ec_per_block: 22,
+        g1_blocks: 5,
+        g1_data_cw: 87,
+        g2_blocks: 1,
+        g2_data_cw: 88,
+    }, // V15 (655)
+    EcBlockSpec {
+        ec_per_block: 24,
+        g1_blocks: 5,
+        g1_data_cw: 98,
+        g2_blocks: 1,
+        g2_data_cw: 99,
+    }, // V16 (733)
+    EcBlockSpec {
+        ec_per_block: 28,
+        g1_blocks: 1,
+        g1_data_cw: 107,
+        g2_blocks: 5,
+        g2_data_cw: 108,
+    }, // V17 (815)
+    EcBlockSpec {
+        ec_per_block: 30,
+        g1_blocks: 5,
+        g1_data_cw: 120,
+        g2_blocks: 1,
+        g2_data_cw: 121,
+    }, // V18 (901)
+    EcBlockSpec {
+        ec_per_block: 28,
+        g1_blocks: 3,
+        g1_data_cw: 113,
+        g2_blocks: 4,
+        g2_data_cw: 114,
+    }, // V19 (991)
+    EcBlockSpec {
+        ec_per_block: 28,
+        g1_blocks: 3,
+        g1_data_cw: 107,
+        g2_blocks: 5,
+        g2_data_cw: 108,
+    }, // V20 (1085)
 ];
 
 /// ISO/IEC 18004 Table 9 entries for Versions 1–20, Error Correction Level M.
 const EC_TABLE_M: [EcBlockSpec; 20] = [
-    EcBlockSpec { ec_per_block: 10, g1_blocks: 1, g1_data_cw: 16, g2_blocks: 0, g2_data_cw: 0 },  // V1  (26)
-    EcBlockSpec { ec_per_block: 16, g1_blocks: 1, g1_data_cw: 28, g2_blocks: 0, g2_data_cw: 0 },  // V2  (44)
-    EcBlockSpec { ec_per_block: 26, g1_blocks: 1, g1_data_cw: 44, g2_blocks: 0, g2_data_cw: 0 },  // V3  (70)
-    EcBlockSpec { ec_per_block: 18, g1_blocks: 2, g1_data_cw: 32, g2_blocks: 0, g2_data_cw: 0 },  // V4  (100)
-    EcBlockSpec { ec_per_block: 24, g1_blocks: 2, g1_data_cw: 43, g2_blocks: 0, g2_data_cw: 0 },  // V5  (134)
-    EcBlockSpec { ec_per_block: 16, g1_blocks: 4, g1_data_cw: 27, g2_blocks: 0, g2_data_cw: 0 },  // V6  (172)
-    EcBlockSpec { ec_per_block: 18, g1_blocks: 4, g1_data_cw: 31, g2_blocks: 0, g2_data_cw: 0 },  // V7  (196)
-    EcBlockSpec { ec_per_block: 22, g1_blocks: 2, g1_data_cw: 38, g2_blocks: 2, g2_data_cw: 39 }, // V8  (242)
-    EcBlockSpec { ec_per_block: 22, g1_blocks: 3, g1_data_cw: 36, g2_blocks: 2, g2_data_cw: 37 }, // V9  (292)
-    EcBlockSpec { ec_per_block: 26, g1_blocks: 4, g1_data_cw: 43, g2_blocks: 1, g2_data_cw: 44 }, // V10 (346)
-    EcBlockSpec { ec_per_block: 30, g1_blocks: 1, g1_data_cw: 50, g2_blocks: 4, g2_data_cw: 51 }, // V11 (404)
-    EcBlockSpec { ec_per_block: 22, g1_blocks: 6, g1_data_cw: 36, g2_blocks: 2, g2_data_cw: 37 }, // V12 (466)
-    EcBlockSpec { ec_per_block: 22, g1_blocks: 8, g1_data_cw: 37, g2_blocks: 1, g2_data_cw: 38 }, // V13 (532)
-    EcBlockSpec { ec_per_block: 24, g1_blocks: 4, g1_data_cw: 40, g2_blocks: 5, g2_data_cw: 41 }, // V14 (581)
-    EcBlockSpec { ec_per_block: 24, g1_blocks: 5, g1_data_cw: 41, g2_blocks: 5, g2_data_cw: 42 }, // V15 (655)
-    EcBlockSpec { ec_per_block: 28, g1_blocks: 7, g1_data_cw: 45, g2_blocks: 3, g2_data_cw: 46 }, // V16 (733)
-    EcBlockSpec { ec_per_block: 28, g1_blocks: 10, g1_data_cw: 46, g2_blocks: 1, g2_data_cw: 47 },// V17 (815)
-    EcBlockSpec { ec_per_block: 26, g1_blocks: 9, g1_data_cw: 43, g2_blocks: 4, g2_data_cw: 44 }, // V18 (901)
-    EcBlockSpec { ec_per_block: 26, g1_blocks: 3, g1_data_cw: 44, g2_blocks: 11, g2_data_cw: 45 },// V19 (991)
-    EcBlockSpec { ec_per_block: 26, g1_blocks: 3, g1_data_cw: 41, g2_blocks: 13, g2_data_cw: 42 },// V20 (1085)
+    EcBlockSpec {
+        ec_per_block: 10,
+        g1_blocks: 1,
+        g1_data_cw: 16,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V1  (26)
+    EcBlockSpec {
+        ec_per_block: 16,
+        g1_blocks: 1,
+        g1_data_cw: 28,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V2  (44)
+    EcBlockSpec {
+        ec_per_block: 26,
+        g1_blocks: 1,
+        g1_data_cw: 44,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V3  (70)
+    EcBlockSpec {
+        ec_per_block: 18,
+        g1_blocks: 2,
+        g1_data_cw: 32,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V4  (100)
+    EcBlockSpec {
+        ec_per_block: 24,
+        g1_blocks: 2,
+        g1_data_cw: 43,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V5  (134)
+    EcBlockSpec {
+        ec_per_block: 16,
+        g1_blocks: 4,
+        g1_data_cw: 27,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V6  (172)
+    EcBlockSpec {
+        ec_per_block: 18,
+        g1_blocks: 4,
+        g1_data_cw: 31,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+    }, // V7  (196)
+    EcBlockSpec {
+        ec_per_block: 22,
+        g1_blocks: 2,
+        g1_data_cw: 38,
+        g2_blocks: 2,
+        g2_data_cw: 39,
+    }, // V8  (242)
+    EcBlockSpec {
+        ec_per_block: 22,
+        g1_blocks: 3,
+        g1_data_cw: 36,
+        g2_blocks: 2,
+        g2_data_cw: 37,
+    }, // V9  (292)
+    EcBlockSpec {
+        ec_per_block: 26,
+        g1_blocks: 4,
+        g1_data_cw: 43,
+        g2_blocks: 1,
+        g2_data_cw: 44,
+    }, // V10 (346)
+    EcBlockSpec {
+        ec_per_block: 30,
+        g1_blocks: 1,
+        g1_data_cw: 50,
+        g2_blocks: 4,
+        g2_data_cw: 51,
+    }, // V11 (404)
+    EcBlockSpec {
+        ec_per_block: 22,
+        g1_blocks: 6,
+        g1_data_cw: 36,
+        g2_blocks: 2,
+        g2_data_cw: 37,
+    }, // V12 (466)
+    EcBlockSpec {
+        ec_per_block: 22,
+        g1_blocks: 8,
+        g1_data_cw: 37,
+        g2_blocks: 1,
+        g2_data_cw: 38,
+    }, // V13 (532)
+    EcBlockSpec {
+        ec_per_block: 24,
+        g1_blocks: 4,
+        g1_data_cw: 40,
+        g2_blocks: 5,
+        g2_data_cw: 41,
+    }, // V14 (581)
+    EcBlockSpec {
+        ec_per_block: 24,
+        g1_blocks: 5,
+        g1_data_cw: 41,
+        g2_blocks: 5,
+        g2_data_cw: 42,
+    }, // V15 (655)
+    EcBlockSpec {
+        ec_per_block: 28,
+        g1_blocks: 7,
+        g1_data_cw: 45,
+        g2_blocks: 3,
+        g2_data_cw: 46,
+    }, // V16 (733)
+    EcBlockSpec {
+        ec_per_block: 28,
+        g1_blocks: 10,
+        g1_data_cw: 46,
+        g2_blocks: 1,
+        g2_data_cw: 47,
+    }, // V17 (815)
+    EcBlockSpec {
+        ec_per_block: 26,
+        g1_blocks: 9,
+        g1_data_cw: 43,
+        g2_blocks: 4,
+        g2_data_cw: 44,
+    }, // V18 (901)
+    EcBlockSpec {
+        ec_per_block: 26,
+        g1_blocks: 3,
+        g1_data_cw: 44,
+        g2_blocks: 11,
+        g2_data_cw: 45,
+    }, // V19 (991)
+    EcBlockSpec {
+        ec_per_block: 26,
+        g1_blocks: 3,
+        g1_data_cw: 41,
+        g2_blocks: 13,
+        g2_data_cw: 42,
+    }, // V20 (1085)
 ];
 
 /// Alignment pattern center coordinates per ISO/IEC 18004 Annex E (Versions 1–20).
@@ -142,7 +382,11 @@ const fn ec_spec(version: u8, level: EcLevel) -> EcBlockSpec {
 }
 
 const fn char_count_bits(version: u8) -> usize {
-    if version <= 9 { 8 } else { 16 }
+    if version <= 9 {
+        8
+    } else {
+        16
+    }
 }
 
 const fn byte_capacity(version: u8, level: EcLevel) -> usize {
@@ -423,7 +667,14 @@ fn interleave_with_ecc(data: &[u8], spec: EcBlockSpec) -> Vec<u8> {
 // ── Function Patterns, Format/Version Info, Placement & Masking ──────────────
 
 #[inline]
-fn set_func(modules: &mut [bool], is_func: &mut [bool], size: usize, x: usize, y: usize, dark: bool) {
+fn set_func(
+    modules: &mut [bool],
+    is_func: &mut [bool],
+    size: usize,
+    x: usize,
+    y: usize,
+    dark: bool,
+) {
     let idx = y * size + x;
     modules[idx] = dark;
     is_func[idx] = true;
@@ -709,10 +960,7 @@ fn compute_penalty(size: usize, modules: &[bool]) -> u32 {
         let next = (y + 1) * size;
         for x in 0..(size - 1) {
             let c = modules[row + x];
-            if c == modules[row + x + 1]
-                && c == modules[next + x]
-                && c == modules[next + x + 1]
-            {
+            if c == modules[row + x + 1] && c == modules[next + x] && c == modules[next + x + 1] {
                 penalty += 3;
             }
         }

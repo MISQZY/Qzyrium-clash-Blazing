@@ -192,18 +192,17 @@ mod tests {
             let target = dir.path().join("target-dir");
             let junction = dir.path().join("junction");
             std::fs::create_dir_all(&target).unwrap();
-            let status = crate::process::hidden_std_command(crate::process::system32_binary(
-                "cmd.exe",
-            ))
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &junction.to_string_lossy(),
-                &target.to_string_lossy(),
-            ])
-            .status()
-            .unwrap();
+            let status =
+                crate::process::hidden_std_command(crate::process::system32_binary("cmd.exe"))
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &junction.to_string_lossy(),
+                        &target.to_string_lossy(),
+                    ])
+                    .status()
+                    .unwrap();
             assert!(status.success());
 
             assert_eq!(

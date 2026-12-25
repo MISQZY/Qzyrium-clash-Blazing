@@ -1,4 +1,4 @@
-use super::{SettingsPageView, persist_capture_settings};
+use super::{persist_capture_settings, SettingsPageView};
 use crate::components::form::{setting_toggle_row, warning_callout};
 use crate::components::toolbar::toolbar_btn;
 use crate::components::{card_frame, lucide_icon, page_heading};
@@ -6,12 +6,12 @@ use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, Entity,
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, Animation, AnimationExt as _, AnyElement, App,
+    ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use serde_json::json;
 
 impl SettingsPageView {
@@ -121,7 +121,11 @@ impl SettingsPageView {
                         cx.notify();
                     }))
                     .child(lucide_icon(
-                        if open { "chevron-down" } else { "chevron-right" },
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
                         px(16.0),
                         p.muted_foreground,
                     ))
@@ -136,12 +140,14 @@ impl SettingsPageView {
         }
         let body = div().relative().mt(px(10.0)).child(content(self, cx));
         if collapsible && !crate::components::reduced_motion() {
-            card.child(body.with_animation(
-                SharedString::from(format!("settings-reveal-{key}")),
-                Animation::new(std::time::Duration::from_millis(200))
-                    .with_easing(crate::components::ease_ui),
-                |el, t| el.top(px(-4.0 * (1.0 - t))).opacity(t),
-            ))
+            card.child(
+                body.with_animation(
+                    SharedString::from(format!("settings-reveal-{key}")),
+                    Animation::new(std::time::Duration::from_millis(200))
+                        .with_easing(crate::components::ease_ui),
+                    |el, t| el.top(px(-4.0 * (1.0 - t))).opacity(t),
+                ),
+            )
         } else {
             card.child(body)
         }
@@ -187,7 +193,11 @@ impl SettingsPageView {
                             .child(title),
                     )
                     .child(lucide_icon(
-                        if open { "chevron-down" } else { "chevron-right" },
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
                         px(14.0),
                         p.muted_foreground,
                     )),
@@ -294,11 +304,11 @@ pub(super) fn admin_elevation_banner(
                 .gap(px(8.0))
                 .text_xs()
                 .text_color(p.warning)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(lucide_icon("shield-alert", px(15.0), p.warning)),
-                )
+                .child(div().flex_shrink_0().child(lucide_icon(
+                    "shield-alert",
+                    px(15.0),
+                    p.warning,
+                )))
                 .child(div().flex_1().min_w(px(0.0)).child(banner_text)),
         )
         .when_some(restart_btn, |el, btn| el.child(btn))
@@ -363,8 +373,13 @@ pub(super) fn subpage_header_with_reset(
             .items_center()
             .gap(px(6.0))
             .child(
-                toolbar_btn(p, SharedString::from(format!("{reset_id}-cancel")), None, cancel_label)
-                    .on_click(on_cancel_reset),
+                toolbar_btn(
+                    p,
+                    SharedString::from(format!("{reset_id}-cancel")),
+                    None,
+                    cancel_label,
+                )
+                .on_click(on_cancel_reset),
             )
             .child(
                 div()

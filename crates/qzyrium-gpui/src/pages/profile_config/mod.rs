@@ -16,12 +16,12 @@ use crate::pages::settings::subpage_header;
 use crate::state::{AppState, NavTab};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::updater::{
     DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
 };
@@ -183,18 +183,20 @@ impl ProfileConfigPageView {
         };
         page.refresh_geo_sizes(cx);
         for input in page.inputs() {
-            page._subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
+            page._subs
+                .push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
         }
         for input in page.lists() {
-            page._subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
+            page._subs
+                .push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
         }
         page
     }
@@ -238,9 +240,7 @@ impl ProfileConfigPageView {
                     let mut out = [None; 3];
                     for (idx, file) in files.iter().enumerate() {
                         out[idx] = std::fs::metadata(run_dir.join(file))
-                            .or_else(|_| {
-                                std::fs::metadata(run_dir.join(file.to_ascii_lowercase()))
-                            })
+                            .or_else(|_| std::fs::metadata(run_dir.join(file.to_ascii_lowercase())))
                             .map(|m| m.len())
                             .ok();
                     }
@@ -426,73 +426,79 @@ impl Render for ProfileConfigPageView {
                             .flex_col()
                             .gap(px(16.0))
                             .id("pc-scroll-inner")
-                    // Override toggle banner (allows enabling OR disabling section override)
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_shrink_0()
-                            .p(px(14.0))
-                            .rounded(px(10.0))
-                            .bg(p.muted.opacity(0.78))
-                            .border_1()
-                            .border_color(p.border)
-                            .text_xs()
-                            .text_color(p.muted_foreground)
-                            .when(!override_on, |el| {
-                                el.child(cx.t("networksettings", "subscriptionSettingsHint"))
-                            })
+                            // Override toggle banner (allows enabling OR disabling section override)
                             .child(
                                 div()
-                                    .when(!override_on, |el| el.mt(px(8.)))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .p(px(14.0))
+                                    .rounded(px(10.0))
+                                    .bg(p.muted.opacity(0.78))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .when(!override_on, |el| {
+                                        el.child(
+                                            cx.t("networksettings", "subscriptionSettingsHint"),
+                                        )
+                                    })
                                     .child(
                                         div()
-                                            .id("pc-toggle-override")
-                                            .flex_shrink_0()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                match tab {
-                                                    NavTab::Dns => {
-                                                        this.dns_override = !this.dns_override
-                                                    }
-                                                    NavTab::Sniffer => {
-                                                        this.sniffer_override =
-                                                            !this.sniffer_override
-                                                    }
-                                                    _ => this.res_override = !this.res_override,
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child(render_switch_visual(override_on, &p)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .text_color(p.foreground)
-                                            .font_medium()
-                                            .child(cx.t_args(
-                                                "networksettings",
-                                                "overrideSection",
-                                                &[("name", &title)],
-                                            )),
+                                            .when(!override_on, |el| el.mt(px(8.)))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .id("pc-toggle-override")
+                                                    .flex_shrink_0()
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        match tab {
+                                                            NavTab::Dns => {
+                                                                this.dns_override =
+                                                                    !this.dns_override
+                                                            }
+                                                            NavTab::Sniffer => {
+                                                                this.sniffer_override =
+                                                                    !this.sniffer_override
+                                                            }
+                                                            _ => {
+                                                                this.res_override =
+                                                                    !this.res_override
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    }))
+                                                    .child(render_switch_visual(override_on, &p)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .text_color(p.foreground)
+                                                    .font_medium()
+                                                    .child(cx.t_args(
+                                                        "networksettings",
+                                                        "overrideSection",
+                                                        &[("name", &title)],
+                                                    )),
+                                            ),
                                     ),
-                            ),
-                    )
-                    // DNS Section
-                    .when(tab == NavTab::Dns, |col| {
-                        self.append_dns_section(col, &p, override_on, cx)
-                    })
-                    // Sniffer Section
-                    .when(tab == NavTab::Sniffer && self.sniffer_override, |col| {
-                        self.append_sniffer_section(col, &p, cx)
-                    })
-                    // Resources Section
-                    .when(tab == NavTab::Resources, |col| {
-                        self.append_resources_section(col, &p, cx)
-                    }),
+                            )
+                            // DNS Section
+                            .when(tab == NavTab::Dns, |col| {
+                                self.append_dns_section(col, &p, override_on, cx)
+                            })
+                            // Sniffer Section
+                            .when(tab == NavTab::Sniffer && self.sniffer_override, |col| {
+                                self.append_sniffer_section(col, &p, cx)
+                            })
+                            // Resources Section
+                            .when(tab == NavTab::Resources, |col| {
+                                self.append_resources_section(col, &p, cx)
+                            }),
                     )
                     .overflow_y_scrollbar(),
             )
@@ -573,80 +579,85 @@ impl Render for ProfileConfigPageView {
                             .items_center()
                             .justify_end()
                             .gap(px(8.))
-                    .when(dirty && !busy, |el| {
-                        el.child(
-                            div()
-                                .id("pc-discard")
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .px(px(12.))
-                                .h(px(32.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(8.))
-                                .text_xs()
-                                .text_color(p.muted_foreground)
-                                .cursor_pointer()
-                                .hover(move |el| el.bg(p.muted).text_color(p.foreground))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.load_from_settings(window, cx);
-                                    cx.notify();
-                                }))
-                                .child(cx.t("networksettings", "discard")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("pc-save")
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .px(px(16.))
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(8.))
-                            .text_xs()
-                            .font_semibold()
                             .when(dirty && !busy, |el| {
-                                el.bg(p.primary)
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |el| el.bg(p.primary.opacity(0.88)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.save_current_tab(tab, window, cx)
-                                    }))
+                                el.child(
+                                    div()
+                                        .id("pc-discard")
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .px(px(12.))
+                                        .h(px(32.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(8.))
+                                        .text_xs()
+                                        .text_color(p.muted_foreground)
+                                        .cursor_pointer()
+                                        .hover(move |el| el.bg(p.muted).text_color(p.foreground))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.load_from_settings(window, cx);
+                                            cx.notify();
+                                        }))
+                                        .child(cx.t("networksettings", "discard")),
+                                )
                             })
-                            .when(!dirty || busy, |el| {
-                                el.bg(p.secondary)
-                                    .text_color(p.secondary_foreground)
-                                    .opacity(0.5)
-                            })
-                            .child(spinning_icon(
-                                "saving-button",
-                                if busy { "loader-circle" } else { "save" },
-                                busy,
-                                px(14.),
-                                if busy || !dirty {
-                                    p.secondary_foreground
-                                } else {
-                                    p.primary_foreground
-                                },
-                                window.is_window_active(),
-                            ))
-                            .child(stable_label(
-                                cx.t(
-                                    "networksettings",
-                                    if busy { "saving" } else { "saveChanges" },
-                                ),
-                                [
-                                    cx.t("networksettings", "saveChanges"),
-                                    cx.t("networksettings", "saving"),
-                                ],
-                            )),
-                    ),
+                            .child(
+                                div()
+                                    .id("pc-save")
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .px(px(16.))
+                                    .h(px(32.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .rounded(px(8.))
+                                    .text_xs()
+                                    .font_semibold()
+                                    .when(dirty && !busy, |el| {
+                                        el.bg(p.primary)
+                                            .text_color(p.primary_foreground)
+                                            .cursor_pointer()
+                                            .hover(move |el| el.bg(p.primary.opacity(0.88)))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.save_current_tab(tab, window, cx)
+                                            }))
+                                    })
+                                    .when(!dirty || busy, |el| {
+                                        el.bg(p.secondary)
+                                            .text_color(p.secondary_foreground)
+                                            .opacity(0.5)
+                                    })
+                                    .child(spinning_icon(
+                                        "saving-button",
+                                        if busy { "loader-circle" } else { "save" },
+                                        busy,
+                                        px(14.),
+                                        if busy || !dirty {
+                                            p.secondary_foreground
+                                        } else {
+                                            p.primary_foreground
+                                        },
+                                        window.is_window_active(),
+                                    ))
+                                    .child(stable_label(
+                                        cx.t(
+                                            "networksettings",
+                                            if busy { "saving" } else { "saveChanges" },
+                                        ),
+                                        [
+                                            cx.t("networksettings", "saveChanges"),
+                                            cx.t("networksettings", "saving"),
+                                        ],
+                                    )),
+                            ),
                     );
-                let wrapper = div().flex().justify_center().w_full().px(padding).flex_shrink_0();
+                let wrapper = div()
+                    .flex()
+                    .justify_center()
+                    .w_full()
+                    .px(padding)
+                    .flex_shrink_0();
                 if crate::components::reduced_motion() {
                     page.child(wrapper.child(bar))
                 } else {

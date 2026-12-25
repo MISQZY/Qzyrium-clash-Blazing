@@ -118,8 +118,8 @@ pub(crate) fn encrypt_backup_json_with_limit(
         unsafe { std::ptr::write_volatile(b, 0) };
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    let unbound = unbound_res
-        .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
+    let unbound =
+        unbound_res.map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
@@ -203,8 +203,8 @@ pub fn decrypt_backup_json(raw_json: &str, password: &str) -> Result<String> {
         unsafe { std::ptr::write_volatile(b, 0) };
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    let unbound = unbound_res
-        .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
+    let unbound =
+        unbound_res.map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_arr);
 

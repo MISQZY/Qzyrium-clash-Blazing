@@ -243,7 +243,8 @@ impl CoreManager {
         let profile_yaml_owned = profile_yaml.to_string();
         let custom_rules_owned = custom_rules.to_vec();
         let (rendered, effective) = tokio::task::spawn_blocking(move || {
-            let builder = ActiveConfigBuilder::from_settings(settings).with_strict_service_mode(true);
+            let builder =
+                ActiveConfigBuilder::from_settings(settings).with_strict_service_mode(true);
             builder.render_with_rules_and_effective(&profile_yaml_owned, &custom_rules_owned)
         })
         .await
@@ -445,8 +446,15 @@ impl CoreManager {
             bail!("Core startup cancelled due to {}", reason);
         }
 
-        self.start_with_prepared(prepared, runtime_secret, low_mem, false, abandoned, shutdown)
-            .await
+        self.start_with_prepared(
+            prepared,
+            runtime_secret,
+            low_mem,
+            false,
+            abandoned,
+            shutdown,
+        )
+        .await
     }
 
     async fn apply_promoted_reload(
@@ -636,10 +644,8 @@ mod tests {
 
     #[tokio::test]
     async fn apply_promoted_reload_rolls_back_config_and_removes_prev_when_controller_rejects() {
-        let root = std::env::temp_dir().join(format!(
-            "qzyrium-core-mgr-rb-unit-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("qzyrium-core-mgr-rb-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let run_dir = root.join("run");
         std::fs::create_dir_all(&run_dir).unwrap();
@@ -647,10 +653,13 @@ mod tests {
         std::fs::write(&active_cfg, b"mode: rule\n# original-config\n").unwrap();
 
         let (ctrl_port, server_task) = spawn_failing_reload_controller(active_cfg.clone()).await;
-        let mut mgr = make_manager_with_running_dummy(root.clone(), "0".repeat(64), ctrl_port, 7895);
+        let mut mgr =
+            make_manager_with_running_dummy(root.clone(), "0".repeat(64), ctrl_port, 7895);
 
         let stager = ConfigStager::new(&run_dir, &active_cfg);
-        stager.stage(b"mode: global\n# promoted-candidate\n").unwrap();
+        stager
+            .stage(b"mode: global\n# promoted-candidate\n")
+            .unwrap();
 
         let err = mgr
             .apply_promoted_reload(&stager, ctrl_port, "test-runtime-secret", 7896)
@@ -693,10 +702,8 @@ mod tests {
             return;
         }
 
-        let root = std::env::temp_dir().join(format!(
-            "qzyrium-core-mgr-rb-e2e-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("qzyrium-core-mgr-rb-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let run_dir = root.join("run");
         std::fs::create_dir_all(&run_dir).unwrap();
@@ -771,10 +778,8 @@ mod tests {
 
     #[tokio::test]
     async fn start_with_prepared_rolls_back_config_when_wait_ready_fails() {
-        let root = std::env::temp_dir().join(format!(
-            "qzyrium-core-mgr-start-rb-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("qzyrium-core-mgr-start-rb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let run_dir = root.join("run");
         std::fs::create_dir_all(&run_dir).unwrap();
@@ -782,8 +787,11 @@ mod tests {
         std::fs::write(&active_cfg, b"mode: rule\n# last-known-good\n").unwrap();
 
         let fake_bin = root.join("fail-immediately.cmd");
-        std::fs::write(&fake_bin, "@echo off\r\necho fatal startup error 1>&2\r\nexit /b 1\r\n")
-            .unwrap();
+        std::fs::write(
+            &fake_bin,
+            "@echo off\r\necho fatal startup error 1>&2\r\nexit /b 1\r\n",
+        )
+        .unwrap();
 
         let stager = ConfigStager::new(&run_dir, &active_cfg);
         stager.stage(b"mode: global\n# bad-candidate\n").unwrap();
@@ -820,7 +828,14 @@ mod tests {
         let abandoned = AtomicBool::new(false);
         let shutdown = AtomicBool::new(false);
         let err = mgr
-            .start_with_prepared(prepared, "secret".into(), false, false, &abandoned, &shutdown)
+            .start_with_prepared(
+                prepared,
+                "secret".into(),
+                false,
+                false,
+                &abandoned,
+                &shutdown,
+            )
             .await
             .unwrap_err();
         assert!(
@@ -842,10 +857,8 @@ mod tests {
 
     #[tokio::test]
     async fn start_with_prepared_aborts_without_touching_running_core_when_abandoned() {
-        let root = std::env::temp_dir().join(format!(
-            "qzyrium-core-mgr-abandoned-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("qzyrium-core-mgr-abandoned-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let run_dir = root.join("run");
         std::fs::create_dir_all(&run_dir).unwrap();
@@ -856,7 +869,9 @@ mod tests {
         let prev_identity = mgr.running_identity().expect("running core identity");
 
         let stager = ConfigStager::new(&run_dir, &active_cfg);
-        stager.stage(b"mode: global\n# abandoned-candidate\n").unwrap();
+        stager
+            .stage(b"mode: global\n# abandoned-candidate\n")
+            .unwrap();
 
         let prepared = PreparedConfig {
             mihomo_bin: root.join("unused.exe"),
@@ -876,7 +891,14 @@ mod tests {
         let abandoned = AtomicBool::new(true);
         let shutdown = AtomicBool::new(false);
         let err = mgr
-            .start_with_prepared(prepared, "new-secret".into(), false, false, &abandoned, &shutdown)
+            .start_with_prepared(
+                prepared,
+                "new-secret".into(),
+                false,
+                false,
+                &abandoned,
+                &shutdown,
+            )
             .await
             .unwrap_err();
         assert!(
@@ -904,10 +926,8 @@ mod tests {
 
     #[tokio::test]
     async fn start_with_prepared_aborts_without_touching_running_core_when_shutdown() {
-        let root = std::env::temp_dir().join(format!(
-            "qzyrium-core-mgr-shutdown-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("qzyrium-core-mgr-shutdown-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let run_dir = root.join("run");
         std::fs::create_dir_all(&run_dir).unwrap();
@@ -918,7 +938,9 @@ mod tests {
         let prev_identity = mgr.running_identity().expect("running core identity");
 
         let stager = ConfigStager::new(&run_dir, &active_cfg);
-        stager.stage(b"mode: global\n# shutdown-candidate\n").unwrap();
+        stager
+            .stage(b"mode: global\n# shutdown-candidate\n")
+            .unwrap();
 
         let prepared = PreparedConfig {
             mihomo_bin: root.join("unused.exe"),
@@ -938,7 +960,14 @@ mod tests {
         let abandoned = AtomicBool::new(false);
         let shutdown = AtomicBool::new(true);
         let err = mgr
-            .start_with_prepared(prepared, "new-secret".into(), false, false, &abandoned, &shutdown)
+            .start_with_prepared(
+                prepared,
+                "new-secret".into(),
+                false,
+                false,
+                &abandoned,
+                &shutdown,
+            )
             .await
             .unwrap_err();
         assert!(

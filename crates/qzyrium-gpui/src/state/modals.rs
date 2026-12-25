@@ -96,13 +96,14 @@ impl AppState {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         let collapsed = !self.sidebar_open;
-        if let Some(gen) = self.settings.get_mut("general").and_then(|v| v.as_object_mut()) {
+        if let Some(gen) = self
+            .settings
+            .get_mut("general")
+            .and_then(|v| v.as_object_mut())
+        {
             gen.insert("sidebarCollapsed".to_string(), json!(collapsed));
         }
-        self.save_settings_patch(
-            json!({ "general": { "sidebarCollapsed": collapsed } }),
-            cx,
-        );
+        self.save_settings_patch(json!({ "general": { "sidebarCollapsed": collapsed } }), cx);
         cx.notify();
     }
 
@@ -123,7 +124,12 @@ impl AppState {
         });
     }
 
-    pub fn push_toast(&mut self, message: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
+    pub fn push_toast(
+        &mut self,
+        message: impl Into<String>,
+        kind: ToastKind,
+        cx: &mut Context<Self>,
+    ) {
         self.push_rich_toast(None, message.into(), None, false, kind, cx);
     }
 
@@ -165,22 +171,19 @@ impl AppState {
         cx.notify();
     }
 
-    fn schedule_toast_dismiss(
-        &self,
-        id: u64,
-        epoch: u64,
-        delay_ms: u64,
-        cx: &mut Context<Self>,
-    ) {
-        self.spawn_after(cx, std::time::Duration::from_millis(delay_ms), move |s, cx| {
-            if s.toasts
-                .iter()
-                .any(|t| t.id == id && t.anim_epoch == epoch && !t.hovered && !t.details_expanded)
-            {
-                s.toasts.retain(|t| t.id != id);
-                cx.notify();
-            }
-        });
+    fn schedule_toast_dismiss(&self, id: u64, epoch: u64, delay_ms: u64, cx: &mut Context<Self>) {
+        self.spawn_after(
+            cx,
+            std::time::Duration::from_millis(delay_ms),
+            move |s, cx| {
+                if s.toasts.iter().any(|t| {
+                    t.id == id && t.anim_epoch == epoch && !t.hovered && !t.details_expanded
+                }) {
+                    s.toasts.retain(|t| t.id != id);
+                    cx.notify();
+                }
+            },
+        );
     }
 
     pub fn set_toast_hovered(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
@@ -354,22 +357,54 @@ impl AppState {
     }
 
     fn page_dialog(&self) -> Option<&'static str> {
-        if self.bg_crop_session.is_some() { return Some("bg-crop-backdrop"); }
-        if self.pending_delete_pack.is_some() { return Some("pack-delete-backdrop"); }
-        if self.config_preview_open { return Some("cfg-prev-backdrop"); }
-        if self.split_tunnel_open { return Some("split-tunnel-backdrop"); }
-        if self.rule_matcher_open { return Some("rule-matcher-backdrop"); }
-        if self.proxies_ui.providers_open { return Some("providers-dialog-backdrop"); }
-        if self.proxies_ui.service_check_node.is_some() { return Some("service-check-backdrop"); }
-        if self.connections_ui.quick_rule_target.is_some() { return Some("quick-rule-backdrop"); }
-        if self.connections_ui.selected_id.is_some() { return Some("conn-details-backdrop"); }
-        if self.profiles_ui.rule_editor_profile_id.is_some() { return Some("prof-rule-ed-backdrop"); }
-        if self.profiles_ui.editor_dialog_id.is_some() { return Some("file-editor-backdrop"); }
-        if self.profiles_ui.info_dialog_id.is_some() { return Some("prof-settings-backdrop"); }
-        if self.profiles_ui.qr_dialog_id.is_some() { return Some("prof-qr-backdrop"); }
-        if self.profiles_ui.diff_dialog_id.is_some() { return Some("diff-backdrop"); }
-        if self.profiles_ui.delete_confirm_id.is_some() { return Some("del-prof-backdrop"); }
-        if self.profiles_ui.add_dialog_open { return Some("add-prof-backdrop"); }
+        if self.bg_crop_session.is_some() {
+            return Some("bg-crop-backdrop");
+        }
+        if self.pending_delete_pack.is_some() {
+            return Some("pack-delete-backdrop");
+        }
+        if self.config_preview_open {
+            return Some("cfg-prev-backdrop");
+        }
+        if self.split_tunnel_open {
+            return Some("split-tunnel-backdrop");
+        }
+        if self.rule_matcher_open {
+            return Some("rule-matcher-backdrop");
+        }
+        if self.proxies_ui.providers_open {
+            return Some("providers-dialog-backdrop");
+        }
+        if self.proxies_ui.service_check_node.is_some() {
+            return Some("service-check-backdrop");
+        }
+        if self.connections_ui.quick_rule_target.is_some() {
+            return Some("quick-rule-backdrop");
+        }
+        if self.connections_ui.selected_id.is_some() {
+            return Some("conn-details-backdrop");
+        }
+        if self.profiles_ui.rule_editor_profile_id.is_some() {
+            return Some("prof-rule-ed-backdrop");
+        }
+        if self.profiles_ui.editor_dialog_id.is_some() {
+            return Some("file-editor-backdrop");
+        }
+        if self.profiles_ui.info_dialog_id.is_some() {
+            return Some("prof-settings-backdrop");
+        }
+        if self.profiles_ui.qr_dialog_id.is_some() {
+            return Some("prof-qr-backdrop");
+        }
+        if self.profiles_ui.diff_dialog_id.is_some() {
+            return Some("diff-backdrop");
+        }
+        if self.profiles_ui.delete_confirm_id.is_some() {
+            return Some("del-prof-backdrop");
+        }
+        if self.profiles_ui.add_dialog_open {
+            return Some("add-prof-backdrop");
+        }
         None
     }
 
@@ -383,7 +418,13 @@ impl AppState {
         }
     }
 
-    pub fn open_delete_pack_dialog(&mut self, themes: bool, id: String, name: String, cx: &mut Context<Self>) {
+    pub fn open_delete_pack_dialog(
+        &mut self,
+        themes: bool,
+        id: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
         self.pending_delete_pack = Some((themes, id, name));
         self.closing_dialog = None;
         self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
@@ -398,8 +439,12 @@ impl AppState {
             cx.notify();
             return;
         }
-        let Some(id) = self.active_dialog() else { return };
-        if let Some(close_gen) = begin_modal_close_gen(&mut self.modal_open_gen, self.closing_dialog) {
+        let Some(id) = self.active_dialog() else {
+            return;
+        };
+        if let Some(close_gen) =
+            begin_modal_close_gen(&mut self.modal_open_gen, self.closing_dialog)
+        {
             if crate::components::reduced_motion() {
                 self.finish_close(id);
             } else {
@@ -538,7 +583,10 @@ mod tests {
         // Verify source parity against page_dialog() return literals so future modals cannot drift.
         let src = include_str!("modals.rs");
         let start = src.find("fn page_dialog(&self)").expect("page_dialog fn");
-        let end = src[start..].find("fn active_dialog(&self)").expect("active_dialog fn") + start;
+        let end = src[start..]
+            .find("fn active_dialog(&self)")
+            .expect("active_dialog fn")
+            + start;
         for chunk in src[start..end].split("return Some(\"").skip(1) {
             let id = chunk.split('"').next().unwrap();
             assert!(

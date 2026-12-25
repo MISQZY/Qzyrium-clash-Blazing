@@ -138,7 +138,11 @@ pub fn classify_service_check_response(
     region_hint: Option<String>,
 ) -> ClassifiedServiceCheck {
     let body_lower_cell = std::cell::OnceCell::<String>::new();
-    let get_body_lower = || body_lower_cell.get_or_init(|| body.to_ascii_lowercase()).as_str();
+    let get_body_lower = || {
+        body_lower_cell
+            .get_or_init(|| body.to_ascii_lowercase())
+            .as_str()
+    };
     let kind = target.kind.as_deref().unwrap_or("http");
     let mut needs_netflix_originals_probe = false;
 
@@ -163,7 +167,11 @@ pub fn classify_service_check_response(
                 };
                 if !matches_service_http_status(&target.expected, code) {
                     if code == 403 || code == 451 {
-                        ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+                        (
+                            "blocked".into(),
+                            Some(format!("HTTP {}", code)),
+                            region_hint,
+                        )
                     } else {
                         (
                             "rejected".into(),
@@ -176,7 +184,11 @@ pub fn classify_service_check_response(
                     .as_deref()
                     .is_some_and(|b| !b.is_empty() && matches_val(&b.to_ascii_lowercase()))
                 {
-                    ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+                    (
+                        "blocked".into(),
+                        Some(format!("HTTP {}", code)),
+                        region_hint,
+                    )
                 } else if matches_val(&avail_lower) {
                     (
                         "available".into(),
@@ -184,7 +196,11 @@ pub fn classify_service_check_response(
                         region_hint,
                     )
                 } else {
-                    ("unknown".into(), Some(format!("HTTP {}", code)), region_hint)
+                    (
+                        "unknown".into(),
+                        Some(format!("HTTP {}", code)),
+                        region_hint,
+                    )
                 }
             } else if matches_service_http_status(&target.expected, code) {
                 (
@@ -227,7 +243,11 @@ pub fn classify_service_check_response(
             } else if code == 429 || is_challenge_body(get_body_lower()) {
                 ("challenged".into(), Some("CAPTCHA".into()), region_hint)
             } else if code == 403 || code == 451 {
-                ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+                (
+                    "blocked".into(),
+                    Some(format!("HTTP {}", code)),
+                    region_hint,
+                )
             } else {
                 (
                     "rejected".into(),
@@ -269,7 +289,11 @@ fn classify_regional_response(
                     region_hint,
                 )
             } else {
-                ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+                (
+                    "blocked".into(),
+                    Some(format!("HTTP {}", code)),
+                    region_hint,
+                )
             }
         }
         "youtube-premium" => {
@@ -312,7 +336,11 @@ fn classify_regional_response(
                     )
                 }
             } else {
-                ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+                (
+                    "blocked".into(),
+                    Some(format!("HTTP {}", code)),
+                    region_hint,
+                )
             }
         }
         "gemini" | "notebooklm" => {
@@ -384,7 +412,11 @@ fn classify_regional_response(
         }
         _ => {
             if code == 403 || code == 451 || body_lower.contains("not available in your country") {
-                ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+                (
+                    "blocked".into(),
+                    Some(format!("HTTP {}", code)),
+                    region_hint,
+                )
             } else if matches_service_http_status(expected, code) {
                 (
                     "available".into(),
@@ -471,15 +503,36 @@ mod tests {
             }),
         };
         assert_eq!(
-            classify_service_check_response(&content_target, 200, r#"{"data":{"state":"ok"}}"#, "", None).status,
+            classify_service_check_response(
+                &content_target,
+                200,
+                r#"{"data":{"state":"ok"}}"#,
+                "",
+                None
+            )
+            .status,
             "available"
         );
         assert_eq!(
-            classify_service_check_response(&content_target, 200, r#"{"data":{"state":"geo_blocked"}}"#, "", None).status,
+            classify_service_check_response(
+                &content_target,
+                200,
+                r#"{"data":{"state":"geo_blocked"}}"#,
+                "",
+                None
+            )
+            .status,
             "blocked"
         );
         assert_eq!(
-            classify_service_check_response(&content_target, 200, r#"{"data":{"state":"other"}}"#, "", None).status,
+            classify_service_check_response(
+                &content_target,
+                200,
+                r#"{"data":{"state":"other"}}"#,
+                "",
+                None
+            )
+            .status,
             "unknown"
         );
         assert_eq!(

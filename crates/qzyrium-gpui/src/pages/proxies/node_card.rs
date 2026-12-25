@@ -1,15 +1,13 @@
 //! Proxy node card, delay badge, and region label helpers.
 
 use super::ProxiesPageView;
-use crate::components::{
-    app_tooltip, lucide_icon, render_emoji_text, render_latency_spinner,
-};
+use crate::components::{app_tooltip, lucide_icon, render_emoji_text, render_latency_spinner};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder as _, px,
+    div, img, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage,
 };
 use gpui_component::StyledExt;
 use std::collections::HashMap;
@@ -203,8 +201,7 @@ pub(super) fn render_proxy_node_card(
                 ),
         )
         .child({
-            let show_hover_overlay =
-                is_hovered && (show_services || (show_pin && !is_pinned));
+            let show_hover_overlay = is_hovered && (show_services || (show_pin && !is_pinned));
             let pin_color = if is_pinned {
                 p_c.primary
             } else {
@@ -216,8 +213,7 @@ pub(super) fn render_proxy_node_card(
                 ghost_hover
             };
             let pin_tooltip = cx.t("proxies", if is_pinned { "unpinNode" } else { "pinNode" });
-            let svc_tooltip =
-                cx.t_args("proxies", "checkNodeServices", &[("name", node_name)]);
+            let svc_tooltip = cx.t_args("proxies", "checkNodeServices", &[("name", node_name)]);
             let build_pin_btn = |st_pin: Entity<AppState>, nname_pin: String| {
                 div()
                     .id(SharedString::from(format!("pin-node-{}", node_key)))

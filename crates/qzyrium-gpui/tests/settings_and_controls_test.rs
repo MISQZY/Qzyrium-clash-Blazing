@@ -1,13 +1,13 @@
 use gpui::{
-    AppContext as _, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window,
-    div, px, size,
+    div, px, size, AppContext as _, Context, IntoElement, ParentElement, Render, Styled,
+    TestAppContext, Window,
 };
 use qzyrium_core::{MihomoApiClient, ProfileManager, SettingService};
 use qzyrium_gpui::components::form::icon_select;
 use qzyrium_gpui::pages::settings::SettingsPageView;
 use qzyrium_gpui::state::{AppState, CoreServices, CoreState, NavTab, NoopDesktopHooks};
 use qzyrium_gpui::theme::ActiveQzyriumPalette;
-use qzyrium_gpui::{CustomThemePack, ThemeModeKind, init_gpui_headless};
+use qzyrium_gpui::{init_gpui_headless, CustomThemePack, ThemeModeKind};
 use std::sync::Arc;
 
 fn create_test_services() -> (
@@ -56,16 +56,16 @@ fn settings_dirty_detection_and_discard_sysproxy_tun_mihomo(cx: &mut TestAppCont
     vcx.simulate_resize(size(px(1100.0), px(760.0)));
     vcx.run_until_parked();
 
-    let view = window
-        .root(&mut vcx)
-        .expect("settings root view");
+    let view = window.root(&mut vcx).expect("settings root view");
 
     // 1. SysProxy: starts clean; editing host marks dirty; discard clears; PAC edit in manual mode stays clean.
     assert!(!vcx.read(|cx| view.read(cx).is_sysproxy_dirty(cx)));
 
     vcx.update(|window, cx| {
         let pac = view.read(cx).sp_pac_input().clone();
-        pac.update(cx, |i, cx| i.set_value("function FindProxyForURL() {}", window, cx));
+        pac.update(cx, |i, cx| {
+            i.set_value("function FindProxyForURL() {}", window, cx)
+        });
     });
     vcx.run_until_parked();
     // Hidden PAC field must NOT mark manual SysProxy mode dirty.
@@ -158,11 +158,21 @@ fn settings_dirty_detection_and_discard_sysproxy_tun_mihomo(cx: &mut TestAppCont
     vcx.run_until_parked();
     assert!(!vcx.read(|cx| view.read(cx).is_mihomo_dirty(cx)));
     assert_eq!(
-        vcx.read(|cx| view.read(cx).mixed_port_input().read(cx).value().to_string()),
+        vcx.read(|cx| view
+            .read(cx)
+            .mixed_port_input()
+            .read(cx)
+            .value()
+            .to_string()),
         "7895"
     );
     assert_eq!(
-        vcx.read(|cx| view.read(cx).sub_timeout_input().read(cx).value().to_string()),
+        vcx.read(|cx| view
+            .read(cx)
+            .sub_timeout_input()
+            .read(cx)
+            .value()
+            .to_string()),
         "60"
     );
 
@@ -178,18 +188,22 @@ impl Render for IconSelectHarness {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let view = cx.entity().clone();
-        div().size_full().p(px(16.0)).bg(p.background).child(icon_select(
-            &p,
-            "test-icon-select",
-            self.selected.clone(),
-            self.items.clone(),
-            move |next, cx| {
-                view.update(cx, |this, cx| {
-                    this.selected = next;
-                    cx.notify();
-                });
-            },
-        ))
+        div()
+            .size_full()
+            .p(px(16.0))
+            .bg(p.background)
+            .child(icon_select(
+                &p,
+                "test-icon-select",
+                self.selected.clone(),
+                self.items.clone(),
+                move |next, cx| {
+                    view.update(cx, |this, cx| {
+                        this.selected = next;
+                        cx.notify();
+                    });
+                },
+            ))
     }
 }
 
@@ -293,7 +307,10 @@ fn sysproxy_tun_warning_modal_flow(cx: &mut TestAppContext) {
         state.update(app, |s, cx| s.request_toggle_kernel(cx));
     });
     assert!(cx.read(|app| state.read(app).sysproxy_tun_warning_open));
-    assert_eq!(cx.read(|app| state.read(app).core_status), CoreState::Stopped);
+    assert_eq!(
+        cx.read(|app| state.read(app).core_status),
+        CoreState::Stopped
+    );
 
     // 2. Continuing with "Don't show again" checked persists hideSysProxyTunWarning and starts core.
     cx.update(|app| {
@@ -309,7 +326,10 @@ fn sysproxy_tun_warning_modal_flow(cx: &mut TestAppContext) {
         Some(true)
     );
     let persisted = _rt.block_on(services.settings.get_value());
-    assert_eq!(persisted["general"]["hideSysProxyTunWarning"].as_bool(), Some(true));
+    assert_eq!(
+        persisted["general"]["hideSysProxyTunWarning"].as_bool(),
+        Some(true)
+    );
 
     // 3. Stop core, then starting again skips the modal because hideSysProxyTunWarning is true.
     cx.update(|app| {
@@ -402,8 +422,7 @@ fn background_source_detection(cx: &mut TestAppContext) {
     // Active profile with non-empty background URL enables controls.
     cx.update(|app| {
         state.update(app, |s, _| {
-            s.profiles_ui.items[0].background =
-                Some("https://example.com/bg.png".to_string());
+            s.profiles_ui.items[0].background = Some("https://example.com/bg.png".to_string());
         });
     });
     assert!(cx.read(|app| state.read(app).has_any_background_source()));
@@ -427,7 +446,10 @@ fn sidebar_collapsed_state_persists_across_restart(cx: &mut TestAppContext) {
             assert!(s.sidebar_open);
             s.toggle_sidebar(cx);
             assert!(!s.sidebar_open);
-            assert_eq!(s.settings["general"]["sidebarCollapsed"].as_bool(), Some(true));
+            assert_eq!(
+                s.settings["general"]["sidebarCollapsed"].as_bool(),
+                Some(true)
+            );
         });
     });
 
@@ -456,7 +478,10 @@ fn sidebar_collapsed_state_persists_across_restart(cx: &mut TestAppContext) {
             assert!(!s.sidebar_open);
             s.toggle_sidebar(cx);
             assert!(s.sidebar_open);
-            assert_eq!(s.settings["general"]["sidebarCollapsed"].as_bool(), Some(false));
+            assert_eq!(
+                s.settings["general"]["sidebarCollapsed"].as_bool(),
+                Some(false)
+            );
         });
     });
 
@@ -492,28 +517,34 @@ fn traffic_chart_history_respects_lite_low_memory_and_suspend(cx: &mut TestAppCo
             }
             assert_eq!(s.traffic_history.len(), cap);
             assert_eq!(s.traffic_history.front().unwrap().down, 11 * 100);
-            assert_eq!(s.traffic_history.back().unwrap().down, (cap as u64 + 10) * 100);
+            assert_eq!(
+                s.traffic_history.back().unwrap().down,
+                (cap as u64 + 10) * 100
+            );
 
             // Suspending view to tray clears retained history.
             s.set_view_suspended(true, cx);
             assert!(s.traffic_history.is_empty());
-            s.push_traffic_sample(
-                qzyrium_core::TrafficSample { down: 500, up: 50 },
-                cx,
-            );
+            s.push_traffic_sample(qzyrium_core::TrafficSample { down: 500, up: 50 }, cx);
             assert!(s.traffic_history.is_empty());
             s.set_view_suspended(false, cx);
 
             // Lite mode disables chart and skips/clears history.
             s.push_traffic_sample(
-                qzyrium_core::TrafficSample { down: 1024, up: 256 },
+                qzyrium_core::TrafficSample {
+                    down: 1024,
+                    up: 256,
+                },
                 cx,
             );
             assert_eq!(s.traffic_history.len(), 1);
             s.lite_dashboard = true;
             assert!(!s.traffic_chart_allowed());
             s.push_traffic_sample(
-                qzyrium_core::TrafficSample { down: 2048, up: 512 },
+                qzyrium_core::TrafficSample {
+                    down: 2048,
+                    up: 512,
+                },
                 cx,
             );
             assert!(s.traffic_history.is_empty());
@@ -521,14 +552,20 @@ fn traffic_chart_history_respects_lite_low_memory_and_suspend(cx: &mut TestAppCo
             // Low memory mode also disables chart and skips/clears history.
             s.lite_dashboard = false;
             s.push_traffic_sample(
-                qzyrium_core::TrafficSample { down: 1024, up: 256 },
+                qzyrium_core::TrafficSample {
+                    down: 1024,
+                    up: 256,
+                },
                 cx,
             );
             assert_eq!(s.traffic_history.len(), 1);
             s.settings["general"]["lowMemoryMode"] = serde_json::json!(true);
             assert!(!s.traffic_chart_allowed());
             s.push_traffic_sample(
-                qzyrium_core::TrafficSample { down: 4096, up: 512 },
+                qzyrium_core::TrafficSample {
+                    down: 4096,
+                    up: 512,
+                },
                 cx,
             );
             assert!(s.traffic_history.is_empty());
@@ -546,14 +583,15 @@ struct DashboardHarness {
 impl Render for DashboardHarness {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
-        div().size_full().bg(p.background).child(
-            qzyrium_gpui::pages::dashboard::render_dashboard(
+        div()
+            .size_full()
+            .bg(p.background)
+            .child(qzyrium_gpui::pages::dashboard::render_dashboard(
                 self.state.clone(),
                 self.globe.clone(),
                 window,
                 cx,
-            ),
-        )
+            ))
     }
 }
 
@@ -777,9 +815,8 @@ fn modal_outside_click_dismisses_inside_root_wrapper_after_focus_loss(cx: &mut T
 
     let state_for_win = state.clone();
     let window = cx.add_window(move |window, cx| {
-        let view = cx.new(|cx| {
-            qzyrium_gpui::QzyriumRootView::from_state(state_for_win, window, cx)
-        });
+        let view =
+            cx.new(|cx| qzyrium_gpui::QzyriumRootView::from_state(state_for_win, window, cx));
         gpui_component::Root::new(view, window, cx)
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);

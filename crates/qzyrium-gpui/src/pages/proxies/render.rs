@@ -7,7 +7,8 @@ impl Render for ProxiesPageView {
         let p = cx.palette().clone();
 
         // Adaptive column count from actual available list width (1..5 columns).
-        let list_w = f32::from(content_w) - 2.0 * f32::from(padding) - crate::components::SCROLLBAR_GUTTER;
+        let list_w =
+            f32::from(content_w) - 2.0 * f32::from(padding) - crate::components::SCROLLBAR_GUTTER;
         let columns: usize = if list_w >= 1520.0 {
             5
         } else if list_w >= 1140.0 {
@@ -96,32 +97,30 @@ impl Render for ProxiesPageView {
             // Pace delay-test spinner/pulse redraws to ~30 FPS instead of 144Hz full-grid frames.
             if !self.anim_timer_active {
                 self.anim_timer_active = true;
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(33))
-                            .await;
-                        let keep_going = this
-                            .update(cx, |this, cx| {
-                                let s = this.state.read(cx);
-                                let still_testing = s.proxies_ui.testing_all
-                                    || !s.proxies_ui.testing_groups.is_empty()
-                                    || !s.proxies_ui.testing_nodes.is_empty();
-                                if this.window_active && still_testing && !reduced_motion() {
+                cx.spawn(async move |this, cx| loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(33))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |this, cx| {
+                            let s = this.state.read(cx);
+                            let still_testing = s.proxies_ui.testing_all
+                                || !s.proxies_ui.testing_groups.is_empty()
+                                || !s.proxies_ui.testing_nodes.is_empty();
+                            if this.window_active && still_testing && !reduced_motion() {
+                                cx.notify();
+                                true
+                            } else {
+                                this.anim_timer_active = false;
+                                if this.window_active {
                                     cx.notify();
-                                    true
-                                } else {
-                                    this.anim_timer_active = false;
-                                    if this.window_active {
-                                        cx.notify();
-                                    }
-                                    false
                                 }
-                            })
-                            .unwrap_or(false);
-                        if !keep_going {
-                            break;
-                        }
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
                     }
                 })
                 .detach();
@@ -193,7 +192,8 @@ impl Render for ProxiesPageView {
                                     list(self.list.clone(), move |v_idx, _win, cx| {
                                         let cycle_len = rows.len().max(1);
                                         let local_idx = v_idx % cycle_len;
-                                        let copy_idx = if loop_enabled { v_idx / cycle_len } else { 0 };
+                                        let copy_idx =
+                                            if loop_enabled { v_idx / cycle_len } else { 0 };
                                         let suppress_bottom_pad =
                                             loop_enabled && local_idx + 1 == cycle_len;
                                         render_proxy_list_row(
@@ -226,8 +226,12 @@ impl Render for ProxiesPageView {
             })
             // 2-Tab Service Check Dialog (GeoCheck + Custom Endpoints)
             .when_some(service_check_node, |el, node| {
-                el.child(render_service_check_dialog(self.state.clone(), node, window, cx))
+                el.child(render_service_check_dialog(
+                    self.state.clone(),
+                    node,
+                    window,
+                    cx,
+                ))
             })
     }
 }
-

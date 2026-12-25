@@ -214,9 +214,7 @@ pub async fn download_geo_file_with_proxy_detailed(
     }
     if let Some(expected) = expected_sha256.as_deref() {
         if !actual_sha256.eq_ignore_ascii_case(expected) {
-            bail!(
-                "Downloaded geodata SHA-256 mismatch (expected {expected}, got {actual_sha256})"
-            );
+            bail!("Downloaded geodata SHA-256 mismatch (expected {expected}, got {actual_sha256})");
         }
     }
     #[cfg(feature = "geo-mmdb")]
@@ -264,13 +262,19 @@ mod tests {
             "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb.sha256sum"
         );
         assert!(official_meta_rules_sha256_url("https://example.com/country.mmdb").is_none());
-        assert!(official_meta_rules_sha256_url("http://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb").is_none());
+        assert!(official_meta_rules_sha256_url(
+            "http://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
+        )
+        .is_none());
     }
 
     #[test]
     fn parse_sha256sum_line_accepts_standard_format_and_rejects_garbage() {
         let h = "a".repeat(64);
-        assert_eq!(parse_sha256sum_line(&format!("{h}  country.mmdb\n")).unwrap(), h);
+        assert_eq!(
+            parse_sha256sum_line(&format!("{h}  country.mmdb\n")).unwrap(),
+            h
+        );
         assert!(parse_sha256sum_line("not-a-hash  country.mmdb").is_err());
         assert!(parse_sha256sum_line("").is_err());
     }

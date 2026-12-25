@@ -197,9 +197,8 @@ fn pick_core_asset_for_target<'a>(
     };
 
     for &ext in exts {
-        let matches_ext = |nl: &str| {
-            nl.ends_with(ext) && (ext != ".gz" || !nl.ends_with(".tar.gz"))
-        };
+        let matches_ext =
+            |nl: &str| nl.ends_with(ext) && (ext != ".gz" || !nl.ends_with(".tar.gz"));
         // For x86_64 desktop builds, prefer universal `-v1-` -> `-compatible-` -> generic non-v2/v3/compressed
         // (avoiding AVX2 v3 SIGILL, UPX `-compressed-`, and legacy `-go1xx` builds).
         if target_arch == "x86_64" && matches!(target_os, "windows" | "linux" | "macos") {
@@ -258,7 +257,10 @@ pub(super) fn release_api_endpoint(source: &CoreSourceSpec) -> String {
             source.repo,
             urlencoding::encode(tag)
         ),
-        _ => format!("https://api.github.com/repos/{}/releases/latest", source.repo),
+        _ => format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            source.repo
+        ),
     }
 }
 
@@ -325,7 +327,13 @@ mod tests {
         assert_eq!(prizrak.asset_prefix, "prizrak-core");
         assert_eq!(prizrak.tag, None);
 
-        let custom = resolve_core_source("custom", Some("legiz-ru/Prizrak-Core"), None, Some("v1.19.35-r1")).unwrap();
+        let custom = resolve_core_source(
+            "custom",
+            Some("legiz-ru/Prizrak-Core"),
+            None,
+            Some("v1.19.35-r1"),
+        )
+        .unwrap();
         assert_eq!(custom.repo, "legiz-ru/Prizrak-Core");
         assert_eq!(custom.asset_prefix, "prizrak-core");
         assert_eq!(custom.tag.as_deref(), Some("v1.19.35-r1"));
@@ -353,22 +361,25 @@ mod tests {
             win["name"].as_str(),
             Some("prizrak-core-windows-amd64-v1-v1.19.35-r1.zip")
         );
-        let linux = pick_core_asset_for_target(&prizrak_assets, "prizrak-core", "linux", "x86_64")
-            .unwrap();
+        let linux =
+            pick_core_asset_for_target(&prizrak_assets, "prizrak-core", "linux", "x86_64").unwrap();
         assert_eq!(
             linux["name"].as_str(),
             Some("prizrak-core-linux-amd64-v1-v1.19.35-r1.gz")
         );
         // Unsupported arch must return None instead of silently falling back to linux-amd64
-        assert!(pick_core_asset_for_target(&prizrak_assets, "prizrak-core", "linux", "riscv64").is_none());
+        assert!(
+            pick_core_asset_for_target(&prizrak_assets, "prizrak-core", "linux", "riscv64")
+                .is_none()
+        );
 
         // Non-compressed assets must be preferred over UPX -compressed- assets
         let kroha_assets = vec![
             json!({"name": "prizrak-kroha-linux-amd64-compressed-v1.19.35-r1.gz"}),
             json!({"name": "prizrak-kroha-linux-amd64-v1.19.35-r1.gz"}),
         ];
-        let kroha = pick_core_asset_for_target(&kroha_assets, "prizrak-kroha", "linux", "x86_64")
-            .unwrap();
+        let kroha =
+            pick_core_asset_for_target(&kroha_assets, "prizrak-kroha", "linux", "x86_64").unwrap();
         assert_eq!(
             kroha["name"].as_str(),
             Some("prizrak-kroha-linux-amd64-v1.19.35-r1.gz")

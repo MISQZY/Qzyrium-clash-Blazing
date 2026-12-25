@@ -358,9 +358,11 @@ impl RuleProviderIndex {
                 let Some(spec_map) = spec.as_object() else {
                     continue;
                 };
-                if let Some((provider, used_bytes)) =
-                    load_single_provider_budgeted(spec_map, base_dir, MAX_TOTAL_PROVIDER_BYTES - total_bytes)
-                {
+                if let Some((provider, used_bytes)) = load_single_provider_budgeted(
+                    spec_map,
+                    base_dir,
+                    MAX_TOTAL_PROVIDER_BYTES - total_bytes,
+                ) {
                     total_bytes = total_bytes.saturating_add(used_bytes);
                     self.providers.insert(k.to_string(), provider);
                 }
@@ -416,8 +418,10 @@ impl RuleProviderIndex {
 
     #[cfg(test)]
     pub(crate) fn insert_inline_ipcidr(&mut self, name: impl Into<String>, cidrs: Vec<String>) {
-        self.providers
-            .insert(name.into(), RuleProviderSet::IpCidr(MrsIpCidrSet::from_cidrs(&cidrs)));
+        self.providers.insert(
+            name.into(),
+            RuleProviderSet::IpCidr(MrsIpCidrSet::from_cidrs(&cidrs)),
+        );
     }
 
     #[cfg(test)]
@@ -482,15 +486,26 @@ impl RuleProviderIndex {
     }
 
     /// Evaluate a `GEOIP` rule against `query.target_ip` using local `Country.mmdb` if available.
-    pub(super) fn eval_geoip(&self, code: &str, no_resolve: bool, query: &NormalizedQuery<'_>) -> Option<bool> {
+    pub(super) fn eval_geoip(
+        &self,
+        code: &str,
+        no_resolve: bool,
+        query: &NormalizedQuery<'_>,
+    ) -> Option<bool> {
         let target_code = code.trim();
         if target_code.is_empty() {
             return Some(false);
         }
         let Some(ip) = query.target_ip else {
-            let effective_no_resolve =
-                no_resolve || self.no_resolve_geoip.contains(&target_code.to_ascii_lowercase());
-            return if effective_no_resolve { Some(false) } else { None };
+            let effective_no_resolve = no_resolve
+                || self
+                    .no_resolve_geoip
+                    .contains(&target_code.to_ascii_lowercase());
+            return if effective_no_resolve {
+                Some(false)
+            } else {
+                None
+            };
         };
         if target_code.eq_ignore_ascii_case("LAN") || target_code.eq_ignore_ascii_case("PRIVATE") {
             return Some(crate::net::is_blocked_ip(ip));
@@ -544,11 +559,19 @@ pub fn parse_mrs_bytes_with_limit(
     match behavior_byte {
         MRS_BEHAVIOR_DOMAIN => {
             let trie = MrsDomainSet::from_payload(&raw, &mut pos)?;
-            Some((MrsBehavior::Domain, MrsRuleData::Domain(trie), decompressed_len))
+            Some((
+                MrsBehavior::Domain,
+                MrsRuleData::Domain(trie),
+                decompressed_len,
+            ))
         }
         MRS_BEHAVIOR_IPCIDR => {
             let set = MrsIpCidrSet::from_payload(&raw, &mut pos)?;
-            Some((MrsBehavior::IpCidr, MrsRuleData::IpCidr(set), decompressed_len))
+            Some((
+                MrsBehavior::IpCidr,
+                MrsRuleData::IpCidr(set),
+                decompressed_len,
+            ))
         }
         _ => None,
     }
@@ -556,8 +579,7 @@ pub fn parse_mrs_bytes_with_limit(
 
 /// Parse a raw zstd-compressed Mihomo `.mrs` v1 rule-set from bytes.
 pub fn parse_mrs_bytes(compressed: &[u8]) -> Option<(MrsBehavior, MrsRuleData)> {
-    let (behavior, data, _) =
-        parse_mrs_bytes_with_limit(compressed, MAX_MRS_DECOMPRESSED_BYTES)?;
+    let (behavior, data, _) = parse_mrs_bytes_with_limit(compressed, MAX_MRS_DECOMPRESSED_BYTES)?;
     Some((behavior, data))
 }
 
@@ -699,7 +721,10 @@ fn build_text_provider(behavior: &str, items: Vec<String>) -> RuleProviderSet {
 }
 
 fn match_domain_pattern(domain: &str, raw_pattern: &str) -> bool {
-    let pat = raw_pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+    let pat = raw_pattern
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if pat.is_empty() || domain.is_empty() {
         return false;
     }

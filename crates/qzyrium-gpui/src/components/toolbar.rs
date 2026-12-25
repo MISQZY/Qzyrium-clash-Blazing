@@ -6,12 +6,12 @@ use crate::components::{
 };
 use crate::theme::QzyriumPalette;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, AnyElement, App, ClickEvent, Div, ElementId, Entity,
+    InteractiveElement, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled,
+    Window,
 };
-use gpui_component::StyledExt as _;
 use gpui_component::input::{Input, InputState};
+use gpui_component::StyledExt as _;
 
 /// Borderless soft tonal toolbar action pill matching Android `QzyriumFocusableChip`.
 pub fn toolbar_btn_el(
@@ -42,7 +42,9 @@ pub fn toolbar_btn_el(
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         .active(move |st| st.bg(active_bg).text_color(hover_fg))
-        .when_some(icon, |el, ic| el.child(lucide_icon(ic, px(14.0), icon_color)))
+        .when_some(icon, |el, ic| {
+            el.child(lucide_icon(ic, px(14.0), icon_color))
+        })
         .child(content)
 }
 
@@ -57,11 +59,7 @@ pub fn toolbar_btn(
 }
 
 /// Compact borderless soft tonal button used inside settings cards and action rows.
-pub fn outline_btn(
-    p: &QzyriumPalette,
-    id: impl Into<ElementId>,
-    height_px: f32,
-) -> Stateful<Div> {
+pub fn outline_btn(p: &QzyriumPalette, id: impl Into<ElementId>, height_px: f32) -> Stateful<Div> {
     let bg = tonal_control_bg(p);
     let hover_bg = tonal_control_hover_bg(p);
     let active_bg = tonal_control_active_bg(p);
@@ -203,26 +201,17 @@ pub fn search_toolbar(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(
-                            Input::new(search)
-                                .cleanable(true)
-                                .prefix(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .pr(px(2.0))
-                                        .child(lucide_icon(
-                                            "search",
-                                            px(14.0),
-                                            p.muted_foreground.opacity(0.8),
-                                        )),
-                                )
-                                .bg(p.card)
-                                .rounded(px(12.0)),
-                        ),
+                    div().flex_1().min_w(px(0.0)).child(
+                        Input::new(search)
+                            .cleanable(true)
+                            .prefix(div().flex().items_center().pr(px(2.0)).child(lucide_icon(
+                                "search",
+                                px(14.0),
+                                p.muted_foreground.opacity(0.8),
+                            )))
+                            .bg(p.card)
+                            .rounded(px(12.0)),
+                    ),
                 )
                 .children(clear_btn),
         )
@@ -240,10 +229,7 @@ pub fn search_toolbar(
 }
 
 /// Borderless recessed segmented-tab strip matching Android `QzyriumSegmentedControl`.
-pub fn segmented_tabs(
-    p: &QzyriumPalette,
-    items: impl IntoIterator<Item = AnyElement>,
-) -> Div {
+pub fn segmented_tabs(p: &QzyriumPalette, items: impl IntoIterator<Item = AnyElement>) -> Div {
     div()
         .flex()
         .flex_shrink_0()
@@ -255,9 +241,6 @@ pub fn segmented_tabs(
 }
 
 /// Full-width segmented-tab strip container for modals.
-pub fn segmented_tabs_full(
-    p: &QzyriumPalette,
-    items: impl IntoIterator<Item = AnyElement>,
-) -> Div {
+pub fn segmented_tabs_full(p: &QzyriumPalette, items: impl IntoIterator<Item = AnyElement>) -> Div {
     segmented_tabs(p, items).w_full()
 }

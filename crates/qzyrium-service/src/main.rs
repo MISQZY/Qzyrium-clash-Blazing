@@ -5,9 +5,7 @@ use qzyrium_service::{installer, runner, security};
 use std::path::PathBuf;
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2)
-        .find(|w| w[0] == flag)
-        .map(|w| w[1].clone())
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
 fn required_expected_sha256(args: &[String]) -> Result<String> {
@@ -26,11 +24,10 @@ fn required_expected_sha256(args: &[String]) -> Result<String> {
 
 fn run() -> Result<()> {
     security::harden_dll_search_order();
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("qzyrium_service=info,qzyrium_core=info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .try_init();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("qzyrium_service=info,qzyrium_core=info")
+    });
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--run-service") {

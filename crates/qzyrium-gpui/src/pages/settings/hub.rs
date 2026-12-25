@@ -1,4 +1,4 @@
-use super::{SettingsPageView, admin_elevation_banner, persist_capture_settings};
+use super::{admin_elevation_banner, persist_capture_settings, SettingsPageView};
 use crate::components::form::mode_card;
 use crate::components::toolbar::outline_btn;
 use crate::components::{
@@ -9,12 +9,12 @@ use crate::i18n::ActiveI18n;
 use crate::state::NavTab;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder as _, px,
+    div, point, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
-use serde_json::{Value, json};
+use gpui_component::StyledExt;
+use serde_json::{json, Value};
 
 type NetworkRow = (
     &'static str,
@@ -118,7 +118,11 @@ impl SettingsPageView {
             (
                 "dns",
                 cx.t("common", "dns"),
-                if dns_overridden { overridden_str.clone() } else { from_sub_str.clone() },
+                if dns_overridden {
+                    overridden_str.clone()
+                } else {
+                    from_sub_str.clone()
+                },
                 NavTab::Dns,
                 "tabler/world-search",
                 Some(("dns", dns_overridden)),
@@ -126,7 +130,11 @@ impl SettingsPageView {
             (
                 "sniffer",
                 cx.t("common", "sniffer"),
-                if sniffer_overridden { overridden_str.clone() } else { from_sub_str.clone() },
+                if sniffer_overridden {
+                    overridden_str.clone()
+                } else {
+                    from_sub_str.clone()
+                },
                 NavTab::Sniffer,
                 "tabler/radar",
                 Some(("sniffer", sniffer_overridden)),
@@ -134,7 +142,11 @@ impl SettingsPageView {
             (
                 "resources",
                 cx.t("common", "resources"),
-                if resources_overridden { overridden_str } else { from_sub_str },
+                if resources_overridden {
+                    overridden_str
+                } else {
+                    from_sub_str
+                },
                 NavTab::Resources,
                 "tabler/database",
                 Some(("resources", resources_overridden)),

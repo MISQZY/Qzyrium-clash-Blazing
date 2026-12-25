@@ -1,18 +1,18 @@
 use super::inputs::GeneralU64Field;
-use super::{SettingsPageView, inline_save_btn};
+use super::{inline_save_btn, SettingsPageView};
 use crate::components::form::{setting_input_row, setting_toggle_row, settings_input};
 use crate::components::lucide_icon;
 use crate::i18n::ActiveI18n;
 use crate::state::ToastKind;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Context, Div, Entity, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, Styled,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::InputState;
-use qzyrium_core::ServiceCheckTarget;
+use gpui_component::StyledExt;
 use qzyrium_core::service_check::{default_service_check_targets, validate_service_check_targets};
+use qzyrium_core::ServiceCheckTarget;
 use serde_json::json;
 
 const LOG_LIMIT_SPECS: [(&str, u64, u64); 3] = [
@@ -66,10 +66,7 @@ impl LogLimitGroup {
 }
 
 impl SettingsPageView {
-    pub(super) fn render_connection_group(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn render_connection_group(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let (only_vpn, auto_close_conn, reconnect_sleep, auto_restart) = {
             let s = self.state.read(cx);
@@ -155,40 +152,44 @@ impl SettingsPageView {
                         220.0,
                     ))
                     .child(
-                        div().flex().justify_end().pt(px(2.0)).child(inline_save_btn(
-                            &p,
-                            "save-conn-nums",
-                            cx.t("common", "save"),
-                            cx.listener(|this, _, window, cx| {
-                                this.save_general_u64_fields(
-                                    &[
-                                        (
-                                            &this.resume_delay_input,
-                                            "resumeDelaySeconds",
-                                            "resumeDelaySeconds",
-                                            0,
-                                            30,
-                                        ),
-                                        (
-                                            &this.restart_delay_input,
-                                            "coreRestartDelaySeconds",
-                                            "coreRestartDelaySeconds",
-                                            1,
-                                            60,
-                                        ),
-                                        (
-                                            &this.restart_max_input,
-                                            "coreRestartMaxAttempts",
-                                            "coreRestartMaxAttempts",
-                                            1,
-                                            10,
-                                        ),
-                                    ],
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .pt(px(2.0))
+                            .child(inline_save_btn(
+                                &p,
+                                "save-conn-nums",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, window, cx| {
+                                    this.save_general_u64_fields(
+                                        &[
+                                            (
+                                                &this.resume_delay_input,
+                                                "resumeDelaySeconds",
+                                                "resumeDelaySeconds",
+                                                0,
+                                                30,
+                                            ),
+                                            (
+                                                &this.restart_delay_input,
+                                                "coreRestartDelaySeconds",
+                                                "coreRestartDelaySeconds",
+                                                1,
+                                                60,
+                                            ),
+                                            (
+                                                &this.restart_max_input,
+                                                "coreRestartMaxAttempts",
+                                                "coreRestartMaxAttempts",
+                                                1,
+                                                10,
+                                            ),
+                                        ],
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )),
                     )
             },
         )
@@ -201,7 +202,10 @@ impl SettingsPageView {
             cx.t("networksettings", "latencyGroup"),
             cx,
             |this, cx| {
-                div().flex().flex_col().gap(px(2.0))
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
                     .child(setting_input_row(
                         &p,
                         cx.t("networksettings", "userAgentLabel"),
@@ -231,49 +235,81 @@ impl SettingsPageView {
                         220.0,
                     ))
                     .child(
-                        div().flex().justify_end().pt(px(6.0)).child(inline_save_btn(
-                            &p,
-                            "save-latency-ua",
-                            cx.t("common", "save"),
-                            cx.listener(|this, _, window, cx| {
-                                let ua = this.ua_input.read(cx).value().trim().to_string();
-                                let url = this.delay_url_input.read(cx).value().trim().to_string();
-                                let to_raw = this.delay_timeout_input.read(cx).value().trim().to_string();
-                                let Ok(to_parsed) = to_raw.parse::<u64>() else {
-                                    this.state.update(cx, |s, cx| {
-                                        s.push_toast(cx.t("networksettings", "delayTestTimeoutInvalid"), ToastKind::Error, cx);
+                        div()
+                            .flex()
+                            .justify_end()
+                            .pt(px(6.0))
+                            .child(inline_save_btn(
+                                &p,
+                                "save-latency-ua",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, window, cx| {
+                                    let ua = this.ua_input.read(cx).value().trim().to_string();
+                                    let url =
+                                        this.delay_url_input.read(cx).value().trim().to_string();
+                                    let to_raw = this
+                                        .delay_timeout_input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_string();
+                                    let Ok(to_parsed) = to_raw.parse::<u64>() else {
+                                        this.state.update(cx, |s, cx| {
+                                            s.push_toast(
+                                                cx.t("networksettings", "delayTestTimeoutInvalid"),
+                                                ToastKind::Error,
+                                                cx,
+                                            );
+                                        });
+                                        return;
+                                    };
+                                    let conc_raw =
+                                        this.delay_conc_input.read(cx).value().trim().to_string();
+                                    let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
+                                        this.state.update(cx, |s, cx| {
+                                            s.push_toast(
+                                                cx.t(
+                                                    "networksettings",
+                                                    "delayTestConcurrencyInvalid",
+                                                ),
+                                                ToastKind::Error,
+                                                cx,
+                                            );
+                                        });
+                                        return;
+                                    };
+                                    let to = to_parsed.clamp(500, 30000);
+                                    let conc = conc_parsed.clamp(1, 32);
+                                    this.delay_timeout_input.update(cx, |i, cx| {
+                                        i.set_value(to.to_string(), window, cx)
                                     });
-                                    return;
-                                };
-                                let conc_raw = this.delay_conc_input.read(cx).value().trim().to_string();
-                                let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
-                                    this.state.update(cx, |s, cx| {
-                                        s.push_toast(cx.t("networksettings", "delayTestConcurrencyInvalid"), ToastKind::Error, cx);
+                                    this.delay_conc_input.update(cx, |i, cx| {
+                                        i.set_value(conc.to_string(), window, cx)
                                     });
-                                    return;
-                                };
-                                let to = to_parsed.clamp(500, 30000);
-                                let conc = conc_parsed.clamp(1, 32);
-                                this.delay_timeout_input.update(cx, |i, cx| i.set_value(to.to_string(), window, cx));
-                                this.delay_conc_input.update(cx, |i, cx| i.set_value(conc.to_string(), window, cx));
-                                this.state.update(cx, |s, cx| {
-                                    s.save_settings_with_toast(json!({
-                                        "general": {
-                                            "userAgent": ua,
-                                            "delayTestUrl": url,
-                                            "delayTestTimeout": to,
-                                            "delayTestConcurrency": conc
-                                        }
-                                    }), cx);
-                                });
-                            }),
-                        )),
+                                    this.state.update(cx, |s, cx| {
+                                        s.save_settings_with_toast(
+                                            json!({
+                                                "general": {
+                                                    "userAgent": ua,
+                                                    "delayTestUrl": url,
+                                                    "delayTestTimeout": to,
+                                                    "delayTestConcurrency": conc
+                                                }
+                                            }),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                            )),
                     )
             },
         )
     }
 
-    pub(super) fn render_service_checks_group(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_service_checks_group(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = cx.palette().clone();
         let svc_targets: Vec<ServiceCheckTarget> =
             self.state.read(cx).cached_service_check_targets.clone();
@@ -482,10 +518,7 @@ impl SettingsPageView {
         )
     }
 
-    pub(super) fn render_updates_group(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn render_updates_group(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let (auto_check_upd, auto_dl_upd) = {
             let g = &self.state.read(cx).settings["general"];
@@ -523,10 +556,7 @@ impl SettingsPageView {
         )
     }
 
-    pub(super) fn render_log_storage_group(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn render_log_storage_group(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let (app_log_enabled, conn_log_enabled) = {
             let g = &self.state.read(cx).settings["general"];
@@ -542,7 +572,13 @@ impl SettingsPageView {
                 desc_key: "appLogEnabledDescription",
                 json_keys: ["appLogMaxSizeMb", "appLogArchives", "appLogRetentionDays"],
                 enabled: app_log_enabled,
-                inputs: |v| [&v.app_log_mb_input, &v.app_log_arch_input, &v.app_log_days_input],
+                inputs: |v| {
+                    [
+                        &v.app_log_mb_input,
+                        &v.app_log_arch_input,
+                        &v.app_log_days_input,
+                    ]
+                },
             },
             LogLimitGroup {
                 toggle_id: "set-cle",
@@ -554,11 +590,13 @@ impl SettingsPageView {
                     "connectionLogRetentionDays",
                 ],
                 enabled: conn_log_enabled,
-                inputs: |v| [
-                    &v.conn_log_mb_input,
-                    &v.conn_log_arch_input,
-                    &v.conn_log_days_input,
-                ],
+                inputs: |v| {
+                    [
+                        &v.conn_log_mb_input,
+                        &v.conn_log_arch_input,
+                        &v.conn_log_days_input,
+                    ]
+                },
             },
         ];
         let any_enabled = groups.iter().any(|g| g.enabled);
@@ -579,24 +617,24 @@ impl SettingsPageView {
                             cx.t("networksettings", group.desc_key),
                             group.enabled,
                         ))
-                        .when(group.enabled, |col| col.child(group.render_fields(this, &p, cx)));
+                        .when(group.enabled, |col| {
+                            col.child(group.render_fields(this, &p, cx))
+                        });
                 }
                 col.when(any_enabled, |col| {
                     let groups_save = groups;
-                    col.child(
-                        div().flex().justify_end().child(inline_save_btn(
-                            &p,
-                            "save-log-limits",
-                            cx.t("common", "save"),
-                            cx.listener(move |this, _, window, cx| {
-                                let mut fields = Vec::with_capacity(6);
-                                for group in &groups_save {
-                                    group.collect_fields(this, &mut fields);
-                                }
-                                this.save_general_u64_fields(&fields, window, cx);
-                            }),
-                        )),
-                    )
+                    col.child(div().flex().justify_end().child(inline_save_btn(
+                        &p,
+                        "save-log-limits",
+                        cx.t("common", "save"),
+                        cx.listener(move |this, _, window, cx| {
+                            let mut fields = Vec::with_capacity(6);
+                            for group in &groups_save {
+                                group.collect_fields(this, &mut fields);
+                            }
+                            this.save_general_u64_fields(&fields, window, cx);
+                        }),
+                    )))
                 })
             },
         )

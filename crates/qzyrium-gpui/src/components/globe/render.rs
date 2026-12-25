@@ -493,11 +493,7 @@ impl Render for GlobeView {
                                     .unwrap_or(false);
                                 let has_highlight = highlight_id.is_some();
                                 let frame = route_animation_frame(
-                                    r_age,
-                                    start_pos,
-                                    running,
-                                    is_active,
-                                    active_age,
+                                    r_age, start_pos, running, is_active, active_age,
                                 );
                                 let route_color = if globe_routes.is_empty() {
                                     globe_route_color(route.color_index, is_dark)
@@ -548,7 +544,9 @@ impl Render for GlobeView {
                                             if len.is_finite() && len > 0.0 {
                                                 let mut offset = 0.0f32;
                                                 let mut iters = 0usize;
-                                                while frame.fade > 0. && offset < len && iters < 2000
+                                                while frame.fade > 0.
+                                                    && offset < len
+                                                    && iters < 2000
                                                 {
                                                     iters += 1;
                                                     let phase =
@@ -557,12 +555,15 @@ impl Render for GlobeView {
                                                         break;
                                                     }
                                                     let on = if is_active { 12. } else { 10. };
-                                                    let boundary = if phase < on { on } else { 20. };
-                                                    let next =
-                                                        (offset + (boundary - phase).max(0.001))
-                                                            .min(len);
+                                                    let boundary =
+                                                        if phase < on { on } else { 20. };
+                                                    let next = (offset
+                                                        + (boundary - phase).max(0.001))
+                                                    .min(len);
                                                     if phase < on {
-                                                        dash.move_to(start + delta * (offset / len));
+                                                        dash.move_to(
+                                                            start + delta * (offset / len),
+                                                        );
                                                         dash.line_to(start + delta * (next / len));
                                                     }
                                                     offset = next;
@@ -614,8 +615,9 @@ impl Render for GlobeView {
                                             && ey >= oy - 16.0
                                             && ey <= oy + h + 16.0
                                         {
-                                            if let Some(group) =
-                                                endpoints.iter_mut().find(|e| e.x == ex && e.y == ey)
+                                            if let Some(group) = endpoints
+                                                .iter_mut()
+                                                .find(|e| e.x == ex && e.y == ey)
                                             {
                                                 group.count += 1;
                                                 group.alpha = group.alpha.max(frame.dest_alpha);
@@ -710,11 +712,7 @@ impl Render for GlobeView {
                                         .unwrap_or(false);
                                     let has_highlight = highlight_id.is_some();
                                     let frame = route_animation_frame(
-                                        r_age,
-                                        start_pos,
-                                        running,
-                                        is_active,
-                                        active_age,
+                                        r_age, start_pos, running, is_active, active_age,
                                     );
                                     let route_color = if globe_routes.is_empty() {
                                         globe_route_color(route.color_index, is_dark)
@@ -733,16 +731,23 @@ impl Render for GlobeView {
                                         0.
                                     };
                                     let seg_count = route.arc_segments.len();
-                                    for (seg_idx, seg_pts) in route.arc_segments.iter().enumerate() {
+                                    for (seg_idx, seg_pts) in route.arc_segments.iter().enumerate()
+                                    {
                                         let seg_draw =
                                             segment_draw_fraction(frame.draw, seg_idx, seg_count);
                                         if seg_draw <= 0.0 {
                                             continue;
                                         }
-                                        let mut arc =
-                                            PathBuilder::stroke(px(if is_active { 2.8 } else { 1.8 }));
-                                        let mut dash =
-                                            PathBuilder::stroke(px(if is_active { 3.2 } else { 2.2 }));
+                                        let mut arc = PathBuilder::stroke(px(if is_active {
+                                            2.8
+                                        } else {
+                                            1.8
+                                        }));
+                                        let mut dash = PathBuilder::stroke(px(if is_active {
+                                            3.2
+                                        } else {
+                                            2.2
+                                        }));
                                         let mut previous = None;
                                         let mut distance = 0.0f32;
                                         let limit =
@@ -969,4 +974,3 @@ impl Render for GlobeView {
             .child(div().absolute().inset_0().child(overlay_canvas))
     }
 }
-

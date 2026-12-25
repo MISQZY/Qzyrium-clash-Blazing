@@ -111,8 +111,11 @@ fn parse_status_ranges(expected: &str) -> Option<Vec<(u16, u16)>> {
 }
 
 pub fn matches_service_http_status(expected: &str, status: u16) -> bool {
-    parse_status_ranges(expected)
-        .is_some_and(|ranges| ranges.into_iter().any(|(lo, hi)| (lo..=hi).contains(&status)))
+    parse_status_ranges(expected).is_some_and(|ranges| {
+        ranges
+            .into_iter()
+            .any(|(lo, hi)| (lo..=hi).contains(&status))
+    })
 }
 
 fn is_valid_expected_status(expected: &str) -> bool {

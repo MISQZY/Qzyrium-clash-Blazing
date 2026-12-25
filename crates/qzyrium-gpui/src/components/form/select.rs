@@ -3,8 +3,8 @@ use crate::components::{
 };
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    div, prelude::FluentBuilder as _, px, svg, AnyElement, App, ElementId, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -227,8 +227,17 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
                                 .child(trigger_label),
                         ),
                 );
-            attach_select_menu(btn, id, menu_items, px(240.), Some(px(340.)), px(340.), true, on_change)
-                .into_any_element()
+            attach_select_menu(
+                btn,
+                id,
+                menu_items,
+                px(240.),
+                Some(px(340.)),
+                px(340.),
+                true,
+                on_change,
+            )
+            .into_any_element()
         },
     }
 }
@@ -406,7 +415,15 @@ pub fn emoji_select_pairs<T: PartialEq + Clone + 'static>(
         .find(|(value, _)| value == &selected)
         .map(|(_, label)| label.clone())
         .unwrap_or_default();
-    emoji_select_inner(id, trigger_label, selected, items, emoji_paths, cfg, on_select)
+    emoji_select_inner(
+        id,
+        trigger_label,
+        selected,
+        items,
+        emoji_paths,
+        cfg,
+        on_select,
+    )
 }
 
 fn emoji_select_inner<T: PartialEq + Clone + 'static>(
@@ -450,7 +467,7 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
                 return btn.disabled(true).into_any_element();
             }
             btn.dropdown_menu(move |mut menu, window, cx| {
-        crate::register_open_select_menu(cx);
+                crate::register_open_select_menu(cx);
                 let vp_h = f32::from(window.viewport_size().height);
                 let max_h = f32::from(cfg.menu_max_h).min((vp_h * 0.6).max(64.0));
                 let clamped_h = px((vp_h * 0.45).clamp(64.0_f32.min(max_h), max_h.max(64.0)));

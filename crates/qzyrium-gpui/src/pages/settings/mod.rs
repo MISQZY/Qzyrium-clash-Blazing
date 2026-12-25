@@ -20,18 +20,18 @@ mod packs;
 mod sysproxy;
 mod tun;
 
+pub(super) use banners::subpage_header;
 use banners::{
     admin_elevation_banner, inline_save_btn, subpage_footer_bar, subpage_header_with_reset,
     subpage_shell,
 };
-pub(super) use banners::subpage_header;
 
 use crate::components::diff_viewer::{DiffCache, YamlLinesCache};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, ToastKind};
 use gpui::{
-    App, Context, Entity, FocusHandle, IntoElement, ParentElement, Pixels, Point, Render,
-    ScrollHandle, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
+    div, prelude::FluentBuilder as _, App, Context, Entity, FocusHandle, IntoElement,
+    ParentElement, Pixels, Point, Render, ScrollHandle, Styled, Subscription, Window,
 };
 use gpui_component::input::{InputState, TextareaState};
 use gpui_component::slider::SliderState;
@@ -170,7 +170,11 @@ impl SettingsPageView {
                         page.loaded_tab = None;
                         cx.notify();
                     });
-                    s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                    s.push_toast(
+                        cx.t("networksettings", "changesSaved"),
+                        ToastKind::Success,
+                        cx,
+                    );
                 }
             });
         });
@@ -363,7 +367,11 @@ fn persist_proxy_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppSt
     s.save_settings_patch_then(patch, cx, |saved, s, cx| {
         if saved {
             s.reapply_sys_proxy_if_active(cx);
-            s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+            s.push_toast(
+                cx.t("networksettings", "changesSaved"),
+                ToastKind::Success,
+                cx,
+            );
         }
     });
 }
@@ -425,7 +433,10 @@ mod tests {
         settings["kernel"]["tun"]["options"] = json!({});
 
         restore_patch_leaves(&mut settings, leaves);
-        assert_eq!(settings["kernel"]["options"], json!({ "port": 7890, "socks-port": 7891 }));
+        assert_eq!(
+            settings["kernel"]["options"],
+            json!({ "port": 7890, "socks-port": 7891 })
+        );
         assert_eq!(
             settings["kernel"]["tun"]["options"],
             json!({ "device": "Qzyrium", "udp-timeout": 60 })

@@ -121,22 +121,21 @@ async fn validate_rules_with_mihomo_budgeted(
         }
         let (rendered, rule_ids) = builder.render_with_rule_ids(profile_yaml, &rules)?;
         let dir_owned = run_dir.to_path_buf();
-        let temp_file =
-            tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
-                use std::io::Write;
-                let mut file = tempfile::Builder::new()
-                    .prefix(".validate-rule-")
-                    .suffix(".yaml")
-                    .tempfile_in(&dir_owned)
-                    .context("Failed to create temporary validation config")?;
-                file.write_all(rendered.as_bytes())
-                    .context("Failed to write temporary validation config")?;
-                file.flush()
-                    .context("Failed to flush temporary validation config")?;
-                Ok(file)
-            })
-            .await
-            .context("Validation config write task panicked")??;
+        let temp_file = tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
+            use std::io::Write;
+            let mut file = tempfile::Builder::new()
+                .prefix(".validate-rule-")
+                .suffix(".yaml")
+                .tempfile_in(&dir_owned)
+                .context("Failed to create temporary validation config")?;
+            file.write_all(rendered.as_bytes())
+                .context("Failed to write temporary validation config")?;
+            file.flush()
+                .context("Failed to flush temporary validation config")?;
+            Ok(file)
+        })
+        .await
+        .context("Validation config write task panicked")??;
 
         let run_timeout = remaining.min(MAX_QUARANTINE_PER_RUN_TIMEOUT);
         let output =
@@ -185,7 +184,8 @@ mod budget_tests {
         let dir = tempfile::tempdir().unwrap();
         let fake_bin = dir.path().join("mihomo.exe");
         std::fs::write(&fake_bin, b"").unwrap();
-        let builder = crate::config_builder::ActiveConfigBuilder::from_settings(serde_json::json!({}));
+        let builder =
+            crate::config_builder::ActiveConfigBuilder::from_settings(serde_json::json!({}));
         let err = validate_rules_with_mihomo_budgeted(
             &builder,
             "proxies: []\nrules:\n  - MATCH,DIRECT\n",

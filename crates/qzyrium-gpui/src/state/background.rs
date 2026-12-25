@@ -4,10 +4,9 @@ use super::{AppState, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::background::{
-    BackgroundCropRect, MAX_BACKGROUND_BLUR, background_url_cache_path,
-    clear_background_memory_cache, download_and_sanitize_background,
+    background_url_cache_path, clear_background_memory_cache, download_and_sanitize_background,
     import_local_background_file_cropped, prepare_local_background_crop, render_background_bgra,
-    validate_background_url,
+    validate_background_url, BackgroundCropRect, MAX_BACKGROUND_BLUR,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -184,10 +183,7 @@ impl AppState {
         let changed = self.background_blur != clamped;
         self.background_blur = clamped;
         if persist {
-            self.save_settings_patch(
-                json!({ "general": { "backgroundBlur": clamped } }),
-                cx,
-            );
+            self.save_settings_patch(json!({ "general": { "backgroundBlur": clamped } }), cx);
             self.refresh_background_render_image(0, true, cx);
             cx.notify();
         } else if changed {
@@ -388,10 +384,7 @@ impl AppState {
 
     pub fn set_background_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.background_enabled = enabled;
-        self.save_settings_patch(
-            json!({ "general": { "backgroundEnabled": enabled } }),
-            cx,
-        );
+        self.save_settings_patch(json!({ "general": { "backgroundEnabled": enabled } }), cx);
         if enabled {
             self.ensure_backgrounds_cached(cx);
             self.ensure_background_blur_ready(0, cx);

@@ -3,10 +3,10 @@ use crate::components::globe::GlobeView;
 use crate::components::{app_tooltip, render_emoji_text};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
-use crate::theme::{QzyriumPalette, mix_hsla};
+use crate::theme::{mix_hsla, QzyriumPalette};
 use gpui::{
-    App, Div, Entity, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Div, Entity, InteractiveElement, ParentElement,
+    StatefulInteractiveElement, Styled,
 };
 use gpui_component::scroll::ScrollableElement as _;
 
@@ -79,7 +79,10 @@ fn render_globe_routes_footer(
                     let active_border = p.primary.opacity(0.45);
 
                     div()
-                        .id(gpui::SharedString::from(format!("globe-route-{}", route.id)))
+                        .id(gpui::SharedString::from(format!(
+                            "globe-route-{}",
+                            route.id
+                        )))
                         .tooltip(app_tooltip(title))
                         .flex_shrink_0()
                         .w_full()
@@ -104,12 +107,18 @@ fn render_globe_routes_footer(
                         .gap(px(8.0))
                         .cursor_pointer()
                         .hover(move |st| {
-                            st.border_color(p_h.primary.opacity(0.45))
-                                .bg(mix_hsla(p_h.primary, 0.10, p_h.card))
+                            st.border_color(p_h.primary.opacity(0.45)).bg(mix_hsla(
+                                p_h.primary,
+                                0.10,
+                                p_h.card,
+                            ))
                         })
                         .active(move |st| {
-                            st.border_color(p_a.primary.opacity(0.55))
-                                .bg(mix_hsla(p_a.primary, 0.16, p_a.card))
+                            st.border_color(p_a.primary.opacity(0.55)).bg(mix_hsla(
+                                p_a.primary,
+                                0.16,
+                                p_a.card,
+                            ))
                         })
                         .on_hover(move |hovered, _, cx| {
                             st_hover.update(cx, |s, cx| {
@@ -138,13 +147,7 @@ fn render_globe_routes_footer(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .size(px(5.0))
-                                        .rounded_full()
-                                        .flex_shrink_0()
-                                        .bg(rcol),
-                                )
+                                .child(div().size(px(5.0)).rounded_full().flex_shrink_0().bg(rcol))
                                 .child(
                                     div()
                                         .flex_1()

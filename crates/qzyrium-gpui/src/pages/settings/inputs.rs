@@ -1,8 +1,8 @@
-use super::{SHORTCUT_ACTIONS, SettingsPageView};
+use super::{SettingsPageView, SHORTCUT_ACTIONS};
 use crate::components::diff_viewer::{DiffCache, YamlLinesCache};
 use crate::components::form::{join_json_string_list, parse_string_list, parse_u64_field};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, normalized_core_channel};
+use crate::state::{normalized_core_channel, AppState};
 use gpui::{App, AppContext, Context, Entity, ScrollHandle, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::slider::{SliderEvent, SliderState};
@@ -12,18 +12,13 @@ use qzyrium_core::settings::{
     DEFAULT_SUBSCRIPTION_USER_AGENT,
 };
 use qzyrium_core::updater::PRIZRAK_CORE_REPO;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// Field descriptor for `SettingsPageView::save_general_u64_fields`:
 /// `(input, json_key_under_general, networksettings_label_key, min, max)`.
-pub(super) type GeneralU64Field<'a> = (
-    &'a Entity<InputState>,
-    &'static str,
-    &'static str,
-    u64,
-    u64,
-);
+pub(super) type GeneralU64Field<'a> =
+    (&'a Entity<InputState>, &'static str, &'static str, u64, u64);
 
 impl SettingsPageView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -53,27 +48,27 @@ impl SettingsPageView {
                 .default_value(init_blur)
         });
         let st_blur = state.clone();
-        let bg_blur_sub =
-            cx.subscribe(&bg_blur_slider, move |_this, _slider, ev: &SliderEvent, cx| {
-                match ev {
-                    SliderEvent::Change(val) => {
-                        let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
-                        st_blur.update(cx, |s, cx| {
-                            if s.has_any_background_source() && s.background_enabled {
-                                s.set_background_blur(blur, false, cx);
-                            }
-                        });
-                    }
-                    SliderEvent::Release(val) => {
-                        let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
-                        st_blur.update(cx, |s, cx| {
-                            if s.has_any_background_source() && s.background_enabled {
-                                s.set_background_blur(blur, true, cx);
-                            }
-                        });
-                    }
+        let bg_blur_sub = cx.subscribe(
+            &bg_blur_slider,
+            move |_this, _slider, ev: &SliderEvent, cx| match ev {
+                SliderEvent::Change(val) => {
+                    let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
+                    st_blur.update(cx, |s, cx| {
+                        if s.has_any_background_source() && s.background_enabled {
+                            s.set_background_blur(blur, false, cx);
+                        }
+                    });
                 }
-            });
+                SliderEvent::Release(val) => {
+                    let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
+                    st_blur.update(cx, |s, cx| {
+                        if s.has_any_background_source() && s.background_enabled {
+                            s.set_background_blur(blur, true, cx);
+                        }
+                    });
+                }
+            },
+        );
 
         let sp_host_input = cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1"));
         let sp_bypass_input = cx.new(|cx| {
@@ -269,7 +264,9 @@ impl SettingsPageView {
     pub fn is_sysproxy_dirty(&self, cx: &App) -> bool {
         let s = self.state.read(cx);
         let sp_mode = s.settings["sysProxy"]["mode"].as_str().unwrap_or("manual");
-        let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1");
+        let host = s.settings["sysProxy"]["host"]
+            .as_str()
+            .unwrap_or("127.0.0.1");
         let saved_bypass = join_json_string_list(&s.settings["sysProxy"]["bypass"]);
         let saved_pac = s.settings["sysProxy"]["pacScript"].as_str().unwrap_or("");
         self.sp_host_input.read(cx).value().trim() != host
@@ -348,22 +345,42 @@ impl SettingsPageView {
                 != opt_u64_s("keep-alive-interval")
     }
 
-    pub(super) fn sync_inputs_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_inputs_from_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let cur_blur = self.state.read(cx).background_blur.min(MAX_BACKGROUND_BLUR) as f32;
         if (self.bg_blur_slider.read(cx).value().end() - cur_blur).abs() > 0.01 {
             self.bg_blur_slider
                 .update(cx, |sl, cx| sl.set_value(cur_blur, window, cx));
         }
         let s = self.state.read(cx).settings.clone();
-        set_input_str(&self.sp_host_input, &s["sysProxy"]["host"], "127.0.0.1", window, cx);
+        set_input_str(
+            &self.sp_host_input,
+            &s["sysProxy"]["host"],
+            "127.0.0.1",
+            window,
+            cx,
+        );
         let bypass_str = join_json_string_list(&s["sysProxy"]["bypass"]);
         self.sp_bypass_input
             .update(cx, |i, cx| i.set_value(bypass_str, window, cx));
         self.sp_pac_input.update(cx, |i, cx| {
-            i.set_value(s["sysProxy"]["pacScript"].as_str().unwrap_or(""), window, cx);
+            i.set_value(
+                s["sysProxy"]["pacScript"].as_str().unwrap_or(""),
+                window,
+                cx,
+            );
         });
 
-        set_input_u64(&self.tun_mtu_input, &s["kernel"]["tun"]["mtu"], 9000, window, cx);
+        set_input_u64(
+            &self.tun_mtu_input,
+            &s["kernel"]["tun"]["mtu"],
+            9000,
+            window,
+            cx,
+        );
         let hijack_str = if s["kernel"]["tun"]["dnsHijack"].is_array() {
             join_json_string_list(&s["kernel"]["tun"]["dnsHijack"])
         } else {
@@ -387,9 +404,21 @@ impl SettingsPageView {
             window,
             cx,
         );
-        set_input_str(&self.ctrl_secret_input, &k["controllerSecret"], "", window, cx);
+        set_input_str(
+            &self.ctrl_secret_input,
+            &k["controllerSecret"],
+            "",
+            window,
+            cx,
+        );
         set_input_str(&self.mirror_input, &k["coreDownloadMirror"], "", window, cx);
-        set_input_str(&self.core_custom_repo_input, &k["coreCustomRepo"], "", window, cx);
+        set_input_str(
+            &self.core_custom_repo_input,
+            &k["coreCustomRepo"],
+            "",
+            window,
+            cx,
+        );
         set_input_str(
             &self.core_custom_prefix_input,
             &k["coreCustomAssetPrefix"],
@@ -397,7 +426,13 @@ impl SettingsPageView {
             window,
             cx,
         );
-        set_input_str(&self.core_custom_tag_input, &k["coreCustomTag"], "", window, cx);
+        set_input_str(
+            &self.core_custom_tag_input,
+            &k["coreCustomTag"],
+            "",
+            window,
+            cx,
+        );
         set_input_u64(
             &self.sub_timeout_input,
             &k["subscriptionTimeoutSeconds"],
@@ -421,9 +456,27 @@ impl SettingsPageView {
             window,
             cx,
         );
-        set_input_u64(&self.delay_timeout_input, &g["delayTestTimeout"], 5000, window, cx);
-        set_input_u64(&self.delay_conc_input, &g["delayTestConcurrency"], 6, window, cx);
-        set_input_u64(&self.conn_interval_input, &g["connectionInterval"], 2000, window, cx);
+        set_input_u64(
+            &self.delay_timeout_input,
+            &g["delayTestTimeout"],
+            5000,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.delay_conc_input,
+            &g["delayTestConcurrency"],
+            6,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.conn_interval_input,
+            &g["connectionInterval"],
+            2000,
+            window,
+            cx,
+        );
         set_input_u64(&self.max_logs_input, &g["maxLogs"], 300, window, cx);
         set_input_u64(
             &self.auto_release_mins_input,
@@ -446,14 +499,62 @@ impl SettingsPageView {
             window,
             cx,
         );
-        set_input_u64(&self.resume_delay_input, &g["resumeDelaySeconds"], 5, window, cx);
-        set_input_u64(&self.restart_delay_input, &g["coreRestartDelaySeconds"], 5, window, cx);
-        set_input_u64(&self.restart_max_input, &g["coreRestartMaxAttempts"], 3, window, cx);
-        set_input_u64(&self.app_log_mb_input, &g["appLogMaxSizeMb"], 10, window, cx);
-        set_input_u64(&self.app_log_arch_input, &g["appLogArchives"], 20, window, cx);
-        set_input_u64(&self.app_log_days_input, &g["appLogRetentionDays"], 30, window, cx);
-        set_input_u64(&self.conn_log_mb_input, &g["connectionLogMaxSizeMb"], 10, window, cx);
-        set_input_u64(&self.conn_log_arch_input, &g["connectionLogArchives"], 20, window, cx);
+        set_input_u64(
+            &self.resume_delay_input,
+            &g["resumeDelaySeconds"],
+            5,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.restart_delay_input,
+            &g["coreRestartDelaySeconds"],
+            5,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.restart_max_input,
+            &g["coreRestartMaxAttempts"],
+            3,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.app_log_mb_input,
+            &g["appLogMaxSizeMb"],
+            10,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.app_log_arch_input,
+            &g["appLogArchives"],
+            20,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.app_log_days_input,
+            &g["appLogRetentionDays"],
+            30,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.conn_log_mb_input,
+            &g["connectionLogMaxSizeMb"],
+            10,
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.conn_log_arch_input,
+            &g["connectionLogArchives"],
+            20,
+            window,
+            cx,
+        );
         set_input_u64(
             &self.conn_log_days_input,
             &g["connectionLogRetentionDays"],
@@ -464,7 +565,12 @@ impl SettingsPageView {
 
         let topts = &k["tun"]["options"];
         set_input_str(&self.tun_device_input, &topts["device"], "", window, cx);
-        set_input_opt_u64(&self.tun_udp_timeout_input, &topts["udp-timeout"], window, cx);
+        set_input_opt_u64(
+            &self.tun_udp_timeout_input,
+            &topts["udp-timeout"],
+            window,
+            cx,
+        );
         self.tun_route_addr_input.update(cx, |i, cx| {
             i.set_value(join_json_string_list(&topts["route-address"]), window, cx);
         });
@@ -477,7 +583,13 @@ impl SettingsPageView {
         });
 
         let kopts = &k["options"];
-        set_input_str(&self.core_iface_input, &kopts["interface-name"], "", window, cx);
+        set_input_str(
+            &self.core_iface_input,
+            &kopts["interface-name"],
+            "",
+            window,
+            cx,
+        );
         set_input_str(
             &self.core_fp_input,
             &kopts["global-client-fingerprint"],
@@ -485,7 +597,12 @@ impl SettingsPageView {
             window,
             cx,
         );
-        set_input_opt_u64(&self.core_ka_idle_input, &kopts["keep-alive-idle"], window, cx);
+        set_input_opt_u64(
+            &self.core_ka_idle_input,
+            &kopts["keep-alive-idle"],
+            window,
+            cx,
+        );
         set_input_opt_u64(
             &self.core_ka_interval_input,
             &kopts["keep-alive-interval"],
@@ -493,8 +610,19 @@ impl SettingsPageView {
             cx,
         );
         set_input_opt_u64(&self.core_http_port_input, &kopts["port"], window, cx);
-        set_input_opt_u64(&self.core_socks_port_input, &kopts["socks-port"], window, cx);
-        set_input_str(&self.core_bind_addr_input, &kopts["bind-address"], "", window, cx);
+        set_input_opt_u64(
+            &self.core_socks_port_input,
+            &kopts["socks-port"],
+            window,
+            cx,
+        );
+        set_input_str(
+            &self.core_bind_addr_input,
+            &kopts["bind-address"],
+            "",
+            window,
+            cx,
+        );
 
         for (key, inp) in &self.shortcut_inputs {
             set_input_str(inp, &g["shortcuts"][*key], "", window, cx);
@@ -574,12 +702,7 @@ fn set_input_u64(
     input.update(cx, |i, cx| i.set_value(text, window, cx));
 }
 
-fn set_input_opt_u64(
-    input: &Entity<InputState>,
-    val: &Value,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn set_input_opt_u64(input: &Entity<InputState>, val: &Value, window: &mut Window, cx: &mut App) {
     let text = val.as_u64().map(|v| v.to_string()).unwrap_or_default();
     input.update(cx, |i, cx| i.set_value(text, window, cx));
 }

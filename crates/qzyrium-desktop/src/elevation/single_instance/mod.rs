@@ -56,9 +56,9 @@ pub fn acquire_single_instance_lock() -> Option<SingleInstanceGuard> {
     unsafe {
         #[cfg(not(test))]
         let scoped_name = match qzyrium_service::security::current_user_sid_string() {
-            Ok(sid) => windows::core::HSTRING::from(format!(
-                "Local\\QzyriumVPNRustSingleInstance-{sid}"
-            )),
+            Ok(sid) => {
+                windows::core::HSTRING::from(format!("Local\\QzyriumVPNRustSingleInstance-{sid}"))
+            }
             Err(_) => windows::core::HSTRING::from("Local\\QzyriumVPNRustSingleInstance"),
         };
         #[cfg(not(test))]
@@ -209,7 +209,9 @@ fn unix_runtime_dir_and_ipc_socket_security() {
         if sock.exists() {
             let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
-            assert!(notify_running_instance(Some("clash://install-config?url=https://example.com")));
+            assert!(notify_running_instance(Some(
+                "clash://install-config?url=https://example.com"
+            )));
             assert_eq!(
                 rx.blocking_recv().flatten().as_deref(),
                 Some("clash://install-config?url=https://example.com")

@@ -1,7 +1,9 @@
 use super::classifier::{check_single_target, unreachable_results};
 use super::presets::validate_service_check_targets;
 use crate::api_client::MihomoApiClient;
-use crate::config_builder::{parse_yaml_to_json, sanitize_provider_paths, strip_untrusted_profile_keys};
+use crate::config_builder::{
+    parse_yaml_to_json, sanitize_provider_paths, strip_untrusted_profile_keys,
+};
 use crate::geo::DEFAULT_GEOIP_LOOKUP_URL;
 use crate::models::{ProxyIpInfo, ServiceCheckResult, ServiceCheckTarget};
 use crate::net::{build_client, read_response_capped, HttpClientOpts};
@@ -76,7 +78,9 @@ async fn fetch_proxy_ip_info_from_url_impl(
     let resp = send_following_redirects_impl(client, url, MAX_CHECK_REDIRECTS, validate_initial)
         .await
         .ok()?;
-    let bytes = read_response_capped(resp, MAX_IP_INFO_JSON_BYTES).await.ok()?;
+    let bytes = read_response_capped(resp, MAX_IP_INFO_JSON_BYTES)
+        .await
+        .ok()?;
     let val: Value = serde_json::from_slice(&bytes).ok()?;
     let ip = val["ip"].as_str()?.to_string();
     let org_lower = val["connection"]["org"]
@@ -290,7 +294,10 @@ pub async fn run_service_checks_for_node(
             None,
             unreachable_results(
                 targets,
-                &format!("Failed to select node '{}' for service check: {}", node_name, err),
+                &format!(
+                    "Failed to select node '{}' for service check: {}",
+                    node_name, err
+                ),
             ),
         );
     }
@@ -313,7 +320,10 @@ pub async fn run_service_checks_for_node(
                 None,
                 unreachable_results(
                     targets,
-                    &format!("Failed to switch core to global mode for service check: {}", err),
+                    &format!(
+                        "Failed to switch core to global mode for service check: {}",
+                        err
+                    ),
                 ),
             );
         }
@@ -445,8 +455,7 @@ mod tests {
             "200",
         )];
         let api = MihomoApiClient::new(19095, Some("sec".into()));
-        let (ip, results) =
-            run_service_checks_for_node(&api, 17895, "node", &bad_targets).await;
+        let (ip, results) = run_service_checks_for_node(&api, 17895, "node", &bad_targets).await;
         assert!(ip.is_none());
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].status, "unreachable");
@@ -488,7 +497,8 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let info = fetch_proxy_ip_info_from_url_impl(&client, &format!("http://{addr}/"), false).await;
+        let info =
+            fetch_proxy_ip_info_from_url_impl(&client, &format!("http://{addr}/"), false).await;
         assert!(info.is_none(), "oversized ipwho.is JSON must be rejected");
         server.await.unwrap();
     }
@@ -526,21 +536,44 @@ mod tests {
         })
         .unwrap();
 
-        let err0 = send_following_redirects_safe(&client, &format!("http://{addr}/start"), MAX_CHECK_REDIRECTS)
-            .await
-            .unwrap_err();
-        assert!(crate::net::is_security_policy_error(&err0), "expected hop-0 SSRF error, got: {err0:#}");
+        let err0 = send_following_redirects_safe(
+            &client,
+            &format!("http://{addr}/start"),
+            MAX_CHECK_REDIRECTS,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            crate::net::is_security_policy_error(&err0),
+            "expected hop-0 SSRF error, got: {err0:#}"
+        );
 
-        let err = send_following_redirects_impl(&client, &format!("http://{addr}/start"), MAX_CHECK_REDIRECTS, false)
-            .await
-            .unwrap_err();
-        assert!(crate::net::is_security_policy_error(&err), "expected SSRF error, got: {err:#}");
+        let err = send_following_redirects_impl(
+            &client,
+            &format!("http://{addr}/start"),
+            MAX_CHECK_REDIRECTS,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            crate::net::is_security_policy_error(&err),
+            "expected SSRF error, got: {err:#}"
+        );
 
         // Relative hop validated against non-https base URL is also rejected
-        let err2 = send_following_redirects_impl(&client, &format!("http://{addr}/loop"), MAX_CHECK_REDIRECTS, false)
-            .await
-            .unwrap_err();
-        assert!(crate::net::is_security_policy_error(&err2), "expected policy error, got: {err2:#}");
+        let err2 = send_following_redirects_impl(
+            &client,
+            &format!("http://{addr}/loop"),
+            MAX_CHECK_REDIRECTS,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            crate::net::is_security_policy_error(&err2),
+            "expected policy error, got: {err2:#}"
+        );
 
         server.await.unwrap();
     }
@@ -563,12 +596,18 @@ mod tests {
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let first_line = req.lines().next().unwrap_or("").to_string();
-                reqs_bg.lock().unwrap().push(format!("{first_line}|{}", req.lines().last().unwrap_or("")));
+                reqs_bg
+                    .lock()
+                    .unwrap()
+                    .push(format!("{first_line}|{}", req.lines().last().unwrap_or("")));
 
                 let (status, body) = if first_line.starts_with("GET /configs") {
                     ("200 OK", r#"{"mode":"rule"}"#)
                 } else if first_line.starts_with("GET /proxies") {
-                    ("200 OK", r#"{"proxies":{"GLOBAL":{"type":"Selector","now":"OldNode","all":["OldNode","TargetNode"]}}}"#)
+                    (
+                        "200 OK",
+                        r#"{"proxies":{"GLOBAL":{"type":"Selector","now":"OldNode","all":["OldNode","TargetNode"]}}}"#,
+                    )
                 } else if first_line.starts_with("PUT /proxies/GLOBAL") {
                     ("204 No Content", "")
                 } else if first_line.starts_with("PATCH /configs") {
@@ -586,14 +625,23 @@ mod tests {
         });
 
         let api = MihomoApiClient::new(addr.port(), None);
-        let targets = vec![ServiceCheckTarget::http("ok", "OK", "https://example.com/", "200")];
+        let targets = vec![ServiceCheckTarget::http(
+            "ok",
+            "OK",
+            "https://example.com/",
+            "200",
+        )];
         let (ip, results) = run_service_checks_for_node(&api, 17895, "TargetNode", &targets).await;
         server.await.unwrap();
 
         assert!(ip.is_none());
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].status, "unreachable");
-        assert!(results[0].details.as_deref().unwrap_or("").contains("global mode"));
+        assert!(results[0]
+            .details
+            .as_deref()
+            .unwrap_or("")
+            .contains("global mode"));
         let log = requests.lock().unwrap();
         assert_eq!(log.len(), 5, "expected 5 requests, got: {log:?}");
         assert!(log[4].starts_with("PUT /proxies/GLOBAL"));

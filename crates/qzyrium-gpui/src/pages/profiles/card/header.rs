@@ -5,12 +5,12 @@ use crate::components::{app_tooltip, lucide_icon, render_emoji_text, spinning_ic
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    AnimationExt as _, Context, Div, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, deferred, div, img,
-    prelude::FluentBuilder as _, px,
+    deferred, div, img, prelude::FluentBuilder as _, px, AnimationExt as _, Context, Div,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::ProfileItem;
 
 impl ProfilesPageView {

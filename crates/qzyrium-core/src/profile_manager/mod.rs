@@ -25,12 +25,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tracing::info;
 
-pub(crate) use remote::{
-    read_profile_in, stage_profiles_in, validate_profile_ids, validate_yaml,
-};
 use remote::{
     apply_remote_title_if_not_manual, load_or_create_device_seed, scopeguard, selected_profile,
 };
+pub(crate) use remote::{read_profile_in, stage_profiles_in, validate_profile_ids, validate_yaml};
 
 #[derive(Debug, Clone, Default)]
 pub struct ProfileFetchOptions {
@@ -338,10 +336,7 @@ impl ProfileManager {
 
         // Per-profile in-flight deduplication (std::sync::Mutex so Drop guard never fails)
         {
-            let mut inflight = self
-                .updating_ids
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut inflight = self.updating_ids.lock().unwrap_or_else(|e| e.into_inner());
             if !inflight.insert(id.to_string()) {
                 bail!("Profile {} is already updating", id);
             }
@@ -669,7 +664,13 @@ impl ProfileManager {
         let contents_owned = contents.clone();
         let list = tokio::task::spawn_blocking(move || -> Result<Vec<ProfileItem>> {
             let mut batch = WriteBatch::default();
-            stage_profiles_in(&data_dir, &profiles_file, &mut batch, &list, &contents_owned)?;
+            stage_profiles_in(
+                &data_dir,
+                &profiles_file,
+                &mut batch,
+                &list,
+                &contents_owned,
+            )?;
             batch.commit()?;
             // Clean up orphaned `.yaml` / `.yaml.bak` files removed by replacement so stale
             // VPN credentials do not remain on disk (case-insensitive for Windows NTFS).
@@ -743,4 +744,3 @@ impl ProfileManager {
         .context("Profiles save task panicked")?
     }
 }
-

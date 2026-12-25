@@ -18,8 +18,8 @@ pub use rows::{
     warning_callout,
 };
 pub use select::{
-    SelectConfig, emoji_select, emoji_select_pairs, icon_select, plain_select, settings_select,
-    settings_select_disabled,
+    emoji_select, emoji_select_pairs, icon_select, plain_select, settings_select,
+    settings_select_disabled, SelectConfig,
 };
 pub use toggles::{
     checkbox_toggle, disclosure_toggle, setting_toggle_row, toggle_pill, toggle_pill_disabled,

@@ -226,12 +226,13 @@ impl TrayCore {
                 &mut self.profile_items,
                 &self.dynamic_actions,
                 |v| matches!(v, TrayAction::SelectProfile(_)),
-                profiles
-                    .iter()
-                    .take(24)
-                    .map(|(id, name, active)| {
-                        (name.as_str(), *active, TrayAction::SelectProfile(id.clone()))
-                    }),
+                profiles.iter().take(24).map(|(id, name, active)| {
+                    (
+                        name.as_str(),
+                        *active,
+                        TrayAction::SelectProfile(id.clone()),
+                    )
+                }),
             );
             self.last_profiles_sig = profiles.to_vec();
         }
@@ -503,7 +504,8 @@ impl TrayController {
                         #[cfg(not(windows))]
                         let _ = (position, rect);
                     }
-                    TrayIconEvent::Leave { .. } => {
+                    TrayIconEvent::Leave { .. } =>
+                    {
                         #[cfg(windows)]
                         if hover_flag.load(Ordering::Relaxed) {
                             last_move_sent = None;
@@ -534,9 +536,7 @@ impl TrayController {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } if !cfg!(target_os = "macos")
-                        && tx_click.send(TrayAction::Open).is_err() =>
-                    {
+                    } if !cfg!(target_os = "macos") && tx_click.send(TrayAction::Open).is_err() => {
                         break;
                     }
                     _ => {}
@@ -588,10 +588,11 @@ impl TrayController {
         #[cfg(not(target_os = "linux"))]
         self.core.sync_dynamic_submenus(profiles, primary_group);
         #[cfg(target_os = "linux")]
-        self.worker.push_submenus(linux_worker::PendingSubmenusSync {
-            profiles: profiles.to_vec(),
-            primary_group: primary_group.map(|(g, nodes)| (g.to_string(), nodes.to_vec())),
-        });
+        self.worker
+            .push_submenus(linux_worker::PendingSubmenusSync {
+                profiles: profiles.to_vec(),
+                primary_group: primary_group.map(|(g, nodes)| (g.to_string(), nodes.to_vec())),
+            });
     }
 
     /// Only invokes OS tray / menu updates when state actually changed (non-blocking worker on Linux).

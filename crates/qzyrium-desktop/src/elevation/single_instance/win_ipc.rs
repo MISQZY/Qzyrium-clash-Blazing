@@ -8,8 +8,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE,
-    FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, SECURITY_ANONYMOUS,
-    SECURITY_SQOS_PRESENT,
+    FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
 
 struct ServerControl {
@@ -158,13 +157,7 @@ unsafe fn read_pipe_with_timeout(
         h_event: ev,
     };
     let mut read = 0u32;
-    let ok = read_file_overlapped(
-        h,
-        buf.as_mut_ptr(),
-        buf.len() as u32,
-        &mut read,
-        &mut ov,
-    );
+    let ok = read_file_overlapped(h, buf.as_mut_ptr(), buf.len() as u32, &mut read, &mut ov);
     let result = if ok != 0 {
         Some(read as usize)
     } else if GetLastError().0 == ERROR_IO_PENDING_RAW {
@@ -358,7 +351,10 @@ pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
                     CreateNamedPipeW(
                         name.as_ptr(),
                         open_mode,
-                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                        PIPE_TYPE_BYTE
+                            | PIPE_READMODE_BYTE
+                            | PIPE_WAIT
+                            | PIPE_REJECT_REMOTE_CLIENTS,
                         1,
                         0,
                         16384,
@@ -387,9 +383,7 @@ pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
                 let mut buf = [0u8; 16384];
                 if let Some(read) = unsafe { read_pipe_with_timeout(h, &mut buf, 2000, &stop_t) } {
                     if read > 0 {
-                        let msg = String::from_utf8_lossy(&buf[..read])
-                            .trim()
-                            .to_string();
+                        let msg = String::from_utf8_lossy(&buf[..read]).trim().to_string();
                         let event = msg
                             .strip_prefix("URL:")
                             .map(|s| s.trim().to_string())

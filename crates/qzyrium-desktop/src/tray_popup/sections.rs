@@ -107,19 +107,17 @@ impl TrayPopupView {
             .border_color(qzyrium_gpui::components::divider_color(p))
             .child(div().flex_1().min_w(px(0.0)).child(title_slot))
             .child(status_el)
-            .child(
-                div().flex_shrink_0().child(neumorphic_power_button(
-                    "tray-popup-power",
-                    34.0,
-                    props.power_visual,
-                    props.animate,
-                    p,
-                    None,
-                    move |_, cx| {
-                        st_power.update(cx, |s, cx| s.toggle_kernel(cx));
-                    },
-                )),
-            )
+            .child(div().flex_shrink_0().child(neumorphic_power_button(
+                "tray-popup-power",
+                34.0,
+                props.power_visual,
+                props.animate,
+                p,
+                None,
+                move |_, cx| {
+                    st_power.update(cx, |s, cx| s.toggle_kernel(cx));
+                },
+            )))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -261,7 +259,11 @@ impl TrayPopupView {
                                 .font_family(mono)
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(delay_color)
-                                .child(cx.t_args("dashboard", "latency", &[("value", &ms.to_string())])),
+                                .child(cx.t_args(
+                                    "dashboard",
+                                    "latency",
+                                    &[("value", &ms.to_string())],
+                                )),
                         )
                     }),
             )
@@ -492,9 +494,7 @@ fn tray_switch(
                                 })
                                 .when(!disabled, |el| {
                                     el.cursor_pointer()
-                                        .when(!active, |el| {
-                                            el.hover(move |st| st.bg(hover_bg))
-                                        })
+                                        .when(!active, |el| el.hover(move |st| st.bg(hover_bg)))
                                         .on_click(move |_, _, cx| {
                                             if !active {
                                                 cb_c(idx, cx);

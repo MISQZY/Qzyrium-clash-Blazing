@@ -5,9 +5,8 @@ use super::types::{
 };
 use crate::atomic::is_valid_sha256_hex;
 use crate::net::{
-    build_client, fetch_external_safe, read_response_capped,
-    shared_client, validate_external_url, with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
-    SecurityPolicyError, APP_USER_AGENT,
+    build_client, fetch_external_safe, read_response_capped, shared_client, validate_external_url,
+    with_proxy_fallback, HttpClientOpts, SafeFetchOpts, SecurityPolicyError, APP_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderMap;
@@ -171,8 +170,7 @@ async fn check_app_update_with_client(
 
     let mut installer_url = None;
     let mut installer_sha256 = None;
-    let prefer_portable =
-        cfg!(windows) && std::env::args_os().skip(1).any(|a| a == "--portable");
+    let prefer_portable = cfg!(windows) && std::env::args_os().skip(1).any(|a| a == "--portable");
     if let Some(asset) =
         target.pick_installer_asset_with_options(&release.assets, prefer_portable, preferred_abis)
     {
@@ -270,15 +268,8 @@ async fn check_app_update_inner(
                     ..Default::default()
                 })?
             };
-            check_app_update_with_client(
-                &client,
-                repo,
-                target,
-                &current,
-                &abis,
-                proxy.as_deref(),
-            )
-            .await
+            check_app_update_with_client(&client, repo, target, &current, &abis, proxy.as_deref())
+                .await
         }
     })
     .await
@@ -292,7 +283,14 @@ pub async fn check_app_update_isolated_with_options(
     preferred_abis: &[String],
     fallback_proxy: Option<&str>,
 ) -> Result<AppUpdateStatus> {
-    check_app_update_inner(target, current_version, preferred_abis, fallback_proxy, false).await
+    check_app_update_inner(
+        target,
+        current_version,
+        preferred_abis,
+        fallback_proxy,
+        false,
+    )
+    .await
 }
 
 /// Check latest GitHub release for a specific platform target, retrying through
@@ -312,7 +310,14 @@ pub async fn check_app_update_with_options(
     preferred_abis: &[String],
     fallback_proxy: Option<&str>,
 ) -> Result<AppUpdateStatus> {
-    check_app_update_inner(target, current_version, preferred_abis, fallback_proxy, true).await
+    check_app_update_inner(
+        target,
+        current_version,
+        preferred_abis,
+        fallback_proxy,
+        true,
+    )
+    .await
 }
 
 fn is_trusted_app_release_host(host: &str) -> bool {
@@ -401,9 +406,10 @@ pub async fn download_app_installer_with_progress(
             }
             tokio::fs::create_dir_all(&dir).await?;
             let dir_for_tmp = dir.clone();
-            let tmp = tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(&dir_for_tmp))
-                .await
-                .context("Installer staging task panicked")??;
+            let tmp =
+                tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(&dir_for_tmp))
+                    .await
+                    .context("Installer staging task panicked")??;
             let mut file = tokio::fs::File::from_std(tmp.as_file().try_clone()?);
             let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
             let mut written: u64 = 0;
@@ -473,7 +479,10 @@ mod tests {
             "https://github-releases.githubusercontent.com/some/asset",
         ] {
             let u = reqwest::Url::parse(ok).unwrap();
-            assert!(validate_app_installer_url(&u).is_ok(), "expected {ok} to pass");
+            assert!(
+                validate_app_installer_url(&u).is_ok(),
+                "expected {ok} to pass"
+            );
         }
         for bad in [
             "http://github.com/org/repo/releases/download/v1.0.0/setup.exe",

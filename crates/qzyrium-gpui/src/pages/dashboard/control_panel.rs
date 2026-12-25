@@ -1,20 +1,20 @@
-use super::DashboardLayout;
 use super::traffic::{render_subscription_usage, render_traffic_grid};
+use super::DashboardLayout;
 use crate::components::globe::GlobeView;
-use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button_with_hover};
+use crate::components::power_button::{neumorphic_power_button_with_hover, PowerButtonVisual};
 use crate::components::{
     divider_color, lucide_icon, tonal_control_bg, tonal_control_hover_bg, tour_target_probe,
 };
 use crate::format::format_duration;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, NavTab};
-use crate::theme::{QzyriumPalette, mix_hsla};
+use crate::theme::{mix_hsla, QzyriumPalette};
 use gpui::{
-    AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, AnyElement, App, Div, Entity, InteractiveElement,
+    IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::compute_subscription_health;
 
 fn quick_capture_btn(
@@ -344,9 +344,7 @@ pub(super) fn render_control_panel(
             )
         });
     if !layout.stacked && !layout.lite_mode {
-        panel
-            .overflow_y_scrollbar()
-            .into_any_element()
+        panel.overflow_y_scrollbar().into_any_element()
     } else {
         panel.into_any_element()
     }

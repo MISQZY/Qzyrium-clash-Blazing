@@ -121,10 +121,7 @@ impl DesktopBridgeHooks {
                 // instead of showing a spurious UAC prompt.
                 let boot_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
                 while tokio::time::Instant::now() < boot_deadline {
-                    if self
-                        .shutting_down
-                        .load(std::sync::atomic::Ordering::SeqCst)
-                    {
+                    if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
                         anyhow::bail!("Application is shutting down");
                     }
                     let starting_or_running = tokio::task::spawn_blocking(
@@ -136,10 +133,7 @@ impl DesktopBridgeHooks {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    if self
-                        .shutting_down
-                        .load(std::sync::atomic::Ordering::SeqCst)
-                    {
+                    if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
                         anyhow::bail!("Application is shutting down");
                     }
                     ping_res =
@@ -150,9 +144,8 @@ impl DesktopBridgeHooks {
                     }
                 }
             }
-            let version_matches = |st: &qzyrium_service::protocol::ServiceStatus| {
-                st.is_compatible_revision()
-            };
+            let version_matches =
+                |st: &qzyrium_service::protocol::ServiceStatus| st.is_compatible_revision();
             if let Ok(ref st) = ping_res {
                 if version_matches(st) && st.mihomo_sha256.eq_ignore_ascii_case(&local_sha) {
                     return Ok(());
@@ -176,10 +169,7 @@ impl DesktopBridgeHooks {
                 }
             };
 
-            if self
-                .shutting_down
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
                 anyhow::bail!("Application is shutting down");
             }
             let bin_for_uac = binary_path.to_path_buf();
@@ -215,8 +205,11 @@ impl DesktopBridgeHooks {
             if let Some(flag) = svc_updated {
                 *flag = true;
             }
-            self.wait_for_service_ready_with_hash(&local_sha, ensure_installed || needs_full_install)
-                .await
+            self.wait_for_service_ready_with_hash(
+                &local_sha,
+                ensure_installed || needs_full_install,
+            )
+            .await
         }
         #[cfg(not(windows))]
         {

@@ -23,9 +23,7 @@ use qzyrium_desktop::{
     },
     DesktopSysProxy, FileLogger, MihomoSupervisor, TrayController,
 };
-use qzyrium_gpui::{
-    init_gpui, init_gpui_headless, CoreServices, CustomThemePack, QzyriumAssets,
-};
+use qzyrium_gpui::{init_gpui, init_gpui_headless, CoreServices, CustomThemePack, QzyriumAssets};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -47,11 +45,8 @@ fn install_app_quit_cleanup(
         if !cleanup_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
             stop_single_instance_ipc_server();
             let res = tokio_handle.block_on(async {
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    hooks.shutdown_and_restore_proxy(),
-                )
-                .await
+                tokio::time::timeout(Duration::from_secs(5), hooks.shutdown_and_restore_proxy())
+                    .await
             });
             match res {
                 Ok(Ok(())) => {}
@@ -221,11 +216,8 @@ pub(crate) fn run_app() -> Result<()> {
             .to_string();
         let theme = s["general"]["theme"].as_str().unwrap_or("dark").to_string();
         let silent = s["general"]["silentStart"].as_bool().unwrap_or(false);
-        let hover_window = cfg!(windows)
-            && s["general"]["trayHoverMode"]
-                .as_str()
-                .unwrap_or("window")
-                == "window";
+        let hover_window =
+            cfg!(windows) && s["general"]["trayHoverMode"].as_str().unwrap_or("window") == "window";
         let channel = s["kernel"]["channel"]
             .as_str()
             .unwrap_or("stable")

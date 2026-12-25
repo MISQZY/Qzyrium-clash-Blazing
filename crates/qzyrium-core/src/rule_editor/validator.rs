@@ -9,7 +9,10 @@ pub fn validate_rule_proxy(proxy: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("Proxy target is required".to_string());
     }
-    if trimmed.chars().any(|c| matches!(c, ',' | '\r' | '\n' | '\0')) {
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, ',' | '\r' | '\n' | '\0'))
+    {
         return Err("Proxy target cannot contain commas or control characters".to_string());
     }
     Ok(())
@@ -26,7 +29,10 @@ pub fn validate_additional_params(rule_type: &str, params: &[String]) -> Result<
         }
         if p.eq_ignore_ascii_case("no-resolve") {
             if !supports_no_resolve(rule_type) {
-                return Err(format!("Rule type {} does not support no-resolve", rule_type));
+                return Err(format!(
+                    "Rule type {} does not support no-resolve",
+                    rule_type
+                ));
             }
         } else if p.eq_ignore_ascii_case("src") {
             if !supports_src(rule_type) {

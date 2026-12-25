@@ -1,9 +1,11 @@
 use super::rows::setting_row;
-use crate::components::{ghost_hover_bg, lucide_icon, render_checkbox_visual, render_switch_visual};
+use crate::components::{
+    ghost_hover_bg, lucide_icon, render_checkbox_visual, render_switch_visual,
+};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    div, px, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    Stateful, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::StyledExt as _;
 
@@ -112,7 +114,11 @@ pub fn disclosure_toggle(
         .hover(move |st| st.bg(hover_bg))
         .on_click(on_click)
         .child(lucide_icon(
-            if open { "chevron-down" } else { "chevron-right" },
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
             px(13.0),
             p.muted_foreground,
         ))

@@ -299,10 +299,7 @@ mod tests {
             parse_unix_hotkey("option+Control+q")
         );
         assert_eq!(parse_unix_hotkey("Q+Ctrl"), parse_unix_hotkey("Ctrl+Q"));
-        assert_eq!(
-            parse_unix_hotkey("Ctrl++"),
-            parse_unix_hotkey("Ctrl+Plus")
-        );
+        assert_eq!(parse_unix_hotkey("Ctrl++"), parse_unix_hotkey("Ctrl+Plus"));
         assert_eq!(parse_unix_hotkey("Ctrl + +"), parse_unix_hotkey("Ctrl+="));
         assert_eq!(
             parse_unix_hotkey("CmdOrControl+Q"),

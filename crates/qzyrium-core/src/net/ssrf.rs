@@ -150,13 +150,11 @@ pub fn validate_external_open_url(raw: &str) -> Result<String> {
     if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
         return Err(SecurityPolicyError::new("Network/UNC paths are not allowed").into());
     }
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| SecurityPolicyError::new("Invalid external URL"))?;
+    let parsed =
+        Url::parse(trimmed).map_err(|_| SecurityPolicyError::new("Invalid external URL"))?;
     let scheme = parsed.scheme();
     if !matches!(scheme, "https" | "http" | "tg") {
-        return Err(
-            SecurityPolicyError::new(format!("Disallowed URL scheme: {scheme}")).into(),
-        );
+        return Err(SecurityPolicyError::new(format!("Disallowed URL scheme: {scheme}")).into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(SecurityPolicyError::new("URLs with embedded credentials are blocked").into());
@@ -169,10 +167,10 @@ pub fn validate_external_open_url(raw: &str) -> Result<String> {
             .chars()
             .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
     {
-        return Err(
-            SecurityPolicyError::new("tg URL contains disallowed whitespace or quote characters")
-                .into(),
-        );
+        return Err(SecurityPolicyError::new(
+            "tg URL contains disallowed whitespace or quote characters",
+        )
+        .into());
     }
     Ok(parsed.as_str().to_string())
 }

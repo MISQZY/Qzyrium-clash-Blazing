@@ -1,5 +1,8 @@
 use crate::theme::mix_hsla;
-use gpui::{Bounds, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, point, px};
+use gpui::{
+    point, px, Bounds, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point,
+    StrokeOptions,
+};
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -273,14 +276,8 @@ pub(super) fn build_rim_arc_paths(
             };
             let a0 = start_rad + (i as f32) * step_angle;
             let a1 = a0 + step_angle * 1.16;
-            let p0 = point(
-                px(cx_pt + band_r * a0.cos()),
-                px(cy_pt + band_r * a0.sin()),
-            );
-            let p1 = point(
-                px(cx_pt + band_r * a1.cos()),
-                px(cy_pt + band_r * a1.sin()),
-            );
+            let p0 = point(px(cx_pt + band_r * a0.cos()), px(cy_pt + band_r * a0.sin()));
+            let p1 = point(px(cx_pt + band_r * a1.cos()), px(cy_pt + band_r * a1.sin()));
             let mut pb = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
                 line_width: stroke_w_fn(bell),
                 line_cap: LineCap::Round,
@@ -298,34 +295,22 @@ pub(super) fn build_rim_arc_paths(
     if bloom_alpha > 0.02 {
         let bloom_r = (arc_radius - (d * 0.015).max(0.8)).max(1.0);
         let bloom_w = (d * 0.072).max(3.2);
-        push_band(
-            &mut paths,
-            bloom_steps,
-            bloom_r,
-            &|_| bloom_w,
-            &|bell| {
-                if bell * bloom_alpha < 0.04 {
-                    None
-                } else {
-                    Some(arc_color.opacity((bell * bloom_alpha * 0.18).min(1.0)))
-                }
-            },
-        );
+        push_band(&mut paths, bloom_steps, bloom_r, &|_| bloom_w, &|bell| {
+            if bell * bloom_alpha < 0.04 {
+                None
+            } else {
+                Some(arc_color.opacity((bell * bloom_alpha * 0.18).min(1.0)))
+            }
+        });
 
         let mid_w = (d * 0.036).max(2.0);
-        push_band(
-            &mut paths,
-            mid_steps,
-            arc_radius,
-            &|_| mid_w,
-            &|bell| {
-                if bell * bloom_alpha < 0.04 {
-                    None
-                } else {
-                    Some(arc_color.opacity((bell * bloom_alpha * 0.48).min(1.0)))
-                }
-            },
-        );
+        push_band(&mut paths, mid_steps, arc_radius, &|_| mid_w, &|bell| {
+            if bell * bloom_alpha < 0.04 {
+                None
+            } else {
+                Some(arc_color.opacity((bell * bloom_alpha * 0.48).min(1.0)))
+            }
+        });
     }
 
     let white_mix = (if is_dark { 0.52 } else { 0.30 } + white_mix_boost).min(0.82);
@@ -407,4 +392,3 @@ pub(super) fn build_power_glyph_paths(
     push_glyph(icon_sw, icon_color);
     paths
 }
-

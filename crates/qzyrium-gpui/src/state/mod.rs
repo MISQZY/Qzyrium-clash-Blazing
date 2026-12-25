@@ -365,11 +365,7 @@ impl AppState {
             visual_rules_version: 0,
             visual_base_rules: Vec::new(),
             visual_rules_initial_fingerprint: 0,
-            rule_editor_targets: Arc::new(vec![
-                "DIRECT".into(),
-                "REJECT".into(),
-                "PROXY".into(),
-            ]),
+            rule_editor_targets: Arc::new(vec!["DIRECT".into(), "REJECT".into(), "PROXY".into()]),
             rule_editor_dirty: false,
             rule_editor_saving: false,
             rule_editor_session_gen: 0,

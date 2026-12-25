@@ -47,10 +47,12 @@ pub fn redact_diagnostic_text(input: &str) -> String {
     static RE_IPV4: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static RE_IPV6: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 
-    let re_url_query = RE_URL_QUERY
-        .get_or_init(|| regex::Regex::new(r"https?://[^\s\x22'<>]+(?:\?[^\s\x22'<>]+|/[^\s\x22'<>]{16,})").unwrap());
-    let re_url_userinfo = RE_URL_USERINFO
-        .get_or_init(|| regex::Regex::new(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@\x22'<>]+@").unwrap());
+    let re_url_query = RE_URL_QUERY.get_or_init(|| {
+        regex::Regex::new(r"https?://[^\s\x22'<>]+(?:\?[^\s\x22'<>]+|/[^\s\x22'<>]{16,})").unwrap()
+    });
+    let re_url_userinfo = RE_URL_USERINFO.get_or_init(|| {
+        regex::Regex::new(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@\x22'<>]+@").unwrap()
+    });
     let re_proxy_uri = RE_PROXY_URI.get_or_init(|| {
         regex::Regex::new(r"(?i)\b(?:vless|vmess|trojan|ss|ssr|hysteria2|hysteria|hy2|tuic|wireguard|wg|socks5|socks|snell)://[^\s\x22'<>]+").unwrap()
     });
@@ -159,7 +161,13 @@ fn write_redacted_log_entry_with_limit<W: Write + std::io::Seek>(
     for l in &logs[start_idx..] {
         use std::fmt::Write as _;
         line.clear();
-        let _ = writeln!(line, "[{}] [{}] {}", l.time, l.log_type.to_uppercase(), l.payload);
+        let _ = writeln!(
+            line,
+            "[{}] [{}] {}",
+            l.time,
+            l.log_type.to_uppercase(),
+            l.payload
+        );
         let redacted = redact_diagnostic_text(&line);
         zip.write_all(redacted.as_bytes())?;
     }
@@ -199,10 +207,7 @@ fn redact_dns_value(val: &Value) -> Value {
 fn redact_diagnostic_settings(settings: &Value) -> Value {
     let mut redacted = settings.clone();
     if let Some(root) = redacted.as_object_mut() {
-        if let Some(sel) = root
-            .get("selectedGroupProxies")
-            .and_then(|v| v.as_object())
-        {
+        if let Some(sel) = root.get("selectedGroupProxies").and_then(|v| v.as_object()) {
             if !sel.is_empty() {
                 root.insert(
                     "selectedGroupProxies".to_string(),
@@ -210,10 +215,7 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
                 );
             }
         }
-        if let Some(targets) = root
-            .get("serviceCheckTargets")
-            .and_then(|v| v.as_array())
-        {
+        if let Some(targets) = root.get("serviceCheckTargets").and_then(|v| v.as_array()) {
             if !targets.is_empty() {
                 root.insert(
                     "serviceCheckTargets".to_string(),
@@ -245,10 +247,7 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
         {
             g.insert("delayTestUrl".to_string(), json!("[REDACTED]"));
         }
-        if let Some(targets) = g
-            .get("serviceCheckTargets")
-            .and_then(|v| v.as_array())
-        {
+        if let Some(targets) = g.get("serviceCheckTargets").and_then(|v| v.as_array()) {
             if !targets.is_empty() {
                 g.insert(
                     "serviceCheckTargets".to_string(),
@@ -548,10 +547,19 @@ mod tests {
             "abc12345",
             "xyz987",
         ] {
-            assert!(!out.contains(leaked), "redacted text leaked {leaked}: {out}");
+            assert!(
+                !out.contains(leaked),
+                "redacted text leaked {leaked}: {out}"
+            );
         }
-        assert!(out.contains("[12:00:00]"), "timestamp should be preserved: {out}");
-        assert!(out.contains("::1"), "loopback ::1 should be preserved: {out}");
+        assert!(
+            out.contains("[12:00:00]"),
+            "timestamp should be preserved: {out}"
+        );
+        assert!(
+            out.contains("::1"),
+            "loopback ::1 should be preserved: {out}"
+        );
     }
 
     #[test]
@@ -617,7 +625,10 @@ proxies:
             "my-secret-pw",
             "obfs123",
         ] {
-            assert!(!redacted.contains(leaked), "YAML preview leaked {leaked}: {redacted}");
+            assert!(
+                !redacted.contains(leaked),
+                "YAML preview leaked {leaked}: {redacted}"
+            );
         }
         assert!(redacted.contains("mixed-port: 7895"));
         assert!(redacted.contains("secret: \"[REDACTED]\""));

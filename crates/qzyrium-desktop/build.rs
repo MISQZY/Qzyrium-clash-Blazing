@@ -15,7 +15,8 @@ fn main() {
     res.set("OriginalFilename", "Qzyrium - Clash (Blaze).exe");
     res.set("ProductVersion", pkg_ver);
     res.set("FileVersion", pkg_ver);
-    res.compile().expect("Failed to embed Windows application resources");
+    res.compile()
+        .expect("Failed to embed Windows application resources");
 }
 
 #[cfg(not(windows))]

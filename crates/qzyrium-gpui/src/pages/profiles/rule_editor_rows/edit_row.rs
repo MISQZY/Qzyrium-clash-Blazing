@@ -1,14 +1,14 @@
 use super::RuleRowContext;
-use crate::components::form::{SelectConfig, compact_checkbox_chip, emoji_select, plain_select};
 use crate::components::app_tooltip;
+use crate::components::form::{compact_checkbox_chip, emoji_select, plain_select, SelectConfig};
 use gpui::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, AnyElement, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::Input;
+use gpui_component::StyledExt;
 use qzyrium_core::rule_editor::{
-    RULE_DEFINITIONS, VisualRuleItem, supports_no_resolve, supports_src,
+    supports_no_resolve, supports_src, VisualRuleItem, RULE_DEFINITIONS,
 };
 
 pub(super) fn render_inline_edit_row(

@@ -108,11 +108,23 @@ impl LogRuntimeConfig {
             app_enabled: g["appLogEnabled"].as_bool().unwrap_or(true),
             app_max_mb: g["appLogMaxSizeMb"].as_u64().unwrap_or(10).clamp(1, 512),
             app_archives: g["appLogArchives"].as_u64().unwrap_or(20).clamp(1, 50) as usize,
-            app_retention_days: g["appLogRetentionDays"].as_u64().unwrap_or(30).clamp(1, 365),
+            app_retention_days: g["appLogRetentionDays"]
+                .as_u64()
+                .unwrap_or(30)
+                .clamp(1, 365),
             conn_enabled: g["connectionLogEnabled"].as_bool().unwrap_or(true),
-            conn_max_mb: g["connectionLogMaxSizeMb"].as_u64().unwrap_or(10).clamp(1, 512),
-            conn_archives: g["connectionLogArchives"].as_u64().unwrap_or(20).clamp(1, 50) as usize,
-            conn_retention_days: g["connectionLogRetentionDays"].as_u64().unwrap_or(30).clamp(1, 365),
+            conn_max_mb: g["connectionLogMaxSizeMb"]
+                .as_u64()
+                .unwrap_or(10)
+                .clamp(1, 512),
+            conn_archives: g["connectionLogArchives"]
+                .as_u64()
+                .unwrap_or(20)
+                .clamp(1, 50) as usize,
+            conn_retention_days: g["connectionLogRetentionDays"]
+                .as_u64()
+                .unwrap_or(30)
+                .clamp(1, 365),
             mihomo_log_level,
         }
     }
@@ -378,5 +390,10 @@ pub(crate) fn spawn_log_pipelines(
         log_tx.clone(),
     );
     #[cfg(not(windows))]
-    let _ = (api_client, using_service, core_epoch_rx, service_logs_active_rx);
+    let _ = (
+        api_client,
+        using_service,
+        core_epoch_rx,
+        service_logs_active_rx,
+    );
 }

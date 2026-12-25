@@ -90,13 +90,7 @@ pub struct TrafficAccounting {
 }
 
 /// Built-in Mihomo/Clash outbound names.
-pub const BUILTIN_OUTBOUNDS: &[&str] = &[
-    "DIRECT",
-    "REJECT",
-    "REJECT-DROP",
-    "PASS",
-    "COMPATIBLE",
-];
+pub const BUILTIN_OUTBOUNDS: &[&str] = &["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"];
 
 /// Returns `true` if `name` matches a built-in Mihomo outbound (case-insensitively).
 pub fn is_builtin_outbound(name: &str) -> bool {
@@ -481,7 +475,11 @@ pub struct ProfileItem {
     pub custom_ua: Option<String>,
     #[serde(default, alias = "profileLogo")]
     pub logo: Option<String>,
-    #[serde(default, alias = "profileBackground", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "profileBackground",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub background: Option<String>,
     #[serde(default)]
     pub announce: Option<String>,
@@ -731,7 +729,10 @@ mod accounting_tests {
             chains: Some(vpn_chain.clone()),
             rule: Some("MATCH".into()),
         }]);
-        assert_eq!((acc.total_up, acc.total_down, acc.vpn_up, acc.vpn_down), (100, 200, 100, 200));
+        assert_eq!(
+            (acc.total_up, acc.total_down, acc.vpn_up, acc.vpn_down),
+            (100, 200, 100, 200)
+        );
 
         // Disappear
         acc.update_from_usage(&[]);
@@ -745,6 +746,9 @@ mod accounting_tests {
             chains: Some(vpn_chain),
             rule: Some("MATCH".into()),
         }]);
-        assert_eq!((acc.total_up, acc.total_down, acc.vpn_up, acc.vpn_down), (130, 240, 130, 240));
+        assert_eq!(
+            (acc.total_up, acc.total_down, acc.vpn_up, acc.vpn_down),
+            (130, 240, 130, 240)
+        );
     }
 }

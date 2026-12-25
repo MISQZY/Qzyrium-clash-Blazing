@@ -1,8 +1,8 @@
 //! 5-section ConnectionDetailsDialog with copy actions.
 
-use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
+use super::traffic_value::{render_traffic_value, TrafficDirection, TrafficPulse};
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+    dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header, DialogBtnTone,
 };
 use crate::components::process_icon::process_icon;
 use crate::components::{copy_with_feedback, lucide_icon, modal_backdrop};
@@ -11,11 +11,11 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::ConnectionItem;
 
 #[allow(clippy::too_many_arguments)]
@@ -282,7 +282,11 @@ pub(super) fn render_connection_details_dialog(
                     .child(render_section(
                         cx.t("connections", "destination"),
                         vec![
-                            (cx.t("connections", "host"), conn.host.clone(), "host".into()),
+                            (
+                                cx.t("connections", "host"),
+                                conn.host.clone(),
+                                "host".into(),
+                            ),
                             (
                                 cx.t("connections", "sniffHost"),
                                 conn.sniff_host.clone(),
@@ -359,7 +363,11 @@ pub(super) fn render_connection_details_dialog(
                     .child(render_section(
                         cx.t("connections", "route"),
                         vec![
-                            (cx.t("connections", "rule"), conn.rule.clone(), "rule".into()),
+                            (
+                                cx.t("connections", "rule"),
+                                conn.rule.clone(),
+                                "rule".into(),
+                            ),
                             (
                                 cx.t("connections", "rulePayload"),
                                 conn.rule_payload.clone(),

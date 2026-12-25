@@ -5,11 +5,11 @@
 //! (`1 - cos(θ)` cylindrical projection), bunch slightly toward center, and fade into depth —
 //! zero separate overlays, zero double borders, and zero layout jitter.
 
-use super::group_section::{GROUP_HEADER_HEIGHT, ProxyListRow};
+use super::group_section::{ProxyListRow, GROUP_HEADER_HEIGHT};
 use gpui::{
-    Bounds, Hsla, InteractiveElement, IntoElement, ListOffset, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Size, Styled,
-    canvas, div, fill, point, px, size,
+    canvas, div, fill, point, px, size, Bounds, Hsla, InteractiveElement, IntoElement, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Size, Styled,
 };
 use gpui_component::scroll::ScrollbarHandle;
 use std::cell::{Cell, Ref, RefCell};
@@ -402,7 +402,8 @@ pub(super) fn render_loop_scrollbar(
                         h_down.start_drag();
 
                         let local_y = (f32::from(event.position.y) - track_top).clamp(0.0, track_h);
-                        let cur_progress = (-f32::from(h_down.offset().y) / total_h).rem_euclid(1.0);
+                        let cur_progress =
+                            (-f32::from(h_down.offset().y) / total_h).rem_euclid(1.0);
                         let cur_start = cur_progress * track_h;
                         let (cur_a, cur_b) =
                             loop_scrollbar_segments(cur_progress, vp_h, total_h, track_h);
@@ -417,8 +418,8 @@ pub(super) fn render_loop_scrollbar(
                         } else {
                             let min_thumb = 48.0_f32.min(track_h * 0.5);
                             let max_thumb = (track_h * 0.85).max(min_thumb);
-                            let thumb_h = (vp_h / (total_h + vp_h) * track_h)
-                                .clamp(min_thumb, max_thumb);
+                            let thumb_h =
+                                (vp_h / (total_h + vp_h) * track_h).clamp(min_thumb, max_thumb);
                             st.drag_grab_y = thumb_h * 0.5;
                             let new_start = (local_y - st.drag_grab_y).rem_euclid(track_h);
                             let target_y = (new_start / track_h) * total_h;
@@ -465,11 +466,11 @@ impl ScrollbarHandle for CarouselScrollbarHandle {
     fn set_offset(&self, offset: Point<Pixels>) {
         let vp_h = f32::from(self.list.viewport_bounds().size.height);
         let current_ix = self.list.logical_scroll_top().item_ix;
-        if let Some(target) = self.metrics.borrow().list_offset_for_position(
-            -f32::from(offset.y),
-            vp_h,
-            current_ix,
-        ) {
+        if let Some(target) =
+            self.metrics
+                .borrow()
+                .list_offset_for_position(-f32::from(offset.y), vp_h, current_ix)
+        {
             self.list.scroll_to(target);
         }
     }
@@ -703,22 +704,23 @@ mod tests {
             assert_eq!(next.item_ix, CENTER_COPY * cycle_len + 7);
             assert_eq!(next.offset_in_item, gpui::px(19.0));
         }
-        assert!(
-            recentered_offset(
-                ListOffset {
-                    item_ix: 0,
-                    offset_in_item: gpui::px(0.0)
-                },
-                0
-            )
-            .is_none()
-        );
+        assert!(recentered_offset(
+            ListOffset {
+                item_ix: 0,
+                offset_in_item: gpui::px(0.0)
+            },
+            0
+        )
+        .is_none());
     }
 
     #[test]
     fn estimate_cycle_height_includes_divider_headers_and_nodes() {
         let rows = sample_rows();
-        let expected = rows.iter().map(|row| exact_row_height(row, false)).sum::<f32>();
+        let expected = rows
+            .iter()
+            .map(|row| exact_row_height(row, false))
+            .sum::<f32>();
         assert!((estimate_cycle_height(&rows) - expected).abs() < 1e-4);
     }
 

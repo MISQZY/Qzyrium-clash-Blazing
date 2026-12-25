@@ -5,8 +5,8 @@
 //! continuous trackpad/touch scrolling untouched.
 
 use gpui::{
-    DispatchPhase, IntoElement, MouseDownEvent, PlatformInput, ScrollDelta, ScrollEvent,
-    ScrollSource, Styled, TouchPhase, Window, canvas, point, px,
+    canvas, point, px, DispatchPhase, IntoElement, MouseDownEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, ScrollSource, Styled, TouchPhase, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -252,7 +252,10 @@ mod tests {
             assert_eq!(sx, 0.0);
             total_y += sy;
             frames += 1;
-            assert!(frames < 40, "expected smooth scroll to settle in < 40 frames");
+            assert!(
+                frames < 40,
+                "expected smooth scroll to settle in < 40 frames"
+            );
         }
         assert!((total_y - (-3.0 * PX_PER_LINE)).abs() < 1e-3);
         assert!(!core.is_active());

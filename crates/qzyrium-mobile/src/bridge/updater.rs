@@ -121,7 +121,10 @@ fn mirror_geo_file(primary_path: &Path, alt_path: &Path) -> std::io::Result<()> 
         .and_then(|n| n.to_str())
         .unwrap_or("geo.mmdb");
     let seq = MIRROR_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{alt_name}.mirror.{}.{seq}.tmp", std::process::id()));
+    let tmp_path = parent.join(format!(
+        ".{alt_name}.mirror.{}.{seq}.tmp",
+        std::process::id()
+    ));
 
     let _ = std::fs::remove_file(&tmp_path);
     // Prefer a zero-copy hard link to a sibling temp file and atomically replace `alt_path`.
@@ -170,18 +173,20 @@ fn download_geo_file_core(
         return Err((is_security_policy_error(&err), err.to_string()));
     }
     let dir = PathBuf::from(dir_trimmed);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| (false, format!("Failed to create destination directory: {e}")))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        (
+            false,
+            format!("Failed to create destination directory: {e}"),
+        )
+    })?;
 
     let primary_path = dir.join(primary_name);
     let mirror_owned = mirror_prefix.to_owned();
     let proxy_owned = normalize_local_proxy_url(fallback_proxy).map_err(|e| (false, e))?;
     let primary_for_task = primary_path.clone();
 
-    let outcome = super::run_blocking_async(
-        Duration::from_secs(180),
-        "Geodata download",
-        async move {
+    let outcome =
+        super::run_blocking_async(Duration::from_secs(180), "Geodata download", async move {
             download_geo_file_with_proxy_detailed(
                 url,
                 &mirror_owned,
@@ -190,9 +195,8 @@ fn download_geo_file_core(
             )
             .await
             .map_err(|e| (is_security_policy_error(&e), e.to_string()))
-        },
-    )
-    .map_err(|msg| (false, msg))??;
+        })
+        .map_err(|msg| (false, msg))??;
 
     // Mirror `country.mmdb` <-> `Country.mmdb` atomically on mobile so both Mihomo and LocalGeoIp
     // see the updated database immediately on case-sensitive filesystems without buffering into RAM.

@@ -259,8 +259,8 @@ impl TraySyncState {
                     )
                 })
                 .collect();
-            let primary_group =
-                tray_popup::primary_selector_group(&s.proxies_ui.groups, s.mode).map(|g| {
+            let primary_group = tray_popup::primary_selector_group(&s.proxies_ui.groups, s.mode)
+                .map(|g| {
                     let nodes: Vec<(String, bool)> =
                         g.all.iter().map(|n| (n.clone(), n == &g.now)).collect();
                     (g.name.clone(), nodes)

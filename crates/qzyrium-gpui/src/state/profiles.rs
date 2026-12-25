@@ -279,8 +279,8 @@ impl AppState {
                 if !is_probable_subscription_url(trimmed) {
                     return;
                 }
-                let (url, name) = parse_clash_deep_link(trimmed)
-                    .unwrap_or_else(|| (trimmed.to_string(), None));
+                let (url, name) =
+                    parse_clash_deep_link(trimmed).unwrap_or_else(|| (trimmed.to_string(), None));
 
                 if self.clipboard_dismissed.contains(&url) {
                     return;
@@ -611,7 +611,10 @@ impl AppState {
         self.spawn_tokio(
             cx,
             move |services| async move {
-                let item = services.profiles.add_profile_with_options(dto, opts).await?;
+                let item = services
+                    .profiles
+                    .add_profile_with_options(dto, opts)
+                    .await?;
                 let active = services.profiles.get_active_profile_id().await;
                 let persisted = if let Some(ref aid) = active {
                     super::settings::write_settings_via_queue(
@@ -678,7 +681,11 @@ impl AppState {
             Activated(String, String, u64, serde_json::Value),
             Failed(anyhow::Error, Option<(u64, serde_json::Value)>),
             ProfileRollbackFailed(anyhow::Error, anyhow::Error),
-            CoreRollbackFailed(anyhow::Error, anyhow::Error, Option<(u64, serde_json::Value)>),
+            CoreRollbackFailed(
+                anyhow::Error,
+                anyhow::Error,
+                Option<(u64, serde_json::Value)>,
+            ),
         }
         self.spawn_tokio(
             cx,
@@ -691,7 +698,10 @@ impl AppState {
                     json!({ "activeProfileId": id }),
                 )
                 .await?;
-                services.profiles.set_active_profile_id(Some(id.clone())).await;
+                services
+                    .profiles
+                    .set_active_profile_id(Some(id.clone()))
+                    .await;
                 if running {
                     if let Err(err) = services.hooks.reload_core().await {
                         services.profiles.set_active_profile_id(previous).await;
@@ -978,7 +988,10 @@ impl AppState {
                     .hooks
                     .validate_profile_yaml(content_c.clone(), custom_rules)
                     .await?;
-                services.profiles.save_profile_content(&id, &content_c).await
+                services
+                    .profiles
+                    .save_profile_content(&id, &content_c)
+                    .await
             },
             move |res, s, cx| {
                 s.profiles_ui.editor_saving = false;

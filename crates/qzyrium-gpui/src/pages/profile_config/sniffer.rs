@@ -1,13 +1,13 @@
 //! Sniffer section loading, patch serialization, and rendering for ProfileConfigPageView.
 
-use super::{ProfileConfigPageView, insert_non_empty_list};
+use super::{insert_non_empty_list, ProfileConfigPageView};
 use crate::components::form::{
     checkbox_chip, join_json_string_list, multiline_field, parse_string_list,
 };
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
-use gpui::{App, Context, Div, ParentElement, Stateful, Styled, Window, div, px};
-use serde_json::{Value, json};
+use gpui::{div, px, App, Context, Div, ParentElement, Stateful, Styled, Window};
+use serde_json::{json, Value};
 
 impl ProfileConfigPageView {
     pub(super) fn load_sniffer_from_kernel(
@@ -47,8 +47,7 @@ impl ProfileConfigPageView {
         self.sniffer_enable != sn["enable"].as_bool().unwrap_or(true)
             || self.sniffer_parse_pure_ip != sn["parse-pure-ip"].as_bool().unwrap_or(true)
             || self.sniffer_override_dest != sn["override-destination"].as_bool().unwrap_or(true)
-            || self.sniffer_force_dns_mapping
-                != sn["force-dns-mapping"].as_bool().unwrap_or(true)
+            || self.sniffer_force_dns_mapping != sn["force-dns-mapping"].as_bool().unwrap_or(true)
             || parse_string_list(&self.sniffer_force_domain_input.read(cx).value())
                 != parse_string_list(&join_json_string_list(&sn["force-domain"]))
             || parse_string_list(&self.sniffer_skip_domain_input.read(cx).value())
@@ -67,10 +66,25 @@ impl ProfileConfigPageView {
                 "override-destination": self.sniffer_override_dest,
                 "force-dns-mapping": self.sniffer_force_dns_mapping,
             });
-            insert_non_empty_list(&mut obj, "force-domain", &self.sniffer_force_domain_input, cx);
+            insert_non_empty_list(
+                &mut obj,
+                "force-domain",
+                &self.sniffer_force_domain_input,
+                cx,
+            );
             insert_non_empty_list(&mut obj, "skip-domain", &self.sniffer_skip_domain_input, cx);
-            insert_non_empty_list(&mut obj, "skip-src-address", &self.sniffer_skip_src_input, cx);
-            insert_non_empty_list(&mut obj, "skip-dst-address", &self.sniffer_skip_dst_input, cx);
+            insert_non_empty_list(
+                &mut obj,
+                "skip-src-address",
+                &self.sniffer_skip_src_input,
+                cx,
+            );
+            insert_non_empty_list(
+                &mut obj,
+                "skip-dst-address",
+                &self.sniffer_skip_dst_input,
+                cx,
+            );
             obj
         } else {
             Value::Null

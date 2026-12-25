@@ -38,10 +38,7 @@ pub fn validate_background_url(raw: &str) -> Result<Url> {
     if trimmed.bytes().any(|b| {
         b <= 0x20
             || b == 0x7F
-            || matches!(
-                b,
-                b'<' | b'>' | b'"' | b'\'' | b'`' | b'\\' | b'{' | b'}'
-            )
+            || matches!(b, b'<' | b'>' | b'"' | b'\'' | b'`' | b'\\' | b'{' | b'}')
     }) {
         return Err(SecurityPolicyError::new(
             "Background URL contains disallowed control or injection characters",
@@ -167,9 +164,10 @@ async fn fetch_background_bytes(initial_url: &Url, proxy_url: Option<&str>) -> R
 #[cfg(feature = "image-sanitize")]
 fn validate_background_content_type(ct: &str) -> Result<()> {
     if !is_allowed_content_type(ct) {
-        return Err(
-            SecurityPolicyError::new(format!("Rejected unsafe background Content-Type: {ct}")).into(),
-        );
+        return Err(SecurityPolicyError::new(format!(
+            "Rejected unsafe background Content-Type: {ct}"
+        ))
+        .into());
     }
     Ok(())
 }
@@ -233,7 +231,11 @@ mod tests {
 
         #[cfg(feature = "image-sanitize")]
         {
-            for ct in ["image/svg+xml", "text/html; charset=utf-8", "application/javascript"] {
+            for ct in [
+                "image/svg+xml",
+                "text/html; charset=utf-8",
+                "application/javascript",
+            ] {
                 let err = validate_background_content_type(ct).unwrap_err();
                 assert!(
                     is_security_policy_error(&err),

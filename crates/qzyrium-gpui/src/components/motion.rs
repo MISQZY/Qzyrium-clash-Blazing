@@ -1,4 +1,4 @@
-use gpui::{Animation, AnimationExt, AnyElement, Div, ElementId, IntoElement, Styled, px};
+use gpui::{px, Animation, AnimationExt, AnyElement, Div, ElementId, IntoElement, Styled};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::time::Duration;
@@ -59,7 +59,7 @@ pub fn reduced_motion() -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::UI::WindowsAndMessaging::{
-            SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
         };
         static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *REDUCED.get_or_init(|| {
@@ -221,12 +221,7 @@ pub fn ease_ui(t: f32) -> f32 {
 
 /// One-shot fade + subtle vertical slide entrance respecting `reduced_motion()`.
 /// Positive `offset_y` slides up from below; negative `offset_y` reveals downward.
-pub fn animate_enter(
-    id: impl Into<ElementId>,
-    offset_y: f32,
-    ms: u64,
-    el: Div,
-) -> AnyElement {
+pub fn animate_enter(id: impl Into<ElementId>, offset_y: f32, ms: u64, el: Div) -> AnyElement {
     if reduced_motion() {
         return el.into_any_element();
     }
@@ -258,5 +253,3 @@ pub fn pulse_alpha(elapsed_secs: f32, period_secs: f32) -> f32 {
     let phase = 1.0 - (elapsed_secs.rem_euclid(period_secs) / half - 1.0).abs();
     0.25 + 0.70 * ease_in_out(phase)
 }
-
-

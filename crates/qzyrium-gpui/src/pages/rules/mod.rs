@@ -5,12 +5,11 @@
 mod matcher_dialog;
 mod split_dialog;
 
-use crate::components::form::{SelectConfig, plain_select};
+use crate::components::form::{plain_select, SelectConfig};
 use crate::components::toolbar::{search_toolbar, toolbar_btn};
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill_el, card_frame, content_viewport_size,
-    copy_with_feedback, empty_state, lucide_icon, page_heading, page_spacing_for,
-    proxy_target_colors, render_emoji_text,
+    app_tooltip, badge_pill_el, card_frame, content_viewport_size, copy_with_feedback, empty_state,
+    lucide_icon, page_heading, page_spacing_for, proxy_target_colors, render_emoji_text, BadgeTone,
 };
 use crate::i18n::ActiveI18n;
 use crate::pages::proxies::render_providers_dialog;
@@ -18,13 +17,13 @@ use crate::state::rules::is_managed_split_rule;
 use crate::state::{AppState, CoreState, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
-    prelude::FluentBuilder as _, px,
+    div, list, prelude::FluentBuilder as _, px, AppContext, Context, Entity, InteractiveElement,
+    IntoElement, ListAlignment, ListState, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Subscription, Window,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::StyledExt;
 use qzyrium_core::rule_editor::{RuleMatchResult, RuleProviderIndex};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -148,12 +147,7 @@ impl Render for RulesPageView {
         let running = s.core_status == CoreState::Running;
         let has_profile = s.active_profile().is_some();
         let type_filter = s.rule_type_filter.clone();
-        let search_q = self
-            .search_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
+        let search_q = self.search_input.read(cx).value().trim().to_lowercase();
         let providers_open = s.proxies_ui.providers_open && !s.proxies_ui.providers_is_proxy;
         let split_open = s.split_tunnel_open;
 
@@ -294,40 +288,43 @@ impl Render for RulesPageView {
                                     cx.t("rules", "splitTunneling"),
                                 )
                                 .when(compact_hdr, |b| b.px(px(9.0)))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let Some(prof) = this.state.read(cx).active_profile().cloned()
-                                    else {
-                                        let msg = cx.t("rules", "selectProfileForApps");
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        let Some(prof) =
+                                            this.state.read(cx).active_profile().cloned()
+                                        else {
+                                            let msg = cx.t("rules", "selectProfileForApps");
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast(msg, ToastKind::Warning, cx);
+                                            });
+                                            return;
+                                        };
+                                        let entries = prof
+                                            .custom_rules
+                                            .iter()
+                                            .filter(|r| is_managed_split_rule(r))
+                                            .map(|r| crate::state::rules::SplitTunnelEntry {
+                                                id: Some(r.id.clone()),
+                                                rule_type: r.rule_type.clone(),
+                                                payload: r.payload.clone(),
+                                                proxy: r.proxy.clone(),
+                                            })
+                                            .collect();
+                                        this.split_profile_id = Some(prof.id.clone());
+                                        this.split_entries = entries;
+                                        this.split_route_idx = 0;
+                                        this.split_app_input
+                                            .update(cx, |inp, cx| inp.set_value("", window, cx));
                                         this.state.update(cx, |s, cx| {
-                                            s.push_toast(msg, ToastKind::Warning, cx);
+                                            s.closing_dialog = None;
+                                            s.split_tunnel_open = true;
+                                            if s.core_status == CoreState::Running {
+                                                s.fetch_connections(cx);
+                                            }
+                                            cx.notify();
                                         });
-                                        return;
-                                    };
-                                    let entries = prof
-                                        .custom_rules
-                                        .iter()
-                                        .filter(|r| is_managed_split_rule(r))
-                                        .map(|r| crate::state::rules::SplitTunnelEntry {
-                                            id: Some(r.id.clone()),
-                                            rule_type: r.rule_type.clone(),
-                                            payload: r.payload.clone(),
-                                            proxy: r.proxy.clone(),
-                                        })
-                                        .collect();
-                                    this.split_profile_id = Some(prof.id.clone());
-                                    this.split_entries = entries;
-                                    this.split_route_idx = 0;
-                                    this.split_app_input
-                                        .update(cx, |inp, cx| inp.set_value("", window, cx));
-                                    this.state.update(cx, |s, cx| {
-                                        s.closing_dialog = None;
-                                        s.split_tunnel_open = true;
-                                        if s.core_status == CoreState::Running {
-                                            s.fetch_connections(cx);
-                                        }
-                                        cx.notify();
-                                    });
-                                })),
+                                    },
+                                )),
                             )
                             .child(
                                 toolbar_btn(
@@ -393,7 +390,11 @@ impl Render for RulesPageView {
                                     .flex_shrink_0()
                                     .px(px(10.0))
                                     .whitespace_nowrap()
-                                    .child(if cx.locale().starts_with("ru") { "№" } else { "#" }),
+                                    .child(if cx.locale().starts_with("ru") {
+                                        "№"
+                                    } else {
+                                        "#"
+                                    }),
                             )
                             .child(
                                 div()
@@ -445,13 +446,10 @@ impl Render for RulesPageView {
                                         .cursor_pointer()
                                         .hover(move |st| st.bg(p.primary.opacity(0.9)))
                                         .on_click(move |_, _, cx| {
-                                            st_start.update(cx, |s, cx| s.request_toggle_kernel(cx));
+                                            st_start
+                                                .update(cx, |s, cx| s.request_toggle_kernel(cx));
                                         })
-                                        .child(lucide_icon(
-                                            "power",
-                                            px(13.0),
-                                            p.primary_foreground,
-                                        ))
+                                        .child(lucide_icon("power", px(13.0), p.primary_foreground))
                                         .child(cx.t("dashboard", "startCore"))
                                         .into_any_element()
                                 });
@@ -499,7 +497,9 @@ impl Render for RulesPageView {
                                                     .py(px(12.0))
                                                     .line_height(px(16.0))
                                                     .border_b_1()
-                                                    .border_color(crate::components::divider_color(&p_c))
+                                                    .border_color(crate::components::divider_color(
+                                                        &p_c,
+                                                    ))
                                                     .when(is_highlighted, |r| {
                                                         r.bg(crate::theme::mix_hsla(
                                                             p_c.primary,
@@ -513,7 +513,9 @@ impl Render for RulesPageView {
                                                     .flex()
                                                     .items_center()
                                                     .hover(move |st| {
-                                                        st.bg(crate::components::ghost_hover_bg(&p_h))
+                                                        st.bg(crate::components::ghost_hover_bg(
+                                                            &p_h,
+                                                        ))
                                                     })
                                                     .when(is_highlighted, |r| {
                                                         r.child(
@@ -600,10 +602,8 @@ impl Render for RulesPageView {
                                                             })
                                                             .on_click(move |_, _, cx| {
                                                                 if !payload_copy.is_empty() {
-                                                                    let copied_lbl = cx.t(
-                                                                        "connections",
-                                                                        "copied",
-                                                                    );
+                                                                    let copied_lbl = cx
+                                                                        .t("connections", "copied");
                                                                     copy_with_feedback(
                                                                         &st_copy,
                                                                         rule_copy_key_c.clone(),
@@ -618,11 +618,13 @@ impl Render for RulesPageView {
                                                                     .min_w(px(0.0))
                                                                     .truncate()
                                                                     .font_family(mono.clone())
-                                                                    .child(if r.payload.is_empty() {
-                                                                        "—".to_string()
-                                                                    } else {
-                                                                        r.payload.clone()
-                                                                    }),
+                                                                    .child(
+                                                                        if r.payload.is_empty() {
+                                                                            "—".to_string()
+                                                                        } else {
+                                                                            r.payload.clone()
+                                                                        },
+                                                                    ),
                                                             )
                                                             .when(!r.payload.is_empty(), |el| {
                                                                 el.child(

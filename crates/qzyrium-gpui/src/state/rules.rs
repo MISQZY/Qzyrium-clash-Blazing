@@ -4,9 +4,8 @@ use super::{AppState, CoreState, NavTab, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::rule_editor::{
-    VisualRuleItem, merge_rule_overrides, normalize_moved_flags,
-    parse_profile_rules_and_targets_from_yaml, to_custom_rules, validate_rule_payload,
-    validate_rule_proxy,
+    merge_rule_overrides, normalize_moved_flags, parse_profile_rules_and_targets_from_yaml,
+    to_custom_rules, validate_rule_payload, validate_rule_proxy, VisualRuleItem,
 };
 use qzyrium_core::{CustomRuleItem, ProfileItem};
 use std::sync::Arc;
@@ -202,8 +201,7 @@ impl AppState {
                         let updated_rules = updated.custom_rules.clone();
                         s.upsert_profile_item(updated);
                         if same_editor_open {
-                            let merged =
-                                merge_rule_overrides(&s.visual_base_rules, &updated_rules);
+                            let merged = merge_rule_overrides(&s.visual_base_rules, &updated_rules);
                             let persisted_fp = Self::visual_rules_fingerprint(&merged);
                             let draft_unchanged =
                                 Self::visual_rules_fingerprint(&s.visual_rules) == saved_fp;
@@ -348,7 +346,8 @@ impl AppState {
             cx,
             move |services| async move {
                 use std::collections::{HashMap, HashSet};
-                if let Some(existing_prof) = services.profiles.get_profile_by_id(&profile_id).await {
+                if let Some(existing_prof) = services.profiles.get_profile_by_id(&profile_id).await
+                {
                     let managed: HashMap<&str, &qzyrium_core::CustomRuleItem> = existing_prof
                         .custom_rules
                         .iter()

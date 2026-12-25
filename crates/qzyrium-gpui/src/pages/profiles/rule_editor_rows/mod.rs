@@ -3,16 +3,16 @@ mod normal_row;
 
 use super::{DraggedRule, ProfilesPageView};
 use crate::components::{
-    BadgeTone, badge_pill, badge_pill_el, lucide_icon, proxy_target_colors, render_emoji_text,
+    badge_pill, badge_pill_el, lucide_icon, proxy_target_colors, render_emoji_text, BadgeTone,
 };
 use crate::i18n::{ActiveI18n, I18n};
 use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use edit_row::render_inline_edit_row;
 use gpui::{
-    AnyElement, App, Context, Div, DragMoveEvent, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    div, list, px,
+    div, list, px, AnyElement, App, Context, Div, DragMoveEvent, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    WeakEntity, Window,
 };
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement as _;
@@ -114,11 +114,7 @@ fn render_closing_rule_row(
                 .py(px(6.0 + 4.0 * t))
                 .rounded(px(8.0))
                 .border_1()
-                .border_color(crate::theme::mix_hsla(
-                    p_c.primary,
-                    0.65 * t,
-                    p_c.border,
-                ))
+                .border_color(crate::theme::mix_hsla(p_c.primary, 0.65 * t, p_c.border))
                 .bg(crate::theme::mix_hsla(
                     p_c.primary,
                     0.06 * t,

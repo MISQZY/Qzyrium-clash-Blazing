@@ -1,10 +1,8 @@
 use crate::components::{info_tooltip_icon, lucide_icon};
 use crate::theme::QzyriumPalette;
-use gpui::{
-    Div, Entity, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px,
-};
-use gpui_component::StyledExt as _;
+use gpui::{div, prelude::FluentBuilder as _, px, Div, Entity, IntoElement, ParentElement, Styled};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::StyledExt as _;
 
 fn help_tooltip_id(prefix: &str, title: &str, desc: &str) -> gpui::SharedString {
     use std::hash::{Hash as _, Hasher as _};
@@ -109,7 +107,11 @@ pub fn settings_input(input: &Entity<InputState>) -> Input {
 }
 
 /// Labeled single-line form input block.
-pub fn field_block(p: &QzyriumPalette, label: String, input: &Entity<InputState>) -> impl IntoElement {
+pub fn field_block(
+    p: &QzyriumPalette,
+    label: String,
+    input: &Entity<InputState>,
+) -> impl IntoElement {
     div()
         .min_w(px(0.0))
         .flex()
@@ -131,7 +133,10 @@ pub fn setting_input_row(
         p,
         title,
         desc,
-        div().w(px(width_px)).max_w_full().child(settings_input(input)),
+        div()
+            .w(px(width_px))
+            .max_w_full()
+            .child(settings_input(input)),
     )
 }
 

@@ -1,30 +1,26 @@
 //! Grouped process rows and flat connection rows rendering for the Connections page.
 
+use super::traffic_value::{render_traffic_value, TrafficDirection, TrafficPulse};
 use super::ConnectionsPageView;
-use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
 use crate::components::process_icon::process_icon;
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, badge_pill_el, copy_with_feedback, hover_reveal_spring,
-    lucide_icon, proxy_target_colors, render_emoji_text,
+    app_tooltip, badge_pill, badge_pill_el, copy_with_feedback, hover_reveal_spring, lucide_icon,
+    proxy_target_colors, render_emoji_text, BadgeTone,
 };
 use crate::format::format_elapsed_since_rfc3339_locale;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Div, Entity, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
+    div, prelude::FluentBuilder as _, px, svg, App, Div, Entity, InteractiveElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled,
 };
 use gpui_component::StyledExt;
 use qzyrium_core::ConnectionItem;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-fn wrap_row_actions_spring(
-    row_key: &str,
-    is_hovered: bool,
-    inner: gpui::Div,
-) -> gpui::AnyElement {
+fn wrap_row_actions_spring(row_key: &str, is_hovered: bool, inner: gpui::Div) -> gpui::AnyElement {
     hover_reveal_spring(
         SharedString::from(format!("conn-act-spring-{row_key}")),
         52.0,
@@ -47,7 +43,12 @@ fn process_icon_slot(
         .flex()
         .items_center()
         .justify_center()
-        .child(process_icon(proc_path, proc_name, icon_px, p.muted_foreground))
+        .child(process_icon(
+            proc_path,
+            proc_name,
+            icon_px,
+            p.muted_foreground,
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -630,10 +631,9 @@ pub(super) fn render_flat_connection_row(
                                                 .flex_shrink_0()
                                                 .when(host_copied, |ic| ic.opacity(1.0))
                                                 .when(!host_copied, |ic| {
-                                                    ic.opacity(0.0).group_hover(
-                                                        "conn-host",
-                                                        |st| st.opacity(0.8),
-                                                    )
+                                                    ic.opacity(0.0).group_hover("conn-host", |st| {
+                                                        st.opacity(0.8)
+                                                    })
                                                 })
                                                 .child(lucide_icon(
                                                     if host_copied { "check" } else { "copy" },

@@ -39,7 +39,10 @@ mod tests {
             "Не удалось создать задачу автозапуска с правами администратора: ОШИБКА: Отказано в доступе."
         );
         assert_eq!(
-            localize_error_message("Configured port is already in use by another application: bind: 7890", &ru),
+            localize_error_message(
+                "Configured port is already in use by another application: bind: 7890",
+                &ru
+            ),
             "Указанный порт уже используется другим приложением: bind: 7890"
         );
         assert_eq!(

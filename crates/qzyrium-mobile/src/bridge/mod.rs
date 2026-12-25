@@ -15,15 +15,14 @@ pub use config::{
     bridge_build_config, bridge_build_config_with_settings,
     bridge_build_config_with_settings_result, bridge_classify_service_check,
     bridge_convert_subscription, bridge_convert_subscription_with_options,
-    bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
-    bridge_parse_subscription_metadata, bridge_run_service_checks,
-    bridge_run_service_checks_result, bridge_sanitize_settings_json,
+    bridge_parse_clash_deep_link, bridge_parse_offline_proxies, bridge_parse_subscription_metadata,
+    bridge_run_service_checks, bridge_run_service_checks_result, bridge_sanitize_settings_json,
     bridge_service_check_presets, checked_ports,
 };
 pub use globe::bridge_resolve_globe_locations;
 pub use remote::{
-    bridge_download_and_sanitize_background, bridge_fetch_direct_origin,
-    bridge_fetch_profile_logo, bridge_fetch_subscription, bridge_fetch_subscription_with_options,
+    bridge_download_and_sanitize_background, bridge_fetch_direct_origin, bridge_fetch_profile_logo,
+    bridge_fetch_subscription, bridge_fetch_subscription_with_options,
 };
 pub use rules::{
     bridge_collect_proxy_groups_from_yaml, bridge_merge_rule_overrides,
@@ -86,8 +85,7 @@ where
     }
 }
 
-pub(super) const SERIALIZATION_ERROR_JSON: &str =
-    r#"{"ok":false,"error":"Serialization failed"}"#;
+pub(super) const SERIALIZATION_ERROR_JSON: &str = r#"{"ok":false,"error":"Serialization failed"}"#;
 
 pub(crate) fn ok_json(field: &str, value: Value) -> String {
     serde_json::to_string(&json!({
@@ -281,11 +279,15 @@ mod tests {
             "[TCP] 127.0.0.1:52341(app) --> example.com:443 match RuleSet(ai) using PROXY[DE-1]"
         );
         let parts = parsed_log["parts"].as_array().unwrap();
-        assert!(parts.iter().any(|p| p["kind"] == "arrow" && p["text"] == "→"));
+        assert!(parts
+            .iter()
+            .any(|p| p["kind"] == "arrow" && p["text"] == "→"));
         assert!(parts
             .iter()
             .any(|p| p["kind"] == "destination" && p["text"] == "example.com:443"));
-        assert!(parts.iter().any(|p| p["kind"] == "node" && p["text"] == "DE-1"));
+        assert!(parts
+            .iter()
+            .any(|p| p["kind"] == "node" && p["text"] == "DE-1"));
 
         let globe_raw = bridge_resolve_globe_locations(
             yaml,
@@ -344,7 +346,10 @@ mod tests {
                 bad_proxy,
             ))
             .unwrap();
-            assert_eq!(bad_upd["ok"], false, "expected proxy rejection for {bad_proxy}");
+            assert_eq!(
+                bad_upd["ok"], false,
+                "expected proxy rejection for {bad_proxy}"
+            );
         }
     }
 
@@ -590,9 +595,11 @@ mod tests {
         assert!(bridge_validate_external_url("https://localhost./secret", false).is_err());
         assert!(bridge_validate_external_url("https://user:pass@example.com/sub", false).is_err());
 
-        let url_ok: Value =
-            serde_json::from_str(&bridge_validate_external_url_result("https://example.com/", false))
-                .unwrap();
+        let url_ok: Value = serde_json::from_str(&bridge_validate_external_url_result(
+            "https://example.com/",
+            false,
+        ))
+        .unwrap();
         assert_eq!(url_ok["ok"], true);
         assert_eq!(url_ok["url"], "https://example.com/");
 
@@ -670,7 +677,8 @@ mod tests {
         // Service check bridge rejects port 0, malformed JSON, and SSRF targets synchronously
         assert!(bridge_run_service_checks(0, "", "[]").is_err());
         assert!(bridge_run_service_checks(7895, "", "not-json").is_err());
-        let ssrf_targets = r#"[{"id":"bad","name":"Bad","url":"https://127.0.0.1/admin","expected":"200"}]"#;
+        let ssrf_targets =
+            r#"[{"id":"bad","name":"Bad","url":"https://127.0.0.1/admin","expected":"200"}]"#;
         let ssrf_res: Value =
             serde_json::from_str(&bridge_run_service_checks_result(7895, "", ssrf_targets))
                 .unwrap();
@@ -684,7 +692,10 @@ mod tests {
         assert_ne!(ru, raw);
         assert!(ru.contains("Профиль"));
         assert_eq!(bridge_localize_core_error(raw, "en"), raw);
-        assert_eq!(bridge_localize_core_error("Custom unknown error", "ru"), "Custom unknown error");
+        assert_eq!(
+            bridge_localize_core_error("Custom unknown error", "ru"),
+            "Custom unknown error"
+        );
     }
 
     #[test]
@@ -697,7 +708,9 @@ mod tests {
         let dark_routes = dark["palette"]["globeRoutes"].as_array().unwrap();
         assert!(dark_routes.len() >= 6 && dark_routes.len() < 12);
         let raw_green = qzyrium_core::themes::palette::globe_route_color(0, true).to_argb_u32();
-        assert!(!dark_routes.iter().any(|v| v.as_u64() == Some(raw_green as u64)));
+        assert!(!dark_routes
+            .iter()
+            .any(|v| v.as_u64() == Some(raw_green as u64)));
 
         let light: Value =
             serde_json::from_str(&bridge_resolve_theme_palette("light", true, "")).unwrap();
@@ -713,26 +726,33 @@ mod tests {
         assert_eq!(sys_dark["palette"]["mode"], "dark");
 
         let template = bridge_sample_theme_template();
-        let custom: Value =
-            serde_json::from_str(&bridge_resolve_theme_palette("arctic-ocean", true, &template))
-                .unwrap();
+        let custom: Value = serde_json::from_str(&bridge_resolve_theme_palette(
+            "arctic-ocean",
+            true,
+            &template,
+        ))
+        .unwrap();
         assert_eq!(custom["ok"], true);
         assert_eq!(custom["palette"]["id"], "arctic-ocean");
         assert_eq!(custom["palette"]["mode"], "dark");
 
         // Invalid custom pack JSON safely falls back to built-in dark palette.
-        let fallback: Value =
-            serde_json::from_str(&bridge_resolve_theme_palette("arctic-ocean", false, "not-json"))
-                .unwrap();
+        let fallback: Value = serde_json::from_str(&bridge_resolve_theme_palette(
+            "arctic-ocean",
+            false,
+            "not-json",
+        ))
+        .unwrap();
         assert_eq!(fallback["ok"], true);
         assert_eq!(fallback["palette"]["id"], "dark");
     }
 
     #[test]
     fn sanitize_settings_json_normalizes_and_validates() {
-        let ok: Value =
-            serde_json::from_str(&bridge_sanitize_settings_json(r#"{"kernel":{"mixedPort":7899}}"#))
-                .unwrap();
+        let ok: Value = serde_json::from_str(&bridge_sanitize_settings_json(
+            r#"{"kernel":{"mixedPort":7899}}"#,
+        ))
+        .unwrap();
         assert_eq!(ok["ok"], true);
         assert_eq!(ok["settings"]["kernel"]["mixedPort"], 7899);
         assert!(ok["settings"]["kernel"]["controllerPort"].is_u64());
@@ -740,7 +760,10 @@ mod tests {
         let bad_json: Value =
             serde_json::from_str(&bridge_sanitize_settings_json("{not-json")).unwrap();
         assert_eq!(bad_json["ok"], false);
-        assert!(bad_json["error"].as_str().unwrap().contains("Invalid settings JSON"));
+        assert!(bad_json["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid settings JSON"));
 
         let bad_mirror: Value = serde_json::from_str(&bridge_sanitize_settings_json(
             r#"{"kernel":{"coreDownloadMirror":"http://127.0.0.1/mirror"}}"#,
@@ -817,14 +840,24 @@ mod tests {
             ("http://example.com/bg.png", "/tmp/qzyrium-bg-test", ""),
             ("https://example.com/bg.svg", "/tmp/qzyrium-bg-test", ""),
             ("https://127.0.0.1/bg.png", "/tmp/qzyrium-bg-test", ""),
-            ("https://example.com/bg.png", "/tmp/qzyrium-bg-test", "http://evil.example:8080"),
-            ("https://example.com/bg.png", "/tmp/qzyrium-bg-test", "http://user:pass@127.0.0.1:7895"),
+            (
+                "https://example.com/bg.png",
+                "/tmp/qzyrium-bg-test",
+                "http://evil.example:8080",
+            ),
+            (
+                "https://example.com/bg.png",
+                "/tmp/qzyrium-bg-test",
+                "http://user:pass@127.0.0.1:7895",
+            ),
         ] {
-            let res: Value = serde_json::from_str(&bridge_download_and_sanitize_background(
-                url, dir, proxy,
-            ))
-            .unwrap();
-            assert_eq!(res["ok"], false, "expected error for bg ({url}, {dir}, {proxy})");
+            let res: Value =
+                serde_json::from_str(&bridge_download_and_sanitize_background(url, dir, proxy))
+                    .unwrap();
+            assert_eq!(
+                res["ok"], false,
+                "expected error for bg ({url}, {dir}, {proxy})"
+            );
         }
     }
 }

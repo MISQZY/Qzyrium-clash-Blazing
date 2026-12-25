@@ -99,10 +99,9 @@ pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
             bail!("Rejected unsafe SVG payload");
         }
     }
-    let re_event = RE_EVENT_HANDLER
-        .get_or_init(|| regex::Regex::new(r"(?i)\b(?:on[a-z]+|src)\s*=").unwrap());
-    let re_href = RE_HREF
-        .get_or_init(|| regex::Regex::new(r"(?i)\b(?:xlink:)?href\s*=").unwrap());
+    let re_event =
+        RE_EVENT_HANDLER.get_or_init(|| regex::Regex::new(r"(?i)\b(?:on[a-z]+|src)\s*=").unwrap());
+    let re_href = RE_HREF.get_or_init(|| regex::Regex::new(r"(?i)\b(?:xlink:)?href\s*=").unwrap());
     if re_event.is_match(&lower) || re_href.is_match(&lower) {
         bail!("Rejected unsafe SVG payload");
     }

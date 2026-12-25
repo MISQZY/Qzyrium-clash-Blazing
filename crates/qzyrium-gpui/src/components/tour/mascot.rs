@@ -1,9 +1,9 @@
 //! Exact vector Cyber-Glitch Cat Mascot (`TourMascot.tsx` 8 poses + theme-adaptive SVG colors).
 
-use crate::theme::{DISPLAY_FONT_FAMILY, QzyriumPalette, default_mono_font_family};
+use crate::theme::{default_mono_font_family, QzyriumPalette, DISPLAY_FONT_FAMILY};
 use gpui::{
-    Hsla, Image, ImageFormat, IntoElement, ObjectFit, ParentElement, Rgba, Styled, StyledImage,
-    div, img, px,
+    div, img, px, Hsla, Image, ImageFormat, IntoElement, ObjectFit, ParentElement, Rgba, Styled,
+    StyledImage,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -232,7 +232,10 @@ fn build_mascot_svg(colors: MascotColors, pose: MascotPose, mascot_name: &str) -
         _ => String::new(),
     };
 
-    let crown = if matches!(pose, MascotPose::Smirk | MascotPose::Cool | MascotPose::Peace) {
+    let crown = if matches!(
+        pose,
+        MascotPose::Smirk | MascotPose::Cool | MascotPose::Peace
+    ) {
         format!(
             r#"<path d="m79 25-2-17 12 10 9-16 8 15 15-9-6 18-20 3z" fill="none" stroke="{cur}" stroke-width="1.8" transform="rotate(-9 99 16)"/>"#
         )
@@ -328,11 +331,7 @@ struct MascotCacheKey {
     name: String,
 }
 
-fn cached_mascot_image(
-    p: &QzyriumPalette,
-    pose: MascotPose,
-    mascot_name: &str,
-) -> Arc<Image> {
+fn cached_mascot_image(p: &QzyriumPalette, pose: MascotPose, mascot_name: &str) -> Arc<Image> {
     static CACHE: OnceLock<Mutex<HashMap<MascotCacheKey, Arc<Image>>>> = OnceLock::new();
     let colors = MascotColors::from_palette(p);
     let key = MascotCacheKey {

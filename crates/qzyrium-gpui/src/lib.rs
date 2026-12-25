@@ -14,9 +14,9 @@ pub mod theme;
 use components::sidebar::tab_icon_name;
 use components::{lucide_icon, render_ambient_glows};
 use gpui::{
-    AnimationExt as _, App, Context, DismissEvent, Entity, FocusHandle, Focusable, Global,
-    IntoElement, KeyBinding, ObjectFit, Render, WeakEntity, Window, WindowId, actions, div, img,
-    prelude::*, px,
+    actions, div, img, prelude::*, px, AnimationExt as _, App, Context, DismissEvent, Entity,
+    FocusHandle, Focusable, Global, IntoElement, KeyBinding, ObjectFit, Render, WeakEntity, Window,
+    WindowId,
 };
 use gpui_component::StyledExt;
 use std::cell::Cell;
@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use assets::{QzyriumAssets, register_fonts};
+pub use assets::{register_fonts, QzyriumAssets};
 pub use i18n::{ActiveI18n, I18n};
 pub use state::{
     AppState, CoreServices, CoreState, DesktopHooks, NavTab, NoopDesktopHooks, SidebarPosition,
@@ -152,7 +152,11 @@ impl QzyriumRootView {
     }
 
     /// Build the page tree with a preloaded state; only the active tab is kept in memory.
-    pub fn from_state(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn from_state(
+        state: Entity<AppState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -202,15 +206,15 @@ impl QzyriumRootView {
     ) -> ActivePage {
         let st = state.clone();
         match tab {
-            NavTab::Dashboard => {
-                ActivePage::Dashboard(cx.new(|cx| components::globe::GlobeView::new(st, window, cx)))
-            }
-            NavTab::Proxies => {
-                ActivePage::Proxies(cx.new(|cx| pages::proxies::ProxiesPageView::new(st, window, cx)))
-            }
-            NavTab::Profiles => {
-                ActivePage::Profiles(cx.new(|cx| pages::profiles::ProfilesPageView::new(st, window, cx)))
-            }
+            NavTab::Dashboard => ActivePage::Dashboard(
+                cx.new(|cx| components::globe::GlobeView::new(st, window, cx)),
+            ),
+            NavTab::Proxies => ActivePage::Proxies(
+                cx.new(|cx| pages::proxies::ProxiesPageView::new(st, window, cx)),
+            ),
+            NavTab::Profiles => ActivePage::Profiles(
+                cx.new(|cx| pages::profiles::ProfilesPageView::new(st, window, cx)),
+            ),
             NavTab::Connections => ActivePage::Connections(
                 cx.new(|cx| pages::connections::ConnectionsPageView::new(st, window, cx)),
             ),
@@ -224,7 +228,9 @@ impl QzyriumRootView {
                 cx.new(|cx| pages::profile_config::ProfileConfigPageView::new(st, window, cx)),
             ),
             NavTab::Settings | NavTab::SysProxy | NavTab::Tun | NavTab::Mihomo => {
-                ActivePage::Settings(cx.new(|cx| pages::settings::SettingsPageView::new(st, window, cx)))
+                ActivePage::Settings(
+                    cx.new(|cx| pages::settings::SettingsPageView::new(st, window, cx)),
+                )
             }
         }
     }
@@ -437,17 +443,13 @@ impl Render for QzyriumRootView {
                     } else {
                         lucide_icon("tabler/files", px(14.), p.muted_foreground).into_any_element()
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .child(components::render_emoji_text(
-                                &profile_label,
-                                &self.state.read(cx).emoji_paths,
-                                13.,
-                            )),
-                    )
+                    .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(
+                        components::render_emoji_text(
+                            &profile_label,
+                            &self.state.read(cx).emoji_paths,
+                            13.,
+                        ),
+                    ))
                     .child({
                         let is_just_updated_active = refresh_id.as_deref().is_some_and(|id| {
                             self.state
@@ -492,21 +494,23 @@ impl Render for QzyriumRootView {
                     }),
             )
             .when(page_modal_open, |hdr| {
-                hdr.child(components::dialog::modal_guard("header-modal-guard", closing))
+                hdr.child(components::dialog::modal_guard(
+                    "header-modal-guard",
+                    closing,
+                ))
             });
 
-        let sidebar_wrapped =
-            div()
-                .relative()
-                .flex_shrink_0()
-                .min_h(px(0.0))
-                .child(sidebar_el)
-                .when(page_modal_open, |sb| {
-                    sb.child(components::dialog::modal_guard(
-                        "sidebar-modal-guard",
-                        closing,
-                    ))
-                });
+        let sidebar_wrapped = div()
+            .relative()
+            .flex_shrink_0()
+            .min_h(px(0.0))
+            .child(sidebar_el)
+            .when(page_modal_open, |sb| {
+                sb.child(components::dialog::modal_guard(
+                    "sidebar-modal-guard",
+                    closing,
+                ))
+            });
 
         let skip_glows = {
             let s = self.state.read(cx);
@@ -536,7 +540,9 @@ impl Render for QzyriumRootView {
             .flex_col()
             .bg(p.background)
             .overflow_hidden()
-            .when(!skip_glows, |el| el.child(render_ambient_glows(p.glow_secondary)))
+            .when(!skip_glows, |el| {
+                el.child(render_ambient_glows(p.glow_secondary))
+            })
             // Pre-decoded in-memory RenderImage layered ABOVE the normal theme background:
             // swaps GPU textures in a single frame with zero async disk decode flicker on launch or blur change.
             .when_some(page_bg, |el, bg_img| {
@@ -544,11 +550,7 @@ impl Render for QzyriumRootView {
                     .absolute()
                     .inset_0()
                     .overflow_hidden()
-                    .child(
-                        img(bg_img)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
+                    .child(img(bg_img).size_full().object_fit(ObjectFit::Cover))
                     .child(
                         div()
                             .absolute()
@@ -558,12 +560,14 @@ impl Render for QzyriumRootView {
                 if components::reduced_motion() {
                     el.child(bg_layer)
                 } else {
-                    el.child(bg_layer.with_animation(
-                        "root-page-bg-fade",
-                        gpui::Animation::new(std::time::Duration::from_millis(180))
-                            .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                        |layer, delta| layer.opacity(delta),
-                    ))
+                    el.child(
+                        bg_layer.with_animation(
+                            "root-page-bg-fade",
+                            gpui::Animation::new(std::time::Duration::from_millis(180))
+                                .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                            |layer, delta| layer.opacity(delta),
+                        ),
+                    )
                 }
             })
             .child(workspace_header)
@@ -708,8 +712,7 @@ impl Render for QzyriumRootView {
 }
 
 pub fn ensure_fonts_registered(cx: &mut App) {
-    static REGISTERED: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
+    static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !REGISTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         register_fonts(cx);
     }

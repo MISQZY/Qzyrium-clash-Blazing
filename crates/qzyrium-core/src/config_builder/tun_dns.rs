@@ -36,7 +36,10 @@ fn is_unsafe_dns_listen(raw: &str, strip_port_53: bool) -> bool {
     if t.is_empty() {
         return true;
     }
-    if let Some(rest) = t.strip_prefix("udp://").or_else(|| t.strip_prefix("tcp://")) {
+    if let Some(rest) = t
+        .strip_prefix("udp://")
+        .or_else(|| t.strip_prefix("tcp://"))
+    {
         t = rest.trim();
     }
     if t.starts_with("0.0.0.0:")
@@ -118,10 +121,7 @@ pub(super) fn apply_sniffer_and_dns(settings: &Json, doc: &mut Json) -> bool {
 
 fn is_catchall_fake_ip_filter(pattern: &str) -> bool {
     let trimmed = pattern.trim();
-    if matches!(
-        trimmed,
-        "*" | "**" | "+" | "+." | "+.*" | "*.*" | "."
-    ) {
+    if matches!(trimmed, "*" | "**" | "+" | "+." | "+.*" | "*.*" | ".") {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -152,10 +152,7 @@ pub(super) fn apply_tun_and_fakeip(
     let trusted_dns_sets_filter_mode = kernel
         .get("dns")
         .and_then(|d| d.as_object())
-        .is_some_and(|d| {
-            d.get("fake-ip-filter-mode")
-                .is_some_and(|v| !v.is_null())
-        });
+        .is_some_and(|d| d.get("fake-ip-filter-mode").is_some_and(|v| !v.is_null()));
 
     if tun_enable {
         let direct_fd = if strict_service_mode {
@@ -226,7 +223,11 @@ pub(super) fn apply_tun_and_fakeip(
             });
         }
         tun_map.insert("enable".to_string(), json!(true));
-        let normalized_stack = match tun["stack"].as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        let normalized_stack = match tun["stack"]
+            .as_str()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
             Some("mixed") => "mixed",
             Some("system") => "system",
             _ => "gvisor",
@@ -298,14 +299,12 @@ pub(super) fn apply_tun_and_fakeip(
             dns_map
                 .entry("default-nameserver".to_string())
                 .or_insert_with(|| json!(["1.1.1.1", "8.8.8.8"]));
-            dns_map
-                .entry("nameserver".to_string())
-                .or_insert_with(|| {
-                    json!([
-                        "https://cloudflare-dns.com/dns-query",
-                        "https://dns.google/dns-query"
-                    ])
-                });
+            dns_map.entry("nameserver".to_string()).or_insert_with(|| {
+                json!([
+                    "https://cloudflare-dns.com/dns-query",
+                    "https://dns.google/dns-query"
+                ])
+            });
             dns_map
                 .entry("proxy-server-nameserver".to_string())
                 .or_insert_with(|| json!(["1.1.1.1", "8.8.8.8"]));
@@ -432,7 +431,11 @@ fn apply_resilient_dns(doc: &mut Json, tun: &Json) {
         .filter(|v: &Vec<String>| !v.is_empty())
         .unwrap_or_else(|| vec![crate::constants::DEFAULT_FALLBACK_DNS.to_string()]);
     if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
-        for key in ["nameserver", "default-nameserver", "proxy-server-nameserver"] {
+        for key in [
+            "nameserver",
+            "default-nameserver",
+            "proxy-server-nameserver",
+        ] {
             let ns = dns_map.entry(key.to_string()).or_insert_with(|| json!([]));
             if let Some(arr) = ns.as_array_mut() {
                 for fb in &fallbacks {
@@ -460,7 +463,8 @@ mod tests {
                 "tun": { "enable": false }
             }
         });
-        let profile = "proxies: []\ndns:\n  enable: true\n  listen: 0.0.0.0:53\nrules:\n  - MATCH,DIRECT\n";
+        let profile =
+            "proxies: []\ndns:\n  enable: true\n  listen: 0.0.0.0:53\nrules:\n  - MATCH,DIRECT\n";
         let rendered = ActiveConfigBuilder::from_settings(settings_no_tun)
             .render(profile)
             .unwrap();
@@ -471,7 +475,13 @@ mod tests {
         );
 
         // Case 2: settings.kernel.dns override explicitly sets wildcard listen
-        for wildcard in ["0.0.0.0:53", "[::]:53", ":1053", "[0:0:0:0:0:0:0:0]:5353", "udp://0.0.0.0:53"] {
+        for wildcard in [
+            "0.0.0.0:53",
+            "[::]:53",
+            ":1053",
+            "[0:0:0:0:0:0:0:0]:5353",
+            "udp://0.0.0.0:53",
+        ] {
             let settings_override = json!({
                 "kernel": {
                     "mixedPort": 7895,
@@ -765,7 +775,10 @@ rules:
             .collect();
         assert!(filters.contains(&"*.internal.example"));
         for bad in ["*", "**", "+.", "*.*", "regexp:.*", "regexp:^.*$"] {
-            assert!(!filters.contains(&bad), "catch-all {bad} should be stripped");
+            assert!(
+                !filters.contains(&bad),
+                "catch-all {bad} should be stripped"
+            );
         }
     }
 

@@ -1,7 +1,7 @@
 //! Modal dialog warning when starting VPN in System Proxy mode instead of TUN mode.
 
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+    dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header, DialogBtnTone,
 };
 use crate::components::form::checkbox_toggle;
 use crate::components::{lucide_icon, root_modal_backdrop};
@@ -9,8 +9,8 @@ use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
-    px,
+    div, px, AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window,
 };
 use gpui_component::StyledExt as _;
 
@@ -63,18 +63,16 @@ pub fn render_sysproxy_tun_warning_dialog(
                 )
                 .into_any_element(),
             ),
-            vec![
-                dialog_action_btn(
-                    &p,
-                    "sysproxy-tun-admin-restart",
-                    cx.t("common", "restartAsAdministrator"),
-                    DialogBtnTone::Primary,
-                    move |_, _, cx| {
-                        st_admin.update(cx, |s, cx| s.restart_as_admin_from_sysproxy_warning(cx));
-                    },
-                )
-                .into_any_element(),
-            ],
+            vec![dialog_action_btn(
+                &p,
+                "sysproxy-tun-admin-restart",
+                cx.t("common", "restartAsAdministrator"),
+                DialogBtnTone::Primary,
+                move |_, _, cx| {
+                    st_admin.update(cx, |s, cx| s.restart_as_admin_from_sysproxy_warning(cx));
+                },
+            )
+            .into_any_element()],
         )
     } else if is_elevated || can_use_tun {
         let st_switch = state_entity.clone();
@@ -91,34 +89,30 @@ pub fn render_sysproxy_tun_warning_dialog(
                 )
                 .into_any_element(),
             ),
-            vec![
-                dialog_action_btn(
-                    &p,
-                    "sysproxy-tun-switch",
-                    cx.t("app", "switchToTunAndConnect"),
-                    DialogBtnTone::Primary,
-                    move |_, _, cx| {
-                        st_switch.update(cx, |s, cx| s.switch_to_tun_and_start(cx));
-                    },
-                )
-                .into_any_element(),
-            ],
+            vec![dialog_action_btn(
+                &p,
+                "sysproxy-tun-switch",
+                cx.t("app", "switchToTunAndConnect"),
+                DialogBtnTone::Primary,
+                move |_, _, cx| {
+                    st_switch.update(cx, |s, cx| s.switch_to_tun_and_start(cx));
+                },
+            )
+            .into_any_element()],
         )
     } else {
         (
             None,
-            vec![
-                dialog_action_btn(
-                    &p,
-                    "sysproxy-tun-continue",
-                    cx.t("app", "continueWithSysProxy"),
-                    DialogBtnTone::Primary,
-                    move |_, _, cx| {
-                        st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
-                    },
-                )
-                .into_any_element(),
-            ],
+            vec![dialog_action_btn(
+                &p,
+                "sysproxy-tun-continue",
+                cx.t("app", "continueWithSysProxy"),
+                DialogBtnTone::Primary,
+                move |_, _, cx| {
+                    st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
+                },
+            )
+            .into_any_element()],
         )
     };
 
@@ -155,18 +149,23 @@ pub fn render_sysproxy_tun_warning_dialog(
                     .child(body),
             )
             .child(
-                div().flex().items_center().pt(px(2.0)).child(checkbox_toggle(
-                    &p,
-                    "sysproxy-tun-dont-show",
-                    dont_show,
-                    dont_show_label,
-                    move |cx| {
-                        st_toggle.update(cx, |s, cx| {
-                            s.sysproxy_tun_warning_dont_show = !s.sysproxy_tun_warning_dont_show;
-                            cx.notify();
-                        });
-                    },
-                )),
+                div()
+                    .flex()
+                    .items_center()
+                    .pt(px(2.0))
+                    .child(checkbox_toggle(
+                        &p,
+                        "sysproxy-tun-dont-show",
+                        dont_show,
+                        dont_show_label,
+                        move |cx| {
+                            st_toggle.update(cx, |s, cx| {
+                                s.sysproxy_tun_warning_dont_show =
+                                    !s.sysproxy_tun_warning_dont_show;
+                                cx.notify();
+                            });
+                        },
+                    )),
             )
             .child(dialog_footer(footer_left, footer_right)),
     )

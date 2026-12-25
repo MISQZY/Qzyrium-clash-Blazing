@@ -9,10 +9,10 @@ mod builtin_ru;
 mod matcher;
 
 use android_extra_ru::try_localize_android_extra_ru;
-use builtin_ru::translate_ru_builtin;
-use matcher::match_error_kind;
 #[cfg(test)]
 use builtin_ru::ru_builtin_template;
+use builtin_ru::translate_ru_builtin;
+use matcher::match_error_kind;
 use serde::Serialize;
 
 /// Returns true when a raw error string indicates missing Administrator/elevation privileges.
@@ -222,7 +222,9 @@ mod tests {
             })
         );
         assert_eq!(
-            match_error_spec("Configured port is already in use by another application: bind: 7890"),
+            match_error_spec(
+                "Configured port is already in use by another application: bind: 7890"
+            ),
             Some(ErrorSpec {
                 namespace: "app",
                 key: "errPortInUse",

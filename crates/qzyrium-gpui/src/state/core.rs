@@ -3,11 +3,11 @@
 use super::{AppState, CoreState, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::{Context, Window};
-use qzyrium_core::updater::{AppReleaseTarget, fetch_whats_new_releases_since};
+use qzyrium_core::updater::{fetch_whats_new_releases_since, AppReleaseTarget};
 use qzyrium_core::{
-    LogMessage, LogSource, TrafficSample, VpnMode, VpnStatusKind, resolve_vpn_status,
+    resolve_vpn_status, LogMessage, LogSource, TrafficSample, VpnMode, VpnStatusKind,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -74,7 +74,10 @@ impl AppState {
                 } else {
                     profs.first().map(|p| p.id.clone())
                 };
-                services.profiles.set_active_profile_id(active.clone()).await;
+                services
+                    .profiles
+                    .set_active_profile_id(active.clone())
+                    .await;
                 let reconciled_settings = if active != saved_aid {
                     super::settings::write_settings_via_queue(
                         &write_tx,
@@ -107,14 +110,14 @@ impl AppState {
                 state.reload_custom_localizations();
                 // Do not overwrite settings that were already applied by app_wiring or edited by the user
                 // while initialization was in flight.
-                let effective_settings =
-                    if state.settings_applied_gen == 0 && state.settings_mutation_gen == start_mutation_gen
-                    {
-                        state.apply_settings_snapshot(&settings, appearance, cx);
-                        settings
-                    } else {
-                        state.settings.clone()
-                    };
+                let effective_settings = if state.settings_applied_gen == 0
+                    && state.settings_mutation_gen == start_mutation_gen
+                {
+                    state.apply_settings_snapshot(&settings, appearance, cx);
+                    settings
+                } else {
+                    state.settings.clone()
+                };
                 if let Some((seq, val)) = reconciled {
                     state.apply_persisted_settings(seq, val);
                 }
@@ -231,7 +234,11 @@ impl AppState {
                         s.push_rich_toast(
                             Some(title),
                             body,
-                            if detail.is_empty() { None } else { Some(detail) },
+                            if detail.is_empty() {
+                                None
+                            } else {
+                                Some(detail)
+                            },
                             false,
                             ToastKind::Error,
                             cx,
@@ -333,11 +340,16 @@ impl AppState {
                 .as_u64()
                 .unwrap_or(5)
                 .clamp(1, 60);
-            self.spawn_after(cx, std::time::Duration::from_secs(delay_secs), move |s, cx| {
-                if s.session_gen == session_gen && s.core_status == CoreState::Error && !s.busy {
-                    s.restart_kernel(cx);
-                }
-            });
+            self.spawn_after(
+                cx,
+                std::time::Duration::from_secs(delay_secs),
+                move |s, cx| {
+                    if s.session_gen == session_gen && s.core_status == CoreState::Error && !s.busy
+                    {
+                        s.restart_kernel(cx);
+                    }
+                },
+            );
         }
     }
 
@@ -393,10 +405,7 @@ impl AppState {
     fn persist_hide_sysproxy_tun_warning_if_checked(&mut self, cx: &mut Context<Self>) {
         if self.sysproxy_tun_warning_dont_show {
             self.settings["general"]["hideSysProxyTunWarning"] = json!(true);
-            self.save_settings_patch(
-                json!({ "general": { "hideSysProxyTunWarning": true } }),
-                cx,
-            );
+            self.save_settings_patch(json!({ "general": { "hideSysProxyTunWarning": true } }), cx);
         }
     }
 
@@ -567,11 +576,7 @@ impl AppState {
                         }
                     }
                 } else {
-                    services
-                        .hooks
-                        .stop_core()
-                        .await
-                        .map(|()| Ok((None, None)))
+                    services.hooks.stop_core().await.map(|()| Ok((None, None)))
                 }
             },
             move |res, s, cx| {
@@ -581,9 +586,8 @@ impl AppState {
                         if starting {
                             if let Some((seq, val)) = persisted {
                                 s.apply_persisted_settings(seq, val);
-                                s.sys_proxy_enabled = s.settings["sysProxy"]["enable"]
-                                    .as_bool()
-                                    .unwrap_or(false);
+                                s.sys_proxy_enabled =
+                                    s.settings["sysProxy"]["enable"].as_bool().unwrap_or(false);
                             } else if let Some(err) = persist_err {
                                 let localized = Self::localize_error(&anyhow::anyhow!(err), cx);
                                 s.push_toast(localized, ToastKind::Warning, cx);
@@ -687,7 +691,11 @@ impl AppState {
         }
         if self.core_status != CoreState::Running {
             if confirm {
-                self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                self.push_toast(
+                    cx.t("networksettings", "changesSaved"),
+                    ToastKind::Success,
+                    cx,
+                );
             }
             return;
         }

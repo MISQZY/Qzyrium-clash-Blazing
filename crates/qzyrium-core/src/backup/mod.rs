@@ -271,19 +271,17 @@ pub async fn export_backup_json(
     let theme_data_dir = data_dir.to_path_buf();
     let app_version_owned = app_version.to_string();
 
-    let (profiles, profile_contents, themes) =
-        tokio::task::spawn_blocking(move || -> Result<_> {
-            let mut profile_contents = HashMap::with_capacity(profiles.len());
-            for p in &profiles {
-                let content =
-                    crate::profile_manager::read_profile_in(&profile_data_dir, &p.id)?;
-                profile_contents.insert(p.id.clone(), content);
-            }
-            let themes = ThemeStore::new(&theme_data_dir).load_all();
-            Ok((profiles, profile_contents, themes))
-        })
-        .await
-        .context("Backup export snapshot task panicked")??;
+    let (profiles, profile_contents, themes) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut profile_contents = HashMap::with_capacity(profiles.len());
+        for p in &profiles {
+            let content = crate::profile_manager::read_profile_in(&profile_data_dir, &p.id)?;
+            profile_contents.insert(p.id.clone(), content);
+        }
+        let themes = ThemeStore::new(&theme_data_dir).load_all();
+        Ok((profiles, profile_contents, themes))
+    })
+    .await
+    .context("Backup export snapshot task panicked")??;
 
     drop(active);
     drop(profiles_guard);
@@ -395,8 +393,8 @@ async fn import_parsed_backup(
     let normalized_bytes = serde_json::to_vec_pretty(&normalized)?;
 
     // Move `archive` into the blocking task and return it to avoid cloning profile_contents.
-    let (mut archive, cleanup_warnings) = tokio::task::spawn_blocking(
-        move || -> Result<(BackupArchive, Vec<String>)> {
+    let (mut archive, cleanup_warnings) =
+        tokio::task::spawn_blocking(move || -> Result<(BackupArchive, Vec<String>)> {
             let mut batch = WriteBatch::default();
             crate::profile_manager::stage_profiles_in(
                 &profile_data_dir,
@@ -470,10 +468,9 @@ async fn import_parsed_backup(
                 }
             }
             Ok((archive, cleanup_warnings))
-        },
-    )
-    .await
-    .context("Backup import task panicked")??;
+        })
+        .await
+        .context("Backup import task panicked")??;
 
     for warning in cleanup_warnings {
         tracing::warn!(target: "qzyrium::backup", "{warning}");
@@ -494,12 +491,12 @@ fn sanitize_imported_backup_settings(normalized: &mut Value) {
         .get_mut("general")
         .and_then(|v| v.as_object_mut())
     {
-        general.insert("customBackgroundPath".to_string(), Value::String(String::new()));
+        general.insert(
+            "customBackgroundPath".to_string(),
+            Value::String(String::new()),
+        );
     }
-    if let Some(kernel) = normalized
-        .get_mut("kernel")
-        .and_then(|v| v.as_object_mut())
-    {
+    if let Some(kernel) = normalized.get_mut("kernel").and_then(|v| v.as_object_mut()) {
         if kernel
             .get("channel")
             .and_then(|v| v.as_str())
