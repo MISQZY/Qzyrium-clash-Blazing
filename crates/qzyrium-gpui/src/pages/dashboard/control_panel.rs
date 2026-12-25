@@ -119,8 +119,10 @@ pub(super) fn render_control_panel(
     let settings_entity = state_entity.clone();
     let support_entity = state_entity.clone();
 
+    let has_seasonal = p.seasonal_effect.is_some();
     let panel = div()
         .id("overview-control-panel")
+        .relative()
         .w(px(layout.panel_width))
         .max_w_full()
         .flex_shrink_1()
@@ -130,6 +132,10 @@ pub(super) fn render_control_panel(
             p.card
         } else {
             p.card.opacity(0.95)
+        })
+        .when(has_seasonal, |el| {
+            el.border_1()
+                .border_color(crate::components::card_border_color(&p))
         })
         .flex()
         .flex_col()
@@ -343,9 +349,30 @@ pub(super) fn render_control_panel(
                     ),
             )
         });
-    if !layout.stacked && !layout.lite_mode {
+    let panel_el = if !layout.stacked && !layout.lite_mode {
         panel.overflow_y_scrollbar().into_any_element()
     } else {
         panel.into_any_element()
+    };
+
+    if has_seasonal {
+        // Reserve 8px headroom above the power card so unclipped seasonal caps sit cleanly on its
+        // top border without being cut off by `overflow_y_scrollbar` or `right_column`.
+        div()
+            .relative()
+            .w(px(layout.panel_width))
+            .max_w_full()
+            .flex_shrink_1()
+            .min_h(px(0.0))
+            .pt(px(8.0))
+            .flex()
+            .flex_col()
+            .child(panel_el)
+            .child(div().absolute().top(px(8.0)).left_0().right_0().child(
+                crate::components::seasonal::card_seasonal_overlay(&p, 16.0, false),
+            ))
+            .into_any_element()
+    } else {
+        panel_el
     }
 }

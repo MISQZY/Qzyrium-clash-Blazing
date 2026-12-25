@@ -12,7 +12,7 @@ pub mod state;
 pub mod theme;
 
 use components::sidebar::tab_icon_name;
-use components::{lucide_icon, render_ambient_glows};
+use components::{lucide_icon, render_ambient_glows_dual};
 use gpui::{
     actions, div, img, prelude::*, px, AnimationExt as _, App, Context, DismissEvent, Entity,
     FocusHandle, Focusable, Global, IntoElement, KeyBinding, ObjectFit, Render, WeakEntity, Window,
@@ -129,6 +129,7 @@ pub(crate) fn request_close_modal_from_backdrop(window: &mut Window, cx: &mut Ap
 pub struct QzyriumRootView {
     pub state: Entity<AppState>,
     active_page: ActivePage,
+    seasonal_overlay: Entity<components::seasonal::SeasonalOverlayView>,
     focus_handle: FocusHandle,
     smooth_scroll: components::smooth_scroll::SmoothScroll,
     last_scroll_context: (NavTab, bool),
@@ -171,6 +172,10 @@ impl QzyriumRootView {
         .detach();
         let initial_tab = state.read(cx).active_tab;
         let active_page = Self::build_page(initial_tab, &state, window, cx);
+        let seasonal_overlay = {
+            let st = state.clone();
+            cx.new(|cx| components::seasonal::SeasonalOverlayView::new(st, window, cx))
+        };
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let wid = window.window_handle().window_id();
@@ -192,6 +197,7 @@ impl QzyriumRootView {
         Self {
             state,
             active_page,
+            seasonal_overlay,
             focus_handle,
             smooth_scroll: components::smooth_scroll::SmoothScroll::new(),
             last_scroll_context: (initial_tab, any_modal),
@@ -541,7 +547,28 @@ impl Render for QzyriumRootView {
             .bg(p.background)
             .overflow_hidden()
             .when(!skip_glows, |el| {
-                el.child(render_ambient_glows(p.glow_secondary))
+                let bl_glow = match p.seasonal_effect {
+                    Some(qzyrium_core::SeasonalEffect::Snow) => {
+                        theme::mix_hsla(p.warning, 0.52, p.success).opacity(0.085)
+                    }
+                    Some(qzyrium_core::SeasonalEffect::Hearts) => {
+                        theme::mix_hsla(p.warning, 0.45, p.destructive).opacity(0.085)
+                    }
+                    Some(qzyrium_core::SeasonalEffect::Sakura) => {
+                        theme::mix_hsla(p.success, 0.55, p.info).opacity(0.085)
+                    }
+                    Some(qzyrium_core::SeasonalEffect::Fireflies) => {
+                        theme::mix_hsla(p.warning, 0.62, p.success).opacity(0.085)
+                    }
+                    Some(qzyrium_core::SeasonalEffect::Leaves) => {
+                        theme::mix_hsla(p.destructive, 0.55, p.warning).opacity(0.09)
+                    }
+                    Some(qzyrium_core::SeasonalEffect::Spooky) => {
+                        theme::mix_hsla(p.info, 0.68, p.primary).opacity(0.095)
+                    }
+                    None => p.glow_secondary,
+                };
+                el.child(render_ambient_glows_dual(p.glow_secondary, bl_glow))
             })
             // Pre-decoded in-memory RenderImage layered ABOVE the normal theme background:
             // swaps GPU textures in a single frame with zero async disk decode flicker on launch or blur change.
@@ -571,41 +598,57 @@ impl Render for QzyriumRootView {
                 }
             })
             .child(workspace_header)
-            .child({
-                let page_el = div()
+            .child(
+                div()
                     .relative()
                     .flex_1()
                     .min_h(px(0.0))
                     .min_w(px(0.0))
-                    .child(match &self.active_page {
-                        ActivePage::Dashboard(globe) => pages::dashboard::render_dashboard(
-                            self.state.clone(),
-                            globe.clone(),
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                        ActivePage::Proxies(view) => view.clone().into_any_element(),
-                        ActivePage::Profiles(view) => view.clone().into_any_element(),
-                        ActivePage::Connections(view) => view.clone().into_any_element(),
-                        ActivePage::Logs(view) => view.clone().into_any_element(),
-                        ActivePage::Rules(view) => view.clone().into_any_element(),
-                        ActivePage::ProfileConfig(view) => view.clone().into_any_element(),
-                        ActivePage::Settings(view) => view.clone().into_any_element(),
-                    });
-                if components::reduced_motion() {
-                    page_el.into_any_element()
-                } else {
-                    page_el
-                        .with_animation(
-                            gpui::SharedString::from(format!("page-enter-{}", active_tab.id())),
-                            gpui::Animation::new(std::time::Duration::from_millis(110))
-                                .with_easing(components::ease_ui),
-                            |el, t| el.top(px(4.0 * (1.0 - t))).opacity(0.84 + 0.16 * t),
-                        )
-                        .into_any_element()
-                }
-            })
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(self.seasonal_overlay.clone()),
+                    )
+                    .child({
+                        let page_el = div().relative().size_full().child(match &self.active_page {
+                            ActivePage::Dashboard(globe) => pages::dashboard::render_dashboard(
+                                self.state.clone(),
+                                globe.clone(),
+                                window,
+                                cx,
+                            )
+                            .into_any_element(),
+                            ActivePage::Proxies(view) => view.clone().into_any_element(),
+                            ActivePage::Profiles(view) => view.clone().into_any_element(),
+                            ActivePage::Connections(view) => view.clone().into_any_element(),
+                            ActivePage::Logs(view) => view.clone().into_any_element(),
+                            ActivePage::Rules(view) => view.clone().into_any_element(),
+                            ActivePage::ProfileConfig(view) => view.clone().into_any_element(),
+                            ActivePage::Settings(view) => view.clone().into_any_element(),
+                        });
+                        if components::reduced_motion() {
+                            page_el.into_any_element()
+                        } else {
+                            page_el
+                                .with_animation(
+                                    gpui::SharedString::from(format!(
+                                        "page-enter-{}",
+                                        active_tab.id()
+                                    )),
+                                    gpui::Animation::new(std::time::Duration::from_millis(110))
+                                        .with_easing(components::ease_ui),
+                                    |el, t| el.top(px(4.0 * (1.0 - t))).opacity(0.84 + 0.16 * t),
+                                )
+                                .into_any_element()
+                        }
+                    })
+                    .child(components::seasonal::render_seasonal_mascot_greeting(
+                        self.state.clone(),
+                        cx,
+                    )),
+            )
             .child(clipboard_el);
 
         let workspace = match position {
@@ -724,9 +767,24 @@ pub fn init_gpui_headless(
     theme_pref: &str,
     custom_themes: &[CustomThemePack],
 ) {
+    init_gpui_headless_with_seasonal(cx, locale, theme_pref, custom_themes, false);
+}
+
+pub fn init_gpui_headless_with_seasonal(
+    cx: &mut App,
+    locale: &str,
+    theme_pref: &str,
+    custom_themes: &[CustomThemePack],
+    seasonal_enabled: bool,
+) {
     gpui_component::init(cx);
     I18n::init(cx, locale);
-    let palette = QzyriumPalette::resolve(theme_pref, cx.window_appearance(), custom_themes);
+    let palette = QzyriumPalette::resolve_with_seasonal(
+        theme_pref,
+        cx.window_appearance(),
+        custom_themes,
+        seasonal_enabled,
+    );
     palette.apply(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Input")),
@@ -753,5 +811,16 @@ pub fn init_gpui_headless(
 
 pub fn init_gpui(cx: &mut App, locale: &str, theme_pref: &str, custom_themes: &[CustomThemePack]) {
     init_gpui_headless(cx, locale, theme_pref, custom_themes);
+    ensure_fonts_registered(cx);
+}
+
+pub fn init_gpui_with_seasonal(
+    cx: &mut App,
+    locale: &str,
+    theme_pref: &str,
+    custom_themes: &[CustomThemePack],
+    seasonal_enabled: bool,
+) {
+    init_gpui_headless_with_seasonal(cx, locale, theme_pref, custom_themes, seasonal_enabled);
     ensure_fonts_registered(cx);
 }

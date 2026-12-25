@@ -22,7 +22,8 @@ pub fn dialog_card(
     gap: Pixels,
 ) -> Div {
     let r = radius.max(14.0);
-    div()
+    let mut el = div()
+        .relative()
         .w(width)
         .max_w_full()
         .max_h_full()
@@ -35,7 +36,13 @@ pub fn dialog_card(
         .shadow_lg()
         .flex()
         .flex_col()
-        .gap(gap)
+        .gap(gap);
+    if p.seasonal_effect.is_some() {
+        el = el.child(crate::components::seasonal::card_seasonal_overlay(
+            p, r, true,
+        ));
+    }
+    el
 }
 
 /// Large responsive viewport-sized modal card for YAML / diff viewers and editors.

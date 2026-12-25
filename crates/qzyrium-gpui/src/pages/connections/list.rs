@@ -367,7 +367,6 @@ impl ConnectionsPageView {
         let hero = card_frame(&p)
             .w_full()
             .flex_shrink_0()
-            .overflow_hidden()
             .p(px(14.0))
             .flex_row()
             .flex_wrap()

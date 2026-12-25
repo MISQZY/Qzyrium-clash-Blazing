@@ -389,5 +389,8 @@
   "routingRollbackError": "{error}. Ошибка отката маршрутизации: {rollback}",
   "profileRollbackError": "{error}. Ошибка отката профиля: {rollback}",
   "coreRollbackError": "{error}. Ошибка отката ядра: {rollback}",
-  "coreControllerLabel": "контроллер"
+  "coreControllerLabel": "контроллер",
+  "seasonalThemes": "Сезонные темы",
+  "seasonalThemesDescription": "Автоматически применять праздничное оформление в период событий.",
+  "themeOverriddenBySeasonal": "Сейчас переопределена сезонной темой. Отключите «Сезонные темы» выше, чтобы применить выбранную тему."
 }

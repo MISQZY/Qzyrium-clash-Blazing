@@ -8,6 +8,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use qzyrium_core::themes::palette::ThemeModeKind;
+pub use qzyrium_core::{
+    active_seasonal_theme_on, active_seasonal_theme_today, MonthDay, SeasonalEffect,
+    SeasonalThemeSpec,
+};
 
 pub const DISPLAY_FONT_FAMILY: &str = "Science Gothic";
 
@@ -152,6 +156,7 @@ pub struct QzyriumPalette {
     pub mascot_eye_white: Hsla,
     pub mascot_glitch: Hsla,
     pub radius: f32,
+    pub seasonal_effect: Option<SeasonalEffect>,
 }
 
 impl Global for QzyriumPalette {}
@@ -219,6 +224,7 @@ impl From<SemanticPalette> for QzyriumPalette {
             mascot_eye_white: rgba_f32_to_hsla(s.mascot_eye_white),
             mascot_glitch: rgba_f32_to_hsla(s.mascot_glitch),
             radius: s.radius,
+            seasonal_effect: s.seasonal_effect,
         }
     }
 }
@@ -312,6 +318,10 @@ impl QzyriumPalette {
         SemanticPalette::from_pack(&pack.to_core()).into()
     }
 
+    pub fn from_seasonal(spec: &SeasonalThemeSpec) -> Self {
+        SemanticPalette::from_seasonal(spec).into()
+    }
+
     pub fn globe_route_color(&self, index: usize) -> Hsla {
         if self.globe_routes.is_empty() {
             globe_route_color(index, self.mode == ThemeModeKind::Dark)
@@ -332,6 +342,52 @@ impl QzyriumPalette {
         let core_packs: Vec<qzyrium_core::CustomThemePack> =
             custom_packs.iter().map(CustomThemePack::to_core).collect();
         SemanticPalette::resolve(preference, is_system_dark, &core_packs).into()
+    }
+
+    /// Resolves the active palette giving enabled seasonal themes the highest priority.
+    pub fn resolve_with_seasonal(
+        preference: &str,
+        appearance: WindowAppearance,
+        custom_packs: &[CustomThemePack],
+        seasonal_enabled: bool,
+    ) -> Self {
+        let is_system_dark = !matches!(
+            appearance,
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let core_packs: Vec<qzyrium_core::CustomThemePack> =
+            custom_packs.iter().map(CustomThemePack::to_core).collect();
+        SemanticPalette::resolve_with_seasonal(
+            preference,
+            is_system_dark,
+            &core_packs,
+            seasonal_enabled,
+        )
+        .into()
+    }
+
+    /// Deterministic variant of [`Self::resolve_with_seasonal`] for tests and previews.
+    pub fn resolve_with_seasonal_on(
+        preference: &str,
+        appearance: WindowAppearance,
+        custom_packs: &[CustomThemePack],
+        seasonal_enabled: bool,
+        date: MonthDay,
+    ) -> Self {
+        let is_system_dark = !matches!(
+            appearance,
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let core_packs: Vec<qzyrium_core::CustomThemePack> =
+            custom_packs.iter().map(CustomThemePack::to_core).collect();
+        SemanticPalette::resolve_with_seasonal_on(
+            preference,
+            is_system_dark,
+            &core_packs,
+            seasonal_enabled,
+            date,
+        )
+        .into()
     }
 
     pub fn apply(&self, cx: &mut App) {

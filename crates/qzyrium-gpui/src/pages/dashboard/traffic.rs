@@ -85,6 +85,7 @@ pub(super) fn render_announce_box(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .relative()
         .min_w(px(0.0))
         .max_w(px(max_w))
         .max_h(px(max_h))
@@ -99,6 +100,11 @@ pub(super) fn render_announce_box(
         .bg(p.card)
         .border_1()
         .border_color(crate::components::card_border_color(p))
+        .when(p.seasonal_effect.is_some(), |el| {
+            el.child(crate::components::seasonal::card_seasonal_overlay(
+                p, 12.0, true,
+            ))
+        })
         .text_size(px(11.5))
         .text_color(p.foreground)
         .child(msg)

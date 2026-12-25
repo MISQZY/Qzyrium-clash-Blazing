@@ -72,7 +72,12 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn build_mascot_svg(colors: MascotColors, pose: MascotPose, mascot_name: &str) -> String {
+fn build_mascot_svg(
+    colors: MascotColors,
+    pose: MascotPose,
+    mascot_name: &str,
+    seasonal_effect: Option<qzyrium_core::SeasonalEffect>,
+) -> String {
     let cur = rgb8_hex(colors.primary);
     let fur_top = rgb8_hex(colors.fur_top);
     let fur_bottom = rgb8_hex(colors.fur_bottom);
@@ -232,10 +237,74 @@ fn build_mascot_svg(colors: MascotColors, pose: MascotPose, mascot_name: &str) -
         _ => String::new(),
     };
 
-    let crown = if matches!(
-        pose,
-        MascotPose::Smirk | MascotPose::Cool | MascotPose::Peace
-    ) {
+    let seasonal_accessory = match seasonal_effect {
+        Some(qzyrium_core::SeasonalEffect::Snow) => format!(
+            r##"<g>
+<path d="M72 37 C79 14, 106 5, 126 16 C119 20, 118 28, 120 36 Z" fill="#dc2626" stroke="{edge}" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M98 12 C110 11, 119 14, 125 17 C118 21, 118 28, 120 36 L109 35 C109 24, 105 16, 98 12 Z" fill="#991b1b" opacity="0.42"/>
+<path d="M68 38 Q97 30 125 37 Q127 43 121 44 Q97 38 72 44 Q66 43 68 38 Z" fill="#f1f7ff" stroke="{edge}" stroke-width="1.35" stroke-linejoin="round"/>
+<circle cx="127" cy="18" r="5.4" fill="#f1f7ff" stroke="{edge}" stroke-width="1.35"/>
+<circle cx="125.5" cy="16.5" r="1.7" fill="#ffffff" opacity="0.9"/>
+</g>"##
+        ),
+        Some(qzyrium_core::SeasonalEffect::Hearts) => format!(
+            r##"<g>
+<ellipse cx="47" cy="117" rx="8.5" ry="4.2" fill="#f472b6" opacity="0.30"/>
+<ellipse cx="151" cy="116" rx="8.5" ry="4.2" fill="#f472b6" opacity="0.30"/>
+<g transform="translate(106 16) rotate(12)">
+<path d="M0 10 C-9 4 -12 -3 -7 -8 C-3 -11 0 -7 0 -5 C0 -7 3 -11 7 -8 C12 -3 9 4 0 10 Z" fill="#f472b6" stroke="{edge}" stroke-width="1.35" stroke-linejoin="round"/>
+<path d="M-4 -4 C-5 -6 -3 -7 -1.5 -5.5" fill="none" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round" opacity="0.8"/>
+</g>
+</g>"##
+        ),
+        Some(qzyrium_core::SeasonalEffect::Sakura) => format!(
+            r##"<g transform="translate(131 35) rotate(14)">
+<path d="M0 -3 C-3 -10 -7 -12 -3 -15 C-1 -16 0 -13 0 -12 C0 -13 1 -16 3 -15 C7 -12 3 -10 0 -3 Z" fill="#f9a8d4" stroke="{edge}" stroke-width="1.1"/>
+<path d="M2.5 -1 C9 -4 12 -7 14 -3 C15 -1 12 0 11 0 C12 0 15 2 14 4 C11 7 8 3 2.5 -1 Z" fill="#fbcfe8" stroke="{edge}" stroke-width="1.1"/>
+<path d="M1.5 2 C6 8 8 12 4 14 C2 15 1 12 0.5 11 C0.5 12 -1 15 -3 14 C-7 11 -3 7 1.5 2 Z" fill="#f9a8d4" stroke="{edge}" stroke-width="1.1"/>
+<path d="M-2 1 C-8 4 -12 7 -14 3 C-15 1 -12 0 -11 0 C-12 0 -15 -2 -14 -4 C-11 -7 -8 -3 -2 1 Z" fill="#fbcfe8" stroke="{edge}" stroke-width="1.1"/>
+<circle cx="0" cy="0" r="3.2" fill="#fcd34d" stroke="{edge}" stroke-width="1"/>
+</g>"##
+        ),
+        Some(qzyrium_core::SeasonalEffect::Fireflies) => {
+            let shades = if pose != MascotPose::Cool {
+                r##"<g>
+<path d="m43 85 48 8-4 21-34-7zm65 8 49-9-8 24-35 6z" fill="#0b1f1c" opacity="0.88" stroke="#fbbf24" stroke-width="1.8"/>
+<path d="m89 95 20-1m-65-8-8-2m121 0 9-4" stroke="#fbbf24" stroke-width="2.4"/>
+<path d="m55 92 12 2.5m48-3.5 12-2.5" stroke="#2dd4bf" stroke-width="2.2" opacity="0.75"/>
+</g>"##
+            } else {
+                ""
+            };
+            format!(
+                r##"<g>{shades}
+<circle cx="144" cy="22" r="7.5" fill="#fbbf24" opacity="0.22"/>
+<circle cx="144" cy="22" r="3.2" fill="#fef08a" stroke="#fbbf24" stroke-width="1"/>
+</g>"##
+            )
+        }
+        Some(qzyrium_core::SeasonalEffect::Leaves) => format!(
+            r##"<g transform="translate(97 26) rotate(-14)">
+<path d="M0 -14 L3.5 -6 L11 -9 L8 -1 L15 2 L8 6 L10 11 L2 9 L0 15 L-2 9 L-10 11 L-8 6 L-15 2 L-8 -1 L-11 -9 L-3.5 -6 Z" fill="#f59e0b" stroke="{edge}" stroke-width="1.35" stroke-linejoin="round"/>
+<path d="M0 -8 V9 M0 1 L6 -3 M0 2 L-6 -2" fill="none" stroke="#92400e" stroke-width="1.1" stroke-linecap="round" opacity="0.7"/>
+</g>"##
+        ),
+        Some(qzyrium_core::SeasonalEffect::Spooky) => format!(
+            r##"<g>
+<path d="M62 39 Q97 31 132 39 Q135 44 127 45 Q97 38 67 45 Q59 44 62 39 Z" fill="#2e1065" stroke="{edge}" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M74 37 L92 6 Q98 1 116 12 Q107 14 108 21 L120 37 Z" fill="#3b0764" stroke="{edge}" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M76 34 Q97 29 118 34 L119 38 Q97 33 75 38 Z" fill="#fb923c" stroke="{edge}" stroke-width="1.1"/>
+<rect x="92.5" y="30.5" width="9" height="6.5" rx="1.2" fill="none" stroke="#fbbf24" stroke-width="1.6"/>
+</g>"##
+        ),
+        None => String::new(),
+    };
+
+    let crown = if seasonal_effect.is_none()
+        && matches!(
+            pose,
+            MascotPose::Smirk | MascotPose::Cool | MascotPose::Peace
+        ) {
         format!(
             r#"<path d="m79 25-2-17 12 10 9-16 8 15 15-9-6 18-20 3z" fill="none" stroke="{cur}" stroke-width="1.8" transform="rotate(-9 99 16)"/>"#
         )
@@ -315,6 +384,7 @@ fn build_mascot_svg(colors: MascotColors, pose: MascotPose, mascot_name: &str) -
 <path d="m68 132 9-1 1 11-9 1zm61-3 8-1-1 11-9 1z" fill="{paws}" stroke="{edge}"/>
 <path d="m80 140 44-2 2 15-45 2z" fill="{tag}" stroke="{cur}" stroke-width="1.3"/>
 <text x="103" y="150" transform="rotate(-3 103 150)" text-anchor="middle" font-size="8" font-weight="700" font-family="{svg_label_font}" fill="{cur}">{safe_name}</text>
+{seasonal_accessory}
 </g>
 {pose_prop}
 {crown}
@@ -329,15 +399,18 @@ struct MascotCacheKey {
     colors: MascotColors,
     pose: MascotPose,
     name: String,
+    seasonal_effect: Option<qzyrium_core::SeasonalEffect>,
 }
 
 fn cached_mascot_image(p: &QzyriumPalette, pose: MascotPose, mascot_name: &str) -> Arc<Image> {
     static CACHE: OnceLock<Mutex<HashMap<MascotCacheKey, Arc<Image>>>> = OnceLock::new();
     let colors = MascotColors::from_palette(p);
+    let seasonal_effect = p.seasonal_effect;
     let key = MascotCacheKey {
         colors,
         pose,
         name: mascot_name.to_string(),
+        seasonal_effect,
     };
     let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
@@ -347,7 +420,7 @@ fn cached_mascot_image(p: &QzyriumPalette, pose: MascotPose, mascot_name: &str) 
     if guard.len() > 64 {
         guard.clear();
     }
-    let svg = build_mascot_svg(colors, pose, mascot_name);
+    let svg = build_mascot_svg(colors, pose, mascot_name, seasonal_effect);
     let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
     guard.insert(key, image.clone());
     image

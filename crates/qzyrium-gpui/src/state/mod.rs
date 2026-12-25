@@ -58,6 +58,8 @@ pub struct AppState {
     pub sidebar_position: SidebarPosition,
     pub lite_dashboard: bool,
     pub globe_twinkle: bool,
+    pub seasonal_themes: bool,
+    pub dismissed_seasonal_greetings: HashSet<String>,
     pub only_vpn_traffic: bool,
 
     // Core / network / mode state
@@ -273,6 +275,8 @@ impl AppState {
             sidebar_position: SidebarPosition::Left,
             lite_dashboard: false,
             globe_twinkle: true,
+            seasonal_themes: true,
+            dismissed_seasonal_greetings: HashSet::new(),
             only_vpn_traffic: true,
             core_status: CoreState::Stopped,
             busy: false,

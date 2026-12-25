@@ -6,6 +6,7 @@ mod modal;
 mod motion;
 pub mod power_button;
 pub mod process_icon;
+pub mod seasonal;
 pub mod sidebar;
 pub mod smooth_scroll;
 pub mod sysproxy_tun_dialog;
@@ -543,6 +544,11 @@ impl RenderOnce for CheckboxVisual {
 /// Uses GPUI's native hardware Gaussian `paint_shadows` inside `paint_layer`
 /// (2 primitives total instead of 12 giant overlapping quads -> zero overdraw).
 pub fn render_ambient_glows(glow_color: Hsla) -> impl IntoElement {
+    render_ambient_glows_dual(glow_color, glow_color)
+}
+
+/// Dual-tone variant of [`render_ambient_glows`] for seasonal aurora / warm-cold contrast.
+pub fn render_ambient_glows_dual(top_right_glow: Hsla, bottom_left_glow: Hsla) -> impl IntoElement {
     canvas(
         |_bounds, _window, _cx| {},
         move |bounds: Bounds<Pixels>, _, window, _cx| {
@@ -569,7 +575,7 @@ pub fn render_ambient_glows(glow_color: Hsla) -> impl IntoElement {
                     tr_bounds,
                     Corners::all(px(rad)),
                     &[BoxShadow {
-                        color: glow_color,
+                        color: top_right_glow,
                         offset: point(px(0.0), px(0.0)),
                         blur_radius: px(160.0),
                         spread_radius: px(0.0),
@@ -587,7 +593,7 @@ pub fn render_ambient_glows(glow_color: Hsla) -> impl IntoElement {
                     bl_bounds,
                     Corners::all(px(rad)),
                     &[BoxShadow {
-                        color: glow_color,
+                        color: bottom_left_glow,
                         offset: point(px(0.0), px(0.0)),
                         blur_radius: px(160.0),
                         spread_radius: px(0.0),
@@ -890,15 +896,26 @@ pub fn ghost_hover_bg(p: &QzyriumPalette) -> Hsla {
     }
 }
 
-/// Clean tonal card container matching Android `QzyriumGroupedSurface` (subtle border, no shadow).
-pub fn card_frame(p: &QzyriumPalette) -> Div {
+/// Clean tonal card container without seasonal snowdrift overlay (use when wrapping an
+/// `overflow_hidden` inner body with an outer snowdrift container).
+pub fn card_frame_plain(p: &QzyriumPalette) -> Div {
     div()
+        .relative()
         .rounded(px(14.0))
         .bg(p.card)
         .border_1()
         .border_color(card_border_color(p))
         .flex()
         .flex_col()
+}
+
+/// Clean tonal card container matching Android `QzyriumGroupedSurface` (subtle border, no shadow).
+pub fn card_frame(p: &QzyriumPalette) -> Div {
+    let mut el = card_frame_plain(p);
+    if p.seasonal_effect.is_some() {
+        el = el.child(seasonal::card_seasonal_overlay(p, 14.0, false));
+    }
+    el
 }
 
 /// Non-shrinking surface card (`card_frame` + `flex_shrink_0`, uniform padding `pad`, and vertical `gap`).

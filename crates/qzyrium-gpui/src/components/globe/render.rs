@@ -137,9 +137,61 @@ impl Render for GlobeView {
             dot_intensity,
             p.globe_inactive.opacity(0.58),
         );
+        let (warm_spark, aurora_glow) = match p.seasonal_effect {
+            Some(qzyrium_core::SeasonalEffect::Snow) => (
+                Some(mix_hsla(
+                    p.warning.opacity(if is_dark { 0.92 } else { 0.80 }),
+                    dot_intensity,
+                    p.globe_inactive.opacity(0.58),
+                )),
+                Some(mix_hsla(p.success, 0.55, p.warning).opacity(glow_intensity * 0.075)),
+            ),
+            Some(qzyrium_core::SeasonalEffect::Hearts) => (
+                Some(mix_hsla(
+                    p.warning.opacity(if is_dark { 0.92 } else { 0.80 }),
+                    dot_intensity,
+                    p.globe_inactive.opacity(0.58),
+                )),
+                Some(mix_hsla(p.destructive, 0.50, p.warning).opacity(glow_intensity * 0.08)),
+            ),
+            Some(qzyrium_core::SeasonalEffect::Sakura) => (
+                Some(mix_hsla(
+                    p.success.opacity(if is_dark { 0.90 } else { 0.78 }),
+                    dot_intensity,
+                    p.globe_inactive.opacity(0.58),
+                )),
+                Some(mix_hsla(p.primary, 0.52, p.success).opacity(glow_intensity * 0.075)),
+            ),
+            Some(qzyrium_core::SeasonalEffect::Fireflies) => (
+                Some(mix_hsla(
+                    p.warning.opacity(if is_dark { 0.94 } else { 0.82 }),
+                    dot_intensity,
+                    p.globe_inactive.opacity(0.58),
+                )),
+                Some(mix_hsla(p.success, 0.45, p.warning).opacity(glow_intensity * 0.08)),
+            ),
+            Some(qzyrium_core::SeasonalEffect::Leaves) => (
+                Some(mix_hsla(
+                    p.destructive.opacity(if is_dark { 0.90 } else { 0.78 }),
+                    dot_intensity,
+                    p.globe_inactive.opacity(0.58),
+                )),
+                Some(mix_hsla(p.warning, 0.48, p.destructive).opacity(glow_intensity * 0.08)),
+            ),
+            Some(qzyrium_core::SeasonalEffect::Spooky) => (
+                Some(mix_hsla(
+                    p.info.opacity(if is_dark { 0.94 } else { 0.82 }),
+                    dot_intensity,
+                    p.globe_inactive.opacity(0.58),
+                )),
+                Some(mix_hsla(p.info, 0.58, p.primary).opacity(glow_intensity * 0.09)),
+            ),
+            None => (None, None),
+        };
         {
             let mut shared = self.twinkle_shared.borrow_mut();
             shared.dot_color = dot_color;
+            shared.warm_spark_color = warm_spark;
             shared.is_dark = is_dark;
             shared.strength = twinkle_strength;
         }
@@ -211,25 +263,45 @@ impl Render for GlobeView {
                         let margin = (available * 0.5 - radius).min(cy_pt - oy - radius).max(0.);
                         let glow_scale = (margin / 154.).min(1.);
                         if glow_scale > 0.01 {
+                            let mut shadows = [
+                                BoxShadow {
+                                    color: glow_primary.opacity(0.12),
+                                    offset: point(px(0.0), px(0.0)),
+                                    blur_radius: px(40.0 * glow_scale),
+                                    spread_radius: px(6.0 * glow_scale),
+                                    inset: false,
+                                },
+                                BoxShadow {
+                                    color: glow_primary.opacity(0.05),
+                                    offset: point(px(0.0), px(0.0)),
+                                    blur_radius: px(90.0 * glow_scale),
+                                    spread_radius: px(16.0 * glow_scale),
+                                    inset: false,
+                                },
+                                BoxShadow {
+                                    color: Hsla::transparent_black(),
+                                    offset: point(px(0.0), px(0.0)),
+                                    blur_radius: px(0.0),
+                                    spread_radius: px(0.0),
+                                    inset: false,
+                                },
+                            ];
+                            let shadow_count = if let Some(aurora) = aurora_glow {
+                                shadows[2] = BoxShadow {
+                                    color: aurora,
+                                    offset: point(px(-14.0 * glow_scale), px(-12.0 * glow_scale)),
+                                    blur_radius: px(76.0 * glow_scale),
+                                    spread_radius: px(10.0 * glow_scale),
+                                    inset: false,
+                                };
+                                3
+                            } else {
+                                2
+                            };
                             window.paint_drop_shadows(
                                 sphere_bounds,
                                 sphere_corners,
-                                &[
-                                    BoxShadow {
-                                        color: glow_primary.opacity(0.12),
-                                        offset: point(px(0.0), px(0.0)),
-                                        blur_radius: px(40.0 * glow_scale),
-                                        spread_radius: px(6.0 * glow_scale),
-                                        inset: false,
-                                    },
-                                    BoxShadow {
-                                        color: glow_primary.opacity(0.05),
-                                        offset: point(px(0.0), px(0.0)),
-                                        blur_radius: px(90.0 * glow_scale),
-                                        spread_radius: px(16.0 * glow_scale),
-                                        inset: false,
-                                    },
-                                ],
+                                &shadows[..shadow_count],
                             );
                         }
                     }
@@ -341,7 +413,7 @@ impl Render for GlobeView {
                                     static_visible.push((sx, sy, ea));
                                 }
                                 let max_halo_pad = dot_r * 3.3;
-                                for td in &layers.twinkle_dots {
+                                for (dot_idx, td) in layers.twinkle_dots.iter().enumerate() {
                                     let Some((sx, sy, _)) =
                                         proj.project_front(td.pos, cx_pt, cy_pt, radius)
                                     else {
@@ -379,6 +451,7 @@ impl Render for GlobeView {
                                         phase: td.phase,
                                         speed: td.speed,
                                         is_spark: td.is_spark,
+                                        is_warm: td.is_spark && (dot_idx & 1) == 0,
                                     });
                                 }
                             }

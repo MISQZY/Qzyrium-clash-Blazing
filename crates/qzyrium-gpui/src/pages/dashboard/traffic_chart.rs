@@ -294,6 +294,7 @@ impl Render for TrafficChartTooltipView {
         let up_values: Vec<u64> = samples.iter().map(|s| s.up).collect();
 
         let card = div()
+            .relative()
             .m(px(12.0))
             .w(px(284.0))
             .p(px(10.0))
@@ -301,6 +302,11 @@ impl Render for TrafficChartTooltipView {
             .bg(p.popover)
             .border_1()
             .border_color(crate::components::card_border_color(&p))
+            .when(p.seasonal_effect.is_some(), |el| {
+                el.child(crate::components::seasonal::card_seasonal_overlay(
+                    &p, 14.0, false,
+                ))
+            })
             .shadow_lg()
             .font_family(crate::theme::DISPLAY_FONT_FAMILY)
             .text_color(p.popover_foreground)

@@ -623,6 +623,10 @@ fn audit_all_20_custom_themes_and_builtins() {
         let palette = QzyriumPalette::from_pack(&gpui_pack);
         check_palette(&palette.id, &palette, &mut issues);
     }
+    for spec in qzyrium_core::SEASONAL_THEMES {
+        let palette = QzyriumPalette::from_seasonal(spec);
+        check_palette(&palette.id, &palette, &mut issues);
+    }
 
     assert!(
         issues.is_empty(),
@@ -749,6 +753,9 @@ fn tonal_surfaces_preserve_contrast_and_separation_across_all_themes() {
     for core_pack in twenty_custom_themes() {
         let id = core_pack.id.clone();
         palettes.push((id, QzyriumPalette::from_pack(&core_pack.into())));
+    }
+    for spec in qzyrium_core::SEASONAL_THEMES {
+        palettes.push((spec.id.to_string(), QzyriumPalette::from_seasonal(spec)));
     }
 
     let mut issues = Vec::new();

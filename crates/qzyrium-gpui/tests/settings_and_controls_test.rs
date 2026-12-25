@@ -845,3 +845,103 @@ fn modal_outside_click_dismisses_inside_root_wrapper_after_focus_loss(cx: &mut T
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
+
+#[gpui::test]
+fn seasonal_theme_priority_and_toggle_in_sandbox(cx: &mut TestAppContext) {
+    let (_rt, sandbox_dir, services) = create_test_services();
+    cx.update(|app| {
+        qzyrium_gpui::init_gpui_headless_with_seasonal(app, "ru", "light", &[], true);
+    });
+
+    let state = cx.new(|cx| {
+        let mut s = AppState::new(services.clone(), cx);
+        s.settings = qzyrium_core::settings::default_app_config_json();
+        s.settings["general"]["theme"] = serde_json::json!("light");
+        s.active_tab = NavTab::Settings;
+        s
+    });
+
+    let state_for_win = state.clone();
+    let window = cx.add_window(move |window, cx| {
+        let view =
+            cx.new(|cx| qzyrium_gpui::QzyriumRootView::from_state(state_for_win, window, cx));
+        gpui_component::Root::new(view, window, cx)
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(size(px(1100.0), px(760.0)));
+
+    // Apply default settings (seasonalThemes = true, theme = "light")
+    vcx.update(|window, cx| {
+        let snap = state.read(cx).settings.clone();
+        assert_eq!(snap["general"]["seasonalThemes"], serde_json::json!(true));
+        state.update(cx, |s, cx| {
+            s.apply_settings_snapshot(&snap, window.appearance(), cx);
+        });
+    });
+    vcx.run_until_parked();
+
+    let active_today = qzyrium_core::active_seasonal_theme_today();
+    if let Some(spec) = active_today {
+        vcx.read(|cx| {
+            let p = cx.palette();
+            assert_eq!(p.id, spec.id);
+            assert_eq!(p.seasonal_effect, spec.effect);
+        });
+    }
+
+    // Disabling seasonalThemes must immediately restore the user's selected Light theme and clear snow effect.
+    vcx.update(|window, cx| {
+        let mut snap = state.read(cx).settings.clone();
+        snap["general"]["seasonalThemes"] = serde_json::json!(false);
+        state.update(cx, |s, cx| {
+            s.apply_settings_snapshot(&snap, window.appearance(), cx);
+        });
+    });
+    vcx.run_until_parked();
+
+    vcx.read(|cx| {
+        let p = cx.palette();
+        assert_eq!(p.id, "light");
+        assert_eq!(p.mode, ThemeModeKind::Light);
+        assert_eq!(p.seasonal_effect, None);
+    });
+
+    // Deterministic date verification for Dec 1..Jan 31 regardless of host clock
+    let dec1 = qzyrium_gpui::theme::QzyriumPalette::resolve_with_seasonal_on(
+        "light",
+        gpui::WindowAppearance::Light,
+        &[],
+        true,
+        qzyrium_core::MonthDay::new(12, 1),
+    );
+    assert_eq!(dec1.id, qzyrium_core::NEW_YEAR_THEME_ID);
+    assert_eq!(
+        dec1.seasonal_effect,
+        Some(qzyrium_core::SeasonalEffect::Snow)
+    );
+
+    let jan31 = qzyrium_gpui::theme::QzyriumPalette::resolve_with_seasonal_on(
+        "light",
+        gpui::WindowAppearance::Light,
+        &[],
+        true,
+        qzyrium_core::MonthDay::new(1, 31),
+    );
+    assert_eq!(jan31.id, qzyrium_core::NEW_YEAR_THEME_ID);
+    assert_eq!(
+        jan31.seasonal_effect,
+        Some(qzyrium_core::SeasonalEffect::Snow)
+    );
+
+    let feb1 = qzyrium_gpui::theme::QzyriumPalette::resolve_with_seasonal_on(
+        "light",
+        gpui::WindowAppearance::Light,
+        &[],
+        true,
+        qzyrium_core::MonthDay::new(2, 1),
+    );
+    assert_eq!(feb1.id, "light");
+    assert_eq!(feb1.seasonal_effect, None);
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}

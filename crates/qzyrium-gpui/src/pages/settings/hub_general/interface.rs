@@ -27,6 +27,7 @@ impl SettingsPageView {
             sb_pos,
             lite_dash,
             globe_twinkle,
+            seasonal_themes,
             custom_themes,
             custom_locs,
             lang,
@@ -49,6 +50,7 @@ impl SettingsPageView {
                 s.sidebar_position,
                 s.lite_dashboard,
                 s.globe_twinkle,
+                s.seasonal_themes,
                 sorted_themes
                     .into_iter()
                     .map(|theme| {
@@ -85,6 +87,7 @@ impl SettingsPageView {
             sb_pos,
             lite_dash,
             globe_twinkle,
+            seasonal_themes,
             custom_themes,
             custom_locs,
             lang,
@@ -106,6 +109,7 @@ impl SettingsPageView {
                 s.sidebar_position,
                 s.lite_dashboard,
                 s.globe_twinkle,
+                s.seasonal_themes,
                 sorted_themes
                     .into_iter()
                     .map(|theme| {
@@ -140,10 +144,22 @@ impl SettingsPageView {
             cx,
             |this, cx| {
                 let st_lang = this.state.clone();
+                let st_seasonal = this.state.clone();
                 let st_theme = this.state.clone();
                 let st_pos = this.state.clone();
                 let st_lite = this.state.clone();
                 let st_twinkle = this.state.clone();
+                let active_seasonal = qzyrium_core::active_seasonal_theme_today();
+                let seasonal_overriding = seasonal_themes && active_seasonal.is_some();
+                let seasonal_desc = cx.t("networksettings", "seasonalThemesDescription");
+                let theme_hint = if seasonal_overriding {
+                    cx.t("networksettings", "themeOverriddenBySeasonal")
+                } else {
+                    cx.t(
+                        "networksettings",
+                        "followYourSystemThemeOrChooseOneExplicitly",
+                    )
+                };
                 #[cfg(windows)]
                 let tray_hover_row = {
                     let st_thover = this.state.clone();
@@ -223,23 +239,58 @@ impl SettingsPageView {
                             ))
                             .child(this.pack_manager(false, appearance, cx)),
                     )
+                    .child(setting_toggle_row(
+                        &p,
+                        "set-seasonal-themes",
+                        cx.t("networksettings", "seasonalThemes"),
+                        seasonal_desc,
+                        seasonal_themes,
+                        move |cx| {
+                            st_seasonal.update(cx, |s, cx| {
+                                let next_val = !s.seasonal_themes;
+                                let mut next = s.settings.clone();
+                                next["general"]["seasonalThemes"] = json!(next_val);
+                                s.apply_settings_snapshot(&next, appearance, cx);
+                                s.save_settings_patch(
+                                    json!({ "general": { "seasonalThemes": next_val } }),
+                                    cx,
+                                );
+                                cx.notify();
+                            });
+                        },
+                    ))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .child(setting_row(
-                                &p,
-                                cx.t("networksettings", "themeLabel"),
-                                cx.t("networksettings", "followYourSystemThemeOrChooseOneExplicitly"),
-                                icon_select(&p, "set-theme", theme_pref.clone(), themes, move |val, cx| {
-                                    st_theme.update(cx, |s, cx| {
-                                        let mut next = s.settings.clone();
-                                        next["general"]["theme"] = json!(val);
-                                        s.apply_settings_snapshot(&next, appearance, cx);
-                                        s.save_settings_patch(json!({"general":{"theme":val}}), cx);
-                                    });
-                                }),
-                            ))
+                            .child(
+                                div()
+                                    .when(seasonal_overriding, |el| el.opacity(0.6))
+                                    .child(setting_row(
+                                        &p,
+                                        cx.t("networksettings", "themeLabel"),
+                                        theme_hint,
+                                        icon_select(
+                                            &p,
+                                            "set-theme",
+                                            theme_pref.clone(),
+                                            themes,
+                                            move |val, cx| {
+                                                st_theme.update(cx, |s, cx| {
+                                                    let mut next = s.settings.clone();
+                                                    next["general"]["theme"] = json!(val);
+                                                    s.apply_settings_snapshot(
+                                                        &next, appearance, cx,
+                                                    );
+                                                    s.save_settings_patch(
+                                                        json!({"general":{"theme":val}}),
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ),
+                                    )),
+                            )
                             .child(this.pack_manager(true, appearance, cx)),
                     )
                     // Page Background: file picker + reset icon + pre-baked blur slider + display toggle

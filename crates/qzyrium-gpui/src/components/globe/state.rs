@@ -56,6 +56,7 @@ pub(super) struct ProjectedTwinkleDot {
     pub(super) phase: f32,
     pub(super) speed: f32,
     pub(super) is_spark: bool,
+    pub(super) is_warm: bool,
 }
 
 pub(super) struct DotProjectionCache {
@@ -141,6 +142,7 @@ pub(super) struct StaticOverlayCache {
 pub(super) struct TwinkleSharedState {
     pub(super) epoch: Instant,
     pub(super) dot_color: Hsla,
+    pub(super) warm_spark_color: Option<Hsla>,
     pub(super) dot_r: f32,
     pub(super) is_dark: bool,
     pub(super) strength: f32,
@@ -158,14 +160,21 @@ impl Render for GlobeTwinkleLayer {
             if s.strength <= 0.001 {
                 return div().size_full().into_any_element();
             }
-            (s.epoch, s.dot_color, s.dot_r, s.is_dark, s.strength)
+            (
+                s.epoch,
+                s.dot_color,
+                s.warm_spark_color,
+                s.dot_r,
+                s.is_dark,
+                s.strength,
+            )
         };
         let dot_cache = Rc::clone(&self.dot_cache);
         let shared = Rc::clone(&self.shared);
         canvas(
             |_bounds, _window, _cx| {},
             move |bounds: Bounds<Pixels>, _, window, _cx| {
-                let (epoch, dot_color, fallback_r, is_dark, strength) = state;
+                let (epoch, dot_color, warm_spark_color, fallback_r, is_dark, strength) = state;
                 let dot_r = shared.borrow().dot_r.max(fallback_r);
                 let twinkle_time = Instant::now().duration_since(epoch).as_secs_f32();
                 let transparent = Hsla::transparent_black();
@@ -177,8 +186,12 @@ impl Render for GlobeTwinkleLayer {
                         };
                         for td in &cached.twinkle_visible {
                             let wave = 0.5 + 0.5 * (twinkle_time * td.speed + td.phase).sin();
+                            let effective_dot_color = match warm_spark_color {
+                                Some(warm) if td.is_warm => warm,
+                                _ => dot_color,
+                            };
                             let (col, r, halo) = twinkle_dot_visual(
-                                dot_color,
+                                effective_dot_color,
                                 dot_r,
                                 wave,
                                 td.is_spark,

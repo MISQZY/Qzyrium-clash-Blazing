@@ -99,6 +99,7 @@ struct PowerButtonProps {
     hover_border: Hsla,
     muted_fg: Hsla,
     fg: Hsla,
+    warm_accent: Option<Hsla>,
 }
 
 impl PartialEq for PowerButtonProps {
@@ -115,6 +116,7 @@ impl PartialEq for PowerButtonProps {
             && hsla_bits(self.hover_border) == hsla_bits(other.hover_border)
             && hsla_bits(self.muted_fg) == hsla_bits(other.muted_fg)
             && hsla_bits(self.fg) == hsla_bits(other.fg)
+            && self.warm_accent.map(hsla_bits) == other.warm_accent.map(hsla_bits)
     }
 }
 
@@ -166,6 +168,17 @@ impl PowerButtonProps {
             hover_border,
             muted_fg: p.muted_foreground,
             fg: p.foreground,
+            warm_accent: match p.seasonal_effect {
+                Some(
+                    qzyrium_core::SeasonalEffect::Snow
+                    | qzyrium_core::SeasonalEffect::Hearts
+                    | qzyrium_core::SeasonalEffect::Fireflies,
+                ) => Some(p.warning),
+                Some(qzyrium_core::SeasonalEffect::Sakura) => Some(p.success),
+                Some(qzyrium_core::SeasonalEffect::Leaves) => Some(p.destructive),
+                Some(qzyrium_core::SeasonalEffect::Spooky) => Some(p.info),
+                None => None,
+            },
         }
     }
 }
@@ -502,40 +515,78 @@ impl Render for PowerButtonSurface {
                     spread_radius: px((5.0 * scale * ht).max(0.0)),
                     inset: false,
                 });
-                match (inner_shadow, outer_shadow) {
-                    (Some(a), Some(b)) => {
-                        window.paint_drop_shadows(circle_bounds, circle_corners, &[a, b])
+                let empty_shadow = BoxShadow {
+                    color: Hsla::transparent_black(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                };
+                let mut shadows = [empty_shadow.clone(), empty_shadow.clone(), empty_shadow];
+                let mut shadow_count = 0usize;
+                if let Some(a) = inner_shadow {
+                    shadows[shadow_count] = a;
+                    shadow_count += 1;
+                }
+                if let Some(b) = outer_shadow {
+                    shadows[shadow_count] = b;
+                    shadow_count += 1;
+                }
+                if let Some(warm) = props.warm_accent {
+                    let warm_alpha = match state {
+                        PowerButtonVisual::Running => (0.10 + 0.06 * ht).min(0.18),
+                        PowerButtonVisual::Stopped => 0.06 * ht,
+                        _ => 0.0,
+                    };
+                    if warm_alpha > 0.005 {
+                        shadows[shadow_count] = BoxShadow {
+                            color: warm.opacity(warm_alpha),
+                            offset: point(px(-4.0 * scale), px(-3.0 * scale)),
+                            blur_radius: px((34.0 * scale).max(12.0)),
+                            spread_radius: px((2.0 * scale * ht).max(0.0)),
+                            inset: false,
+                        };
+                        shadow_count += 1;
                     }
-                    (Some(a), None) => {
-                        window.paint_drop_shadows(circle_bounds, circle_corners, &[a])
-                    }
-                    (None, Some(b)) => {
-                        window.paint_drop_shadows(circle_bounds, circle_corners, &[b])
-                    }
-                    (None, None) => {}
+                }
+                if shadow_count > 0 {
+                    window.paint_drop_shadows(
+                        circle_bounds,
+                        circle_corners,
+                        &shadows[..shadow_count],
+                    );
                 }
 
                 // --- 2. Orbital dot ring (large Dashboard button only, precomputed unit dirs) ---
-                if is_large && ht > 0.01 {
-                    let orbit_offset =
-                        (7.0 * scale).clamp(4.0, 8.5) * (0.55 + 0.45 * ht) - 1.5 * scale * pt;
+                let festive_orbit =
+                    props.warm_accent.is_some() && matches!(state, PowerButtonVisual::Running);
+                let orbit_vis = if festive_orbit { ht.max(0.38) } else { ht };
+                if is_large && orbit_vis > 0.01 {
+                    let orbit_offset = (7.0 * scale).clamp(4.0, 8.5) * (0.55 + 0.45 * orbit_vis)
+                        - 1.5 * scale * pt;
                     let orbit_r = radius + orbit_offset;
                     let base_dot_r = (1.35 * scale).clamp(0.95, 1.55);
                     let transparent = Hsla::transparent_black();
 
                     window.paint_layer(|window| {
-                        for &(angle_i, dir_x, dir_y) in orbit_unit_dirs() {
+                        for (dot_idx, &(angle_i, dir_x, dir_y)) in
+                            orbit_unit_dirs().iter().enumerate()
+                        {
                             let ang_dist = wrap_angle_diff(angle_i - rim_angle).abs();
                             let focus = (1.0 - ang_dist / (PI * 0.62)).clamp(0.0, 1.0).powf(1.8);
                             let dot_r = base_dot_r * (0.78 + 0.48 * focus) * (1.0 - 0.10 * pt);
                             let dot_alpha = if is_dark {
-                                ht * (0.16 + 0.72 * focus)
+                                orbit_vis * (0.16 + 0.72 * focus)
                             } else {
-                                ht * (0.18 + 0.66 * focus)
+                                orbit_vis * (0.18 + 0.66 * focus)
                             };
                             if dot_alpha <= 0.01 {
                                 continue;
                             }
+                            let dot_color = match props.warm_accent {
+                                Some(warm) if (dot_idx % 3) == 0 => warm,
+                                _ => accent,
+                            };
                             let dx = cx_pt + orbit_r * dir_x;
                             let dy = cy_pt + orbit_r * dir_y;
 
@@ -548,7 +599,7 @@ impl Render for PowerButtonSurface {
                                         size(px(halo_d), px(halo_d)),
                                     ),
                                     Corners::all(px(halo_r)),
-                                    accent.opacity(focus * focus * ht * 0.22),
+                                    dot_color.opacity(focus * focus * orbit_vis * 0.22),
                                     Edges::default(),
                                     transparent,
                                     BorderStyle::default(),
@@ -562,7 +613,7 @@ impl Render for PowerButtonSurface {
                                     size(px(dot_d), px(dot_d)),
                                 ),
                                 Corners::all(px(dot_r)),
-                                accent.opacity(dot_alpha.clamp(0.0, 1.0)),
+                                dot_color.opacity(dot_alpha.clamp(0.0, 1.0)),
                                 Edges::default(),
                                 transparent,
                                 BorderStyle::default(),

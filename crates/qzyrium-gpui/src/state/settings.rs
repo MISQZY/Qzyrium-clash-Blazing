@@ -130,6 +130,17 @@ impl AppState {
         self.globe_twinkle = settings["general"]["globeTwinkle"]
             .as_bool()
             .unwrap_or(true);
+        self.seasonal_themes = settings["general"]["seasonalThemes"]
+            .as_bool()
+            .unwrap_or(true);
+        self.dismissed_seasonal_greetings = settings["general"]["dismissedSeasonalGreetings"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         if !self.traffic_chart_allowed() {
             self.clear_traffic_history();
         }
@@ -197,15 +208,50 @@ impl AppState {
         self.localization_gen = self.localization_gen.wrapping_add(1);
 
         let theme_pref = settings["general"]["theme"].as_str().unwrap_or("dark");
-        let palette = QzyriumPalette::resolve(theme_pref, appearance, &self.custom_themes);
+        let palette = QzyriumPalette::resolve_with_seasonal(
+            theme_pref,
+            appearance,
+            &self.custom_themes,
+            self.seasonal_themes,
+        );
         palette.apply(cx);
+    }
+
+    pub fn is_seasonal_greeting_dismissed(&self, spec: &qzyrium_core::SeasonalThemeSpec) -> bool {
+        if self.dismissed_seasonal_greetings.is_empty() {
+            return false;
+        }
+        self.dismissed_seasonal_greetings
+            .contains(&spec.current_dismiss_key())
+    }
+
+    pub fn dismiss_seasonal_greeting(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.dismissed_seasonal_greetings.insert(key) {
+            return;
+        }
+        let mut list: Vec<String> = self.dismissed_seasonal_greetings.iter().cloned().collect();
+        list.sort();
+        if list.len() > 16 {
+            let drain = list.len() - 16;
+            list.drain(0..drain);
+            self.dismissed_seasonal_greetings = list.iter().cloned().collect();
+        }
+        self.save_settings_patch(
+            json!({ "general": { "dismissedSeasonalGreetings": list } }),
+            cx,
+        );
+        cx.notify();
     }
 
     pub fn on_system_appearance_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         let theme_pref = self.settings["general"]["theme"].as_str().unwrap_or("dark");
         if theme_pref == "system" {
-            let palette =
-                QzyriumPalette::resolve("system", window.appearance(), &self.custom_themes);
+            let palette = QzyriumPalette::resolve_with_seasonal(
+                "system",
+                window.appearance(),
+                &self.custom_themes,
+                self.seasonal_themes,
+            );
             palette.apply(cx);
             cx.notify();
         }
@@ -777,7 +823,13 @@ impl AppState {
                 if let Some(pack) = res.flatten() {
                     s.reload_custom_themes();
                     if s.settings["general"]["theme"].as_str() == Some(&pack.id) {
-                        QzyriumPalette::resolve(&pack.id, appearance, &s.custom_themes).apply(cx);
+                        QzyriumPalette::resolve_with_seasonal(
+                            &pack.id,
+                            appearance,
+                            &s.custom_themes,
+                            s.seasonal_themes,
+                        )
+                        .apply(cx);
                     }
                     let msg =
                         cx.t_args("networksettings", "themeImported", &[("name", &pack.name)]);
@@ -799,7 +851,12 @@ impl AppState {
         }
         self.reload_custom_themes();
         if self.settings["general"]["theme"].as_str() == Some(id.as_str()) {
-            let palette = QzyriumPalette::resolve("dark", appearance, &self.custom_themes);
+            let palette = QzyriumPalette::resolve_with_seasonal(
+                "dark",
+                appearance,
+                &self.custom_themes,
+                self.seasonal_themes,
+            );
             palette.apply(cx);
             self.save_settings_patch(json!({ "general": { "theme": "dark" } }), cx);
         }

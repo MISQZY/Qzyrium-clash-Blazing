@@ -2,8 +2,8 @@ use super::{admin_elevation_banner, persist_capture_settings, SettingsPageView};
 use crate::components::form::mode_card;
 use crate::components::toolbar::outline_btn;
 use crate::components::{
-    card_frame, content_viewport_size, info_tooltip_icon, lucide_icon, page_heading,
-    page_spacing_for, render_switch_visual, surface_card, tour_target_probe,
+    content_viewport_size, info_tooltip_icon, lucide_icon, page_heading, page_spacing_for,
+    render_switch_visual, surface_card, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::NavTab;
@@ -340,9 +340,13 @@ impl SettingsPageView {
                             )
                             // 2. Unified Network Links Card with Header + Live Status + Inline Override Switches + Configure > (exact SettingsNetworkLinks.tsx)
                             .child(
-                                card_frame(&p)
+                                div()
+                                    .relative()
                                     .flex_shrink_0()
-                                    .overflow_hidden()
+                                    .child(
+                                        crate::components::card_frame_plain(&p)
+                                            .w_full()
+                                            .overflow_hidden()
                                     .child(
                                         div()
                                             .px(px(16.0))
@@ -479,6 +483,14 @@ impl SettingsPageView {
                                                     ),
                                             )
                                         }).collect::<Vec<_>>()
+                                    }),
+                                    )
+                                    .when(p.seasonal_effect.is_some(), |el| {
+                                        el.child(
+                                            crate::components::seasonal::card_seasonal_overlay(
+                                                &p, 14.0, false,
+                                            ),
+                                        )
                                     }),
                             )
                             // 3. Collapsible General Preference Groups

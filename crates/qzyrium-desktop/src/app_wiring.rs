@@ -23,7 +23,10 @@ use qzyrium_desktop::{
     },
     DesktopSysProxy, FileLogger, MihomoSupervisor, TrayController,
 };
-use qzyrium_gpui::{init_gpui, init_gpui_headless, CoreServices, CustomThemePack, QzyriumAssets};
+use qzyrium_gpui::{
+    init_gpui_headless_with_seasonal, init_gpui_with_seasonal, CoreServices, CustomThemePack,
+    QzyriumAssets,
+};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -198,6 +201,7 @@ pub(crate) fn run_app() -> Result<()> {
         secret,
         locale,
         theme_pref,
+        seasonal_themes,
         silent_setting,
         tray_hover_window_init,
         core_channel,
@@ -215,6 +219,7 @@ pub(crate) fn run_app() -> Result<()> {
             .unwrap_or("ru")
             .to_string();
         let theme = s["general"]["theme"].as_str().unwrap_or("dark").to_string();
+        let seasonal = s["general"]["seasonalThemes"].as_bool().unwrap_or(true);
         let silent = s["general"]["silentStart"].as_bool().unwrap_or(false);
         let hover_window =
             cfg!(windows) && s["general"]["trayHoverMode"].as_str().unwrap_or("window") == "window";
@@ -223,7 +228,18 @@ pub(crate) fn run_app() -> Result<()> {
             .unwrap_or("stable")
             .to_string();
         let cfg = LogRuntimeConfig::from_settings(&s);
-        (s, cp, sec, lang, theme, silent, hover_window, channel, cfg)
+        (
+            s,
+            cp,
+            sec,
+            lang,
+            theme,
+            seasonal,
+            silent,
+            hover_window,
+            channel,
+            cfg,
+        )
     });
     let log_cfg = Arc::new(RwLock::new(log_cfg_init));
 
@@ -370,9 +386,15 @@ pub(crate) fn run_app() -> Result<()> {
         );
 
         if hidden {
-            init_gpui_headless(cx, &locale, &theme_pref, &startup_themes);
+            init_gpui_headless_with_seasonal(
+                cx,
+                &locale,
+                &theme_pref,
+                &startup_themes,
+                seasonal_themes,
+            );
         } else {
-            init_gpui(cx, &locale, &theme_pref, &startup_themes);
+            init_gpui_with_seasonal(cx, &locale, &theme_pref, &startup_themes, seasonal_themes);
         }
 
         let tray = pre_run_tray.or_else(|| {

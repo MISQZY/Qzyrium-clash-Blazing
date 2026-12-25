@@ -8,7 +8,7 @@ mod split_dialog;
 use crate::components::form::{plain_select, SelectConfig};
 use crate::components::toolbar::{search_toolbar, toolbar_btn};
 use crate::components::{
-    app_tooltip, badge_pill_el, card_frame, content_viewport_size, copy_with_feedback, empty_state,
+    app_tooltip, badge_pill_el, content_viewport_size, copy_with_feedback, empty_state,
     lucide_icon, page_heading, page_spacing_for, proxy_target_colors, render_emoji_text, BadgeTone,
 };
 use crate::i18n::ActiveI18n;
@@ -365,131 +365,144 @@ impl Render for RulesPageView {
             ))
             // Virtualized 4-Column Rules Table (responsive clamped columns aligned with scrollbar gutter)
             .child(
-                card_frame(&p)
+                div()
+                    .relative()
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
-                    .overflow_hidden()
-                    // Sticky Table Header
+                    .flex()
+                    .flex_col()
                     .child(
-                        div()
-                            .rounded_t(px(13.0))
-                            .py(px(12.0))
-                            .pr(px(crate::components::SCROLLBAR_GUTTER))
-                            .bg(crate::components::tonal_well_bg(&p))
-                            .border_b_1()
-                            .border_color(crate::components::divider_color(&p))
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.0))
-                            .font_medium()
-                            .text_color(p.muted_foreground)
+                        crate::components::card_frame_plain(&p)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .overflow_hidden()
+                            // Sticky Table Header
                             .child(
                                 div()
-                                    .w(px(col_idx_w))
-                                    .flex_shrink_0()
-                                    .px(px(10.0))
-                                    .whitespace_nowrap()
-                                    .child(if cx.locale().starts_with("ru") {
-                                        "№"
-                                    } else {
-                                        "#"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(col_type_w))
-                                    .flex_shrink_0()
-                                    .px(px(10.0))
-                                    .truncate()
-                                    .child(cx.t("rules", "type")),
+                                    .rounded_t(px(13.0))
+                                    .py(px(12.0))
+                                    .pr(px(crate::components::SCROLLBAR_GUTTER))
+                                    .bg(crate::components::tonal_well_bg(&p))
+                                    .border_b_1()
+                                    .border_color(crate::components::divider_color(&p))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.0))
+                                    .font_medium()
+                                    .text_color(p.muted_foreground)
+                                    .child(
+                                        div()
+                                            .w(px(col_idx_w))
+                                            .flex_shrink_0()
+                                            .px(px(10.0))
+                                            .whitespace_nowrap()
+                                            .child(if cx.locale().starts_with("ru") {
+                                                "№"
+                                            } else {
+                                                "#"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(col_type_w))
+                                            .flex_shrink_0()
+                                            .px(px(10.0))
+                                            .truncate()
+                                            .child(cx.t("rules", "type")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .px(px(12.0))
+                                            .truncate()
+                                            .child(cx.t("rules", "match")),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(col_out_w))
+                                            .flex_shrink_0()
+                                            .px(px(10.0))
+                                            .truncate()
+                                            .child(cx.t("rules", "outbound")),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .px(px(12.0))
-                                    .truncate()
-                                    .child(cx.t("rules", "match")),
-                            )
-                            .child(
-                                div()
-                                    .w(px(col_out_w))
-                                    .flex_shrink_0()
-                                    .px(px(10.0))
-                                    .truncate()
-                                    .child(cx.t("rules", "outbound")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .min_h(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .when(filtered_count == 0, |col| {
-                                let st_start = self.state.clone();
-                                let action = (!running && has_profile).then(|| {
-                                    div()
-                                        .id("rules-empty-start-core")
-                                        .h(px(32.0))
-                                        .px(px(14.0))
-                                        .rounded(px(10.0))
-                                        .bg(p.primary)
-                                        .text_color(p.primary_foreground)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_xs()
-                                        .font_medium()
-                                        .cursor_pointer()
-                                        .hover(move |st| st.bg(p.primary.opacity(0.9)))
-                                        .on_click(move |_, _, cx| {
-                                            st_start
-                                                .update(cx, |s, cx| s.request_toggle_kernel(cx));
-                                        })
-                                        .child(lucide_icon("power", px(13.0), p.primary_foreground))
-                                        .child(cx.t("dashboard", "startCore"))
-                                        .into_any_element()
-                                });
-                                col.child(empty_state(
-                                    &p,
-                                    "tabler/route",
-                                    false,
-                                    if !running {
-                                        cx.t("rules", "startMihomoToLoadTheActiveRules")
-                                    } else if searching || type_filter != "all" {
-                                        cx.t("rules", "noRulesMatchYourFilters")
-                                    } else {
-                                        cx.t("rules", "noRoutingRulesReturnedByTheCore")
-                                    },
-                                    None,
-                                    action,
-                                ))
-                            })
-                            .when(filtered_count > 0, |col| {
-                                col.child(
-                                    div()
-                                        .relative()
-                                        .flex_1()
-                                        .min_h(px(0.0))
-                                        .w_full()
-                                        .overflow_hidden()
-                                        .child(
-                                            list(self.rows.clone(), move |pos, _, cx| {
-                                                let emoji_paths = emoji_arc.clone();
-                                                let mono = crate::theme::mono_font(cx);
-                                                let idx = indices[pos];
-                                                let r = &rules[idx];
-                                                let payload_copy = r.payload.clone();
-                                                let st_copy = st_list.clone();
-                                                let p_c = p_list.clone();
-                                                let p_h = p_list.clone();
-                                                let p_h2 = p_list.clone();
-                                                let is_highlighted =
-                                                    highlighted_rule_idx == Some(idx);
-                                                div()
+                                    .min_h(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .when(filtered_count == 0, |col| {
+                                        let st_start = self.state.clone();
+                                        let action = (!running && has_profile).then(|| {
+                                            div()
+                                                .id("rules-empty-start-core")
+                                                .h(px(32.0))
+                                                .px(px(14.0))
+                                                .rounded(px(10.0))
+                                                .bg(p.primary)
+                                                .text_color(p.primary_foreground)
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .text_xs()
+                                                .font_medium()
+                                                .cursor_pointer()
+                                                .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                                                .on_click(move |_, _, cx| {
+                                                    st_start.update(cx, |s, cx| {
+                                                        s.request_toggle_kernel(cx)
+                                                    });
+                                                })
+                                                .child(lucide_icon(
+                                                    "power",
+                                                    px(13.0),
+                                                    p.primary_foreground,
+                                                ))
+                                                .child(cx.t("dashboard", "startCore"))
+                                                .into_any_element()
+                                        });
+                                        col.child(empty_state(
+                                            &p,
+                                            "tabler/route",
+                                            false,
+                                            if !running {
+                                                cx.t("rules", "startMihomoToLoadTheActiveRules")
+                                            } else if searching || type_filter != "all" {
+                                                cx.t("rules", "noRulesMatchYourFilters")
+                                            } else {
+                                                cx.t("rules", "noRoutingRulesReturnedByTheCore")
+                                            },
+                                            None,
+                                            action,
+                                        ))
+                                    })
+                                    .when(filtered_count > 0, |col| {
+                                        col.child(
+                                            div()
+                                                .relative()
+                                                .flex_1()
+                                                .min_h(px(0.0))
+                                                .w_full()
+                                                .overflow_hidden()
+                                                .child(
+                                                    list(self.rows.clone(), move |pos, _, cx| {
+                                                        let emoji_paths = emoji_arc.clone();
+                                                        let mono = crate::theme::mono_font(cx);
+                                                        let idx = indices[pos];
+                                                        let r = &rules[idx];
+                                                        let payload_copy = r.payload.clone();
+                                                        let st_copy = st_list.clone();
+                                                        let p_c = p_list.clone();
+                                                        let p_h = p_list.clone();
+                                                        let p_h2 = p_list.clone();
+                                                        let is_highlighted =
+                                                            highlighted_rule_idx == Some(idx);
+                                                        div()
                                                     .id(("rule-row", idx))
                                                     .relative()
                                                     .w_full()
@@ -693,14 +706,20 @@ impl Render for RulesPageView {
                                                             ),
                                                     )
                                                     .into_any_element()
-                                            })
-                                            .size_full()
-                                            .pr(px(crate::components::SCROLLBAR_GUTTER)),
+                                                    })
+                                                    .size_full()
+                                                    .pr(px(crate::components::SCROLLBAR_GUTTER)),
+                                                )
+                                                .vertical_scrollbar(&self.rows),
                                         )
-                                        .vertical_scrollbar(&self.rows),
-                                )
-                            }),
-                    ),
+                                    }),
+                            ),
+                    )
+                    .when(p.seasonal_effect.is_some(), |el| {
+                        el.child(crate::components::seasonal::card_seasonal_overlay(
+                            &p, 14.0, false,
+                        ))
+                    }),
             )
             // Scoped Rule Providers Dialog
             .when(providers_open, |el| {

@@ -107,6 +107,7 @@ pub(super) fn render_proxy_node_card(
     let key_h = hover_key;
     div()
         .id(id)
+        .relative()
         .w_full()
         .min_w(px(0.0))
         .h(px(56.0))
@@ -121,6 +122,11 @@ pub(super) fn render_proxy_node_card(
             p_c.primary.opacity(0.35)
         } else {
             crate::components::card_border_color(&p_c)
+        })
+        .when(p_c.seasonal_effect.is_some(), |card| {
+            card.child(crate::components::seasonal::card_seasonal_overlay(
+                &p_c, 12.0, true,
+            ))
         })
         .flex()
         .items_center()

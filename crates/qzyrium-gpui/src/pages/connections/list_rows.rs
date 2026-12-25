@@ -270,6 +270,7 @@ pub(super) fn render_process_group_row(
         .child(
             div()
                 .id(SharedString::from(format!("proc-group-{}", proc_name)))
+                .relative()
                 .w_full()
                 .h_full()
                 .px(px(14.0))
@@ -277,6 +278,11 @@ pub(super) fn render_process_group_row(
                 .bg(p_c.card)
                 .border_1()
                 .border_color(crate::components::card_border_color(&p_c))
+                .when(p_c.seasonal_effect.is_some(), |el| {
+                    el.child(crate::components::seasonal::card_seasonal_overlay(
+                        &p_c, 14.0, false,
+                    ))
+                })
                 .flex()
                 .items_center()
                 .justify_between()
@@ -451,6 +457,7 @@ pub(super) fn render_flat_connection_row(
         .child(
             div()
                 .id(SharedString::from(format!("conn-row-{}", conn.id)))
+                .relative()
                 .w_full()
                 .h_full()
                 .px(px(14.0))
@@ -458,6 +465,11 @@ pub(super) fn render_flat_connection_row(
                 .bg(p_c.card)
                 .border_1()
                 .border_color(crate::components::card_border_color(&p_c))
+                .when(p_c.seasonal_effect.is_some(), |el| {
+                    el.child(crate::components::seasonal::card_seasonal_overlay(
+                        &p_c, 14.0, false,
+                    ))
+                })
                 .flex()
                 .items_center()
                 .justify_between()

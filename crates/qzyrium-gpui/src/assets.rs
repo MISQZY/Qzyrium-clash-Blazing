@@ -170,6 +170,21 @@ fn ui_lucide_icons_resolve() {
         "icons/external-link.svg",
         "icons/qr-code.svg",
         "icons/pin.svg",
+        "seasonal/snowflake-1.svg",
+        "seasonal/snowflake-2.svg",
+        "seasonal/snowflake-3.svg",
+        "seasonal/heart-1.svg",
+        "seasonal/heart-2.svg",
+        "seasonal/heart-petal.svg",
+        "seasonal/sakura-1.svg",
+        "seasonal/sakura-2.svg",
+        "seasonal/sakura-3.svg",
+        "seasonal/leaf-maple.svg",
+        "seasonal/leaf-birch.svg",
+        "seasonal/leaf-oak.svg",
+        "seasonal/spooky-bat.svg",
+        "seasonal/spooky-spark.svg",
+        "seasonal/spooky-moon.svg",
     ] {
         let bytes = QzyriumAssets
             .load(path)

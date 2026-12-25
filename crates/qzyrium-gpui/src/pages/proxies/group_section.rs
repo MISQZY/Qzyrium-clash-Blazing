@@ -235,6 +235,11 @@ pub(super) fn render_proxy_list_row(
                         .items_center()
                         .justify_between()
                         .gap(px(12.0))
+                        .when(p_c.seasonal_effect.is_some(), |el| {
+                            el.child(crate::components::seasonal::card_seasonal_overlay(
+                                &p_c, 14.0, true,
+                            ))
+                        })
                         .cursor_pointer()
                         .hover({
                             let hover_bg = crate::components::tonal_well_bg(&p_c);
@@ -485,6 +490,7 @@ pub(super) fn render_proxy_list_row(
                 .when(*expanded && *empty, |row| {
                     row.child(
                         div()
+                            .relative()
                             .w_full()
                             .mt(px(6.0))
                             .h(px(EMPTY_GROUP_BOX_HEIGHT))
@@ -498,6 +504,11 @@ pub(super) fn render_proxy_list_row(
                             .border_1()
                             .border_color(crate::components::card_border_color(&p_c))
                             .rounded(px(12.0))
+                            .when(p_c.seasonal_effect.is_some(), |el| {
+                                el.child(crate::components::seasonal::card_seasonal_overlay(
+                                    &p_c, 12.0, false,
+                                ))
+                            })
                             .child(cx.t(
                                 "proxies",
                                 if running {

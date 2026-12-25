@@ -12,8 +12,8 @@ use crate::components::toolbar::{
     icon_btn, icon_btn_disabled, search_toolbar, segmented_tabs, toolbar_checkbox_pill,
 };
 use crate::components::{
-    app_tooltip, card_frame, content_viewport_size, copy_with_feedback, empty_state, lucide_icon,
-    page_heading, page_spacing_for,
+    app_tooltip, content_viewport_size, copy_with_feedback, empty_state, lucide_icon, page_heading,
+    page_spacing_for,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -494,12 +494,20 @@ impl Render for LogsPageView {
             ))
             // Virtualized Monospace Terminal Log Panel
             .child(
-                card_frame(&p)
+                div()
+                    .relative()
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
-                    .font_family(crate::theme::mono_font(cx))
-                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        crate::components::card_frame_plain(&p)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .font_family(crate::theme::mono_font(cx))
+                            .overflow_hidden()
                     .when(visible_count == 0, |col| {
                         col.child(empty_state(
                             &p,
@@ -642,6 +650,12 @@ impl Render for LogsPageView {
                                 )
                                 .vertical_scrollbar(&self.rows),
                         )
+                    }),
+                    )
+                    .when(p.seasonal_effect.is_some(), |el| {
+                        el.child(crate::components::seasonal::card_seasonal_overlay(
+                            &p, 14.0, false,
+                        ))
                     }),
             )
     }

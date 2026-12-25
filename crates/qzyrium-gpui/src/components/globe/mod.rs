@@ -268,6 +268,7 @@ impl GlobeView {
         let twinkle_shared = Rc::new(RefCell::new(TwinkleSharedState {
             epoch: now,
             dot_color: Hsla::transparent_black(),
+            warm_spark_color: None,
             dot_r: 1.5,
             is_dark: true,
             strength: 0.0,

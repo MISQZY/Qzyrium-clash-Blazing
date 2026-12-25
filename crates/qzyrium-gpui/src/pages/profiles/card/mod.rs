@@ -107,6 +107,11 @@ impl ProfilesPageView {
             .flex()
             .flex_col()
             .gap(px(if is_cards { 14.0 } else { 16.0 }))
+            .when(p.seasonal_effect.is_some(), |card| {
+                card.child(crate::components::seasonal::card_seasonal_overlay(
+                    &p, 16.0, false,
+                ))
+            })
             .child(self.render_card_header(&p, prof, is_updating, animate, open_menu_up, cx))
             .child(if is_cards {
                 self.render_card_body_cards(&p, prof, summary, cx)

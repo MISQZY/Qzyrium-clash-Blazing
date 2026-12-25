@@ -389,5 +389,8 @@
   "routingRollbackError": "{error}. Routing rollback failed: {rollback}",
   "profileRollbackError": "{error}. Profile rollback failed: {rollback}",
   "coreRollbackError": "{error}. Core rollback failed: {rollback}",
-  "coreControllerLabel": "controller"
+  "coreControllerLabel": "controller",
+  "seasonalThemes": "Seasonal themes",
+  "seasonalThemesDescription": "Automatically apply festive themes during special events.",
+  "themeOverriddenBySeasonal": "Currently overridden by the active seasonal theme. Turn off Seasonal themes above to use this theme."
 }
