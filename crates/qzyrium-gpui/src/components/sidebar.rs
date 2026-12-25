@@ -344,7 +344,11 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
     };
     let dl_label = if app_downloading_update {
         match app_update_progress {
-            Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
+            Some(pct) => {
+                let base = cx.t("networksettings", "updateDownloading");
+                let base = base.trim_end_matches(['…', '.', ' ']);
+                format!("{} {}%", base, pct)
+            }
             None => cx.t("networksettings", "updateDownloading"),
         }
     } else if app_update_ready {
@@ -356,6 +360,7 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
     div()
         .id("sidebar-update-indicator")
         .flex()
+        .flex_shrink_0()
         .items_center()
         .gap(px(10.0))
         .min_h(px(44.0))
@@ -363,6 +368,7 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
         .when(!frame.is_horizontal && !frame.compact_vertical, |b| {
             b.pl(px(10.0 + 5.5 * (256.0 - frame.width) / 192.0))
                 .pr(px(10.0))
+                .py(px(8.0))
         })
         .when(frame.compact_vertical, |b| {
             b.flex_col()
@@ -406,11 +412,14 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
             lucide_icon("download", px(16.0), p.primary).into_any_element()
         })
         .when(frame.show_labels && !frame.compact_vertical, |b| {
+            let allow_wrap = frame.width >= 180.0;
             b.child(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .truncate()
+                    .line_height(px(15.0))
+                    .when(allow_wrap, |el| el.whitespace_normal())
+                    .when(!allow_wrap, |el| el.truncate())
                     .opacity(frame.label_alpha)
                     .child(dl_label),
             )

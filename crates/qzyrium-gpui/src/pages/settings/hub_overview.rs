@@ -234,14 +234,15 @@ impl SettingsPageView {
                                         .child(stable_label(
                                             if app_downloading {
                                                 match app_dl_progress {
-                                                    Some(pct) => format!(
-                                                        "{} {}%",
-                                                        cx.t(
+                                                    Some(pct) => {
+                                                        let base = cx.t(
                                                             "networksettings",
-                                                            "updateDownloading"
-                                                        ),
-                                                        pct
-                                                    ),
+                                                            "updateDownloading",
+                                                        );
+                                                        let base =
+                                                            base.trim_end_matches(['…', '.', ' ']);
+                                                        format!("{} {}%", base, pct)
+                                                    }
                                                     None => {
                                                         cx.t("networksettings", "updateDownloading")
                                                     }
@@ -253,10 +254,13 @@ impl SettingsPageView {
                                             },
                                             [
                                                 cx.t("networksettings", "downloadUpdate"),
-                                                format!(
-                                                    "{} 100%",
-                                                    cx.t("networksettings", "updateDownloading")
-                                                ),
+                                                {
+                                                    let base = cx
+                                                        .t("networksettings", "updateDownloading");
+                                                    let base =
+                                                        base.trim_end_matches(['…', '.', ' ']);
+                                                    format!("{} 100%", base)
+                                                },
                                                 cx.t("networksettings", "restartToUpdate"),
                                             ],
                                         )),
