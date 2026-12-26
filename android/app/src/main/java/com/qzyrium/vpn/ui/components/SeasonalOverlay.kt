@@ -1,6 +1,5 @@
 package com.qzyrium.vpn.ui.components
 
-import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +43,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -799,9 +799,10 @@ internal fun SeasonalOverlay(
     val colors = LocalQzyriumColors.current
     val particles = remember { buildParticles() }
     val scratchPath = remember { Path() }
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val animatorsEnabled = remember {
-        runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+    val animatorsEnabled = remember(context) {
+        areSystemAnimatorsEnabled(context.applicationContext ?: context)
     }
     var elapsedSecs by remember { mutableFloatStateOf(0f) }
 
