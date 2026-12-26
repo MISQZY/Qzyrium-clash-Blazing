@@ -3,6 +3,7 @@
 use super::{AppState, CoreState, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::{Context, Window};
+use qzyrium_core::geo::{is_cached_origin_fresh, load_cached_globe_origin, GLOBE_ORIGIN_CACHE_TTL};
 use qzyrium_core::updater::{fetch_whats_new_releases_since, AppReleaseTarget};
 use qzyrium_core::{
     resolve_vpn_status, LogMessage, LogSource, TrafficSample, VpnMode, VpnStatusKind,
@@ -94,6 +95,7 @@ impl AppState {
                     .await
                     .unwrap_or_default();
                 let run = services.hooks.is_core_running().await;
+                let cached_origin = load_cached_globe_origin(&services.data_dir);
                 (
                     s,
                     reconciled_settings,
@@ -101,11 +103,25 @@ impl AppState {
                     (profs, active),
                     run,
                     yaml,
+                    cached_origin,
                 )
             },
-            move |(settings, reconciled, had_dangling_active, profiles, running, active_yaml),
+            move |(
+                settings,
+                reconciled,
+                had_dangling_active,
+                profiles,
+                running,
+                active_yaml,
+                cached_origin,
+            ),
                   state,
                   cx| {
+                if let Some(cached) = cached_origin {
+                    state.globe_origin_stale =
+                        !is_cached_origin_fresh(&cached, GLOBE_ORIGIN_CACHE_TTL);
+                    state.globe_origin = Some(cached.point);
+                }
                 state.reload_custom_themes();
                 state.reload_custom_localizations();
                 // Do not overwrite settings that were already applied by app_wiring or edited by the user
@@ -207,8 +223,10 @@ impl AppState {
                 }
                 state.ensure_periodic_app_update_check(cx);
 
-                // Fetch direct origin for 3D Globe lazily (only when Dashboard globe is actually visible)
+                // Fetch direct origin for 3D Globe (uses disk cache when fresh, `no_proxy` when
+                // TUN is off, or Mihomo's authenticated `DIRECT` probe when TUN is running).
                 state.ensure_globe_origin(cx);
+                state.recompute_globe_locations(cx);
                 cx.notify();
             },
         );
@@ -430,12 +448,16 @@ impl AppState {
         self.connections_pending = false;
         self.connections_consecutive_errors = 0;
         self.core_status = CoreState::Running;
+        if self.tun_enabled {
+            self.mark_tun_activation();
+        }
         self.session_started_at = Some(std::time::Instant::now());
         self.session_upload = 0;
         self.session_download = 0;
         self.clear_traffic_history();
         self.traffic_accounting.reset();
         self.refresh_running_core_state(cx);
+        self.ensure_globe_origin(cx);
         if !self.app_update_check_succeeded
             && self.settings["general"]["autoCheckUpdates"]
                 .as_bool()
@@ -467,6 +489,7 @@ impl AppState {
         self.busy = true;
         self.error = None;
         self.core_status = CoreState::Starting;
+        self.mark_tun_activation();
         cx.notify();
 
         let write_tx = self.settings_write_tx.clone();
@@ -537,6 +560,9 @@ impl AppState {
         self.error = None;
         if starting {
             self.core_status = CoreState::Starting;
+            if self.tun_enabled {
+                self.mark_tun_activation();
+            }
         }
         cx.notify();
 
@@ -596,6 +622,7 @@ impl AppState {
                         } else {
                             s.core_status = CoreState::Stopped;
                             s.clear_session(cx);
+                            s.ensure_globe_origin(cx);
                         }
                     }
                     Ok(Err((err, rollback))) => {
@@ -618,6 +645,9 @@ impl AppState {
         }
         self.busy = true;
         self.core_status = CoreState::Starting;
+        if self.tun_enabled {
+            self.mark_tun_activation();
+        }
         self.reset_session_state(false, cx);
         cx.notify();
         self.spawn_tokio(
@@ -790,6 +820,9 @@ impl AppState {
         cx.notify();
 
         let running = self.core_status == CoreState::Running;
+        if running && tun {
+            self.mark_tun_activation();
+        }
         let write_tx = self.settings_write_tx.clone();
         enum RoutingUpdateOutcome {
             Applied(u64, Value),
@@ -850,10 +883,14 @@ impl AppState {
                         s.tun_enabled = tun;
                         s.sys_proxy_enabled = proxy;
                         if running && old.0 != tun {
+                            if tun {
+                                s.mark_tun_activation();
+                            }
                             s.traffic = TrafficSample::default();
                             s.clear_traffic_history();
                             s.traffic_accounting.reset();
                             s.refresh_running_core_state(cx);
+                            s.ensure_globe_origin(cx);
                         }
                     }
                     Ok(RoutingUpdateOutcome::SettingsRollbackFailed(err, rollback)) => {

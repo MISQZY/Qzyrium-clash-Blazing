@@ -283,7 +283,8 @@ impl DesktopBridgeHooks {
             qzyrium_service::client::start_core(profile_yaml, s.clone(), custom_rules).await?
         };
         self.api_client
-            .reconfigure(handle.controller_port, Some(handle.secret));
+            .reconfigure(handle.controller_port, Some(handle.secret.clone()));
+        self.set_direct_probe(handle.direct_probe_port, Some(&handle.secret));
         self.using_service
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.mark_core_started(Some(handle.pid));
@@ -441,10 +442,20 @@ impl DesktopBridgeHooks {
             }
         }
 
-        let builder = ActiveConfigBuilder::from_settings(s.clone());
+        let base_builder = ActiveConfigBuilder::from_settings(s.clone());
+        let preview = base_builder.resolve_effective_core(&profile_yaml);
+        let probe_port = if tun_enable {
+            qzyrium_core::config_builder::allocate_direct_probe_port(&[
+                preview.mixed_port,
+                preview.controller_port,
+            ])
+        } else {
+            None
+        };
         let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
-        let (rendered, effective) =
-            builder.render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
+        let (rendered, effective) = base_builder
+            .with_direct_probe_port(probe_port)
+            .render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
         let mixed_port = effective.mixed_port;
         let controller_port = effective.controller_port;
 
@@ -467,7 +478,7 @@ impl DesktopBridgeHooks {
 
         self.supervisor
             .set_low_memory_mode(s["general"]["lowMemoryMode"].as_bool().unwrap_or(false));
-        self.api_client.reconfigure(controller_port, secret);
+        self.api_client.reconfigure(controller_port, secret.clone());
         if let Err(e) = self
             .supervisor
             .start_with_controller(&self.run_dir, &self.config_path, Some(controller_port))
@@ -488,6 +499,7 @@ impl DesktopBridgeHooks {
         }
         stager.cleanup_backup();
 
+        self.set_direct_probe(effective.direct_probe_port, secret.as_deref());
         self.mark_core_started(None);
         self.restore_saved_proxy_selections(&s).await;
 
@@ -539,10 +551,24 @@ impl DesktopBridgeHooks {
             return self.start_core_impl().await;
         }
 
-        let builder = ActiveConfigBuilder::from_settings(s.clone());
+        let base_builder = ActiveConfigBuilder::from_settings(s.clone());
+        let preview = base_builder.resolve_effective_core(&profile_yaml);
+        let probe_port = if tun_enable {
+            self.current_direct_probe_port()
+                .filter(|&p| p != preview.mixed_port && p != preview.controller_port)
+                .or_else(|| {
+                    qzyrium_core::config_builder::allocate_direct_probe_port(&[
+                        preview.mixed_port,
+                        preview.controller_port,
+                    ])
+                })
+        } else {
+            None
+        };
         let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
-        let (rendered, effective) =
-            builder.render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
+        let (rendered, effective) = base_builder
+            .with_direct_probe_port(probe_port)
+            .render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
         let mixed_port = effective.mixed_port;
         let controller_port = effective.controller_port;
 
@@ -632,6 +658,7 @@ impl DesktopBridgeHooks {
         {
             let _ = self.api_client.close_all_connections().await;
         }
+        self.set_direct_probe(effective.direct_probe_port, secret.as_deref());
         self.mark_core_started(None);
         self.restore_saved_proxy_selections(&s).await;
         self.apply_sys_proxy_from_settings(sys_proxy_enable && !tun_enable, &s, mixed_port)

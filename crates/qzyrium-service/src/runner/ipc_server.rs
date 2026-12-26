@@ -678,6 +678,7 @@ pub(super) async fn run_ipc_server_with_ready(
         core_pid: None,
         controller_port: None,
         mixed_port: None,
+        direct_probe_port: None,
         mihomo_version: None,
     }));
     let root_arc = Arc::new(root.clone());

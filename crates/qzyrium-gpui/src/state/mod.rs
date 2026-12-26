@@ -117,6 +117,8 @@ pub struct AppState {
 
     // Globe
     pub globe_origin: Option<GlobePoint>,
+    globe_origin_stale: bool,
+    globe_origin_direct_gen: u64,
     globe_origin_inflight: bool,
     globe_origin_last_attempt: Option<std::time::Instant>,
     pub globe_locations: Arc<GlobeLocations>,
@@ -327,6 +329,8 @@ impl AppState {
             session_download: 0,
             session_started_at: None,
             globe_origin: None,
+            globe_origin_stale: true,
+            globe_origin_direct_gen: 0,
             globe_origin_inflight: false,
             globe_origin_last_attempt: None,
             globe_locations: Arc::new(GlobeLocations::default()),

@@ -6,12 +6,80 @@ use crate::models::{
 };
 use crate::net::{build_client, read_response_capped, HttpClientOpts};
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_ORIGIN_JSON_BYTES: usize = 256 * 1024;
+const MAX_ORIGIN_CACHE_BYTES: u64 = 16 * 1024;
+const MAX_FUTURE_CLOCK_SKEW_SECS: u64 = 300;
+
+pub const GLOBE_ORIGIN_CACHE_FILE: &str = "globe-origin.json";
+pub const GLOBE_ORIGIN_CACHE_TTL: Duration = Duration::from_secs(12 * 3600);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedGlobeOrigin {
+    pub point: GlobePoint,
+    pub fetched_at_unix: u64,
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_valid_globe_point(point: &GlobePoint) -> bool {
+    point.lat.is_finite()
+        && point.lon.is_finite()
+        && (-90.0..=90.0).contains(&point.lat)
+        && (-180.0..=180.0).contains(&point.lon)
+        && !point.label.trim().is_empty()
+}
+
+/// Load the last persisted direct client origin from `<data_dir>/globe-origin.json`.
+pub fn load_cached_globe_origin(data_dir: &Path) -> Option<CachedGlobeOrigin> {
+    let path = data_dir.join(GLOBE_ORIGIN_CACHE_FILE);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_ORIGIN_CACHE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    let cached: CachedGlobeOrigin = serde_json::from_slice(&bytes).ok()?;
+    if !is_valid_globe_point(&cached.point) || cached.fetched_at_unix == 0 {
+        return None;
+    }
+    Some(cached)
+}
+
+/// Return true if a cached direct origin is still within `max_age` (and not unreasonably in the future).
+pub fn is_cached_origin_fresh(cached: &CachedGlobeOrigin, max_age: Duration) -> bool {
+    let now = unix_now_secs();
+    if cached.fetched_at_unix == 0
+        || cached.fetched_at_unix > now.saturating_add(MAX_FUTURE_CLOCK_SKEW_SECS)
+    {
+        return false;
+    }
+    now.saturating_sub(cached.fetched_at_unix) <= max_age.as_secs()
+}
+
+/// Atomically persist a verified direct client origin to `<data_dir>/globe-origin.json`.
+pub fn save_cached_globe_origin(data_dir: &Path, point: &GlobePoint) -> anyhow::Result<()> {
+    if !is_valid_globe_point(point) {
+        anyhow::bail!("Refusing to cache invalid globe origin coordinates");
+    }
+    let payload = CachedGlobeOrigin {
+        point: point.clone(),
+        fetched_at_unix: unix_now_secs(),
+    };
+    let bytes = serde_json::to_vec(&payload)?;
+    crate::atomic::write_atomic(&data_dir.join(GLOBE_ORIGIN_CACHE_FILE), &bytes, false)
+}
 
 async fn fetch_json_capped(client: &Client, url: &str) -> Option<Value> {
     let resp = client.get(url).send().await.ok()?;
@@ -43,8 +111,55 @@ fn parse_origin_point(val: &Value, country_key: &str) -> Option<GlobePoint> {
     })
 }
 
+async fn fetch_origin_with_client(
+    client: &Client,
+    primary_url: &str,
+    fallback_url: &str,
+) -> Option<GlobePoint> {
+    if let Some(val) = fetch_json_capped(client, primary_url).await {
+        if val["success"].as_bool().unwrap_or(false) {
+            if let Some(pt) = parse_origin_point(&val, "country") {
+                return Some(pt);
+            }
+        }
+    }
+
+    if let Some(val) = fetch_json_capped(client, fallback_url).await {
+        if let Some(pt) = parse_origin_point(&val, "country_name") {
+            return Some(pt);
+        }
+    }
+
+    None
+}
+
 /// Resolve user's real direct origin geolocation (using ipwho.is / ipapi.co without proxy).
 pub async fn fetch_direct_origin() -> Option<GlobePoint> {
+    fetch_direct_origin_via(None).await
+}
+
+/// Resolve user's real direct origin geolocation, optionally routing through an authenticated
+/// loopback Mihomo `proxy: DIRECT` HTTP listener so requests bypass active TUN & Global mode.
+pub async fn fetch_direct_origin_via(direct_proxy_url: Option<&str>) -> Option<GlobePoint> {
+    let trimmed_proxy = direct_proxy_url.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(proxy_url) = trimmed_proxy {
+        let client = build_client(HttpClientOpts {
+            user_agent: None,
+            timeout: Some(Duration::from_secs(6)),
+            proxy_url: Some(proxy_url),
+            no_proxy: false,
+            allow_idle_pool: false,
+            ..Default::default()
+        })
+        .ok()?;
+        return fetch_origin_with_client(
+            &client,
+            DEFAULT_GEOIP_LOOKUP_URL,
+            "https://ipapi.co/json/",
+        )
+        .await;
+    }
+
     static DIRECT_CLIENT: OnceLock<Option<Client>> = OnceLock::new();
     let client = DIRECT_CLIENT
         .get_or_init(|| {
@@ -58,21 +173,7 @@ pub async fn fetch_direct_origin() -> Option<GlobePoint> {
         })
         .as_ref()?;
 
-    if let Some(val) = fetch_json_capped(client, DEFAULT_GEOIP_LOOKUP_URL).await {
-        if val["success"].as_bool().unwrap_or(false) {
-            if let Some(pt) = parse_origin_point(&val, "country") {
-                return Some(pt);
-            }
-        }
-    }
-
-    if let Some(val) = fetch_json_capped(client, "https://ipapi.co/json/").await {
-        if let Some(pt) = parse_origin_point(&val, "country_name") {
-            return Some(pt);
-        }
-    }
-
-    None
+    fetch_origin_with_client(client, DEFAULT_GEOIP_LOOKUP_URL, "https://ipapi.co/json/").await
 }
 
 pub fn resolve_globe_locations_for_mode(
@@ -504,5 +605,120 @@ mod globe_tests {
             .unwrap();
         assert_eq!(ok["country"], "Germany");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn cached_globe_origin_roundtrip_validation_and_freshness() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_cached_globe_origin(dir.path()).is_none());
+
+        let point = GlobePoint {
+            lat: 55.7558,
+            lon: 37.6173,
+            label: "Moscow, Russia".into(),
+            country_code: Some("RU".into()),
+            city: Some("Moscow".into()),
+        };
+        save_cached_globe_origin(dir.path(), &point).unwrap();
+
+        let loaded = load_cached_globe_origin(dir.path()).unwrap();
+        assert_eq!(loaded.point, point);
+        assert!(is_cached_origin_fresh(&loaded, GLOBE_ORIGIN_CACHE_TTL));
+
+        let expired = CachedGlobeOrigin {
+            point: point.clone(),
+            fetched_at_unix: loaded.fetched_at_unix.saturating_sub(24 * 3600),
+        };
+        assert!(!is_cached_origin_fresh(&expired, GLOBE_ORIGIN_CACHE_TTL));
+
+        let future_skew = CachedGlobeOrigin {
+            point: point.clone(),
+            fetched_at_unix: loaded.fetched_at_unix.saturating_add(3600),
+        };
+        assert!(!is_cached_origin_fresh(
+            &future_skew,
+            GLOBE_ORIGIN_CACHE_TTL
+        ));
+
+        // Invalid coordinates must be rejected both on save and load
+        let invalid = GlobePoint {
+            lat: 999.0,
+            lon: 0.0,
+            label: "Mars".into(),
+            country_code: None,
+            city: None,
+        };
+        assert!(save_cached_globe_origin(dir.path(), &invalid).is_err());
+
+        std::fs::write(
+            dir.path().join(GLOBE_ORIGIN_CACHE_FILE),
+            br#"{"point":{"lat":120.0,"lon":0.0,"label":"Bad"},"fetchedAtUnix":1700000000}"#,
+        )
+        .unwrap();
+        assert!(load_cached_globe_origin(dir.path()).is_none());
+    }
+
+    #[tokio::test]
+    async fn origin_fetch_via_authenticated_proxy_sends_proxy_authorization() {
+        use base64::Engine as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let expected_auth = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("qzyrium:probe-secret")
+        );
+        let expected_auth_clone = expected_auth.clone();
+
+        let proxy = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"success":true,"latitude":55.75,"longitude":37.62,"country":"Russia","country_code":"RU","city":"Moscow"}"#;
+            let resp = if req.lines().any(|l| {
+                l.eq_ignore_ascii_case(&format!("proxy-authorization: {expected_auth_clone}"))
+            }) {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            } else {
+                "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+            req
+        });
+
+        let proxy_url =
+            crate::config_builder::format_direct_probe_proxy_url(proxy_port, "probe-secret")
+                .unwrap();
+        let client = build_client(HttpClientOpts {
+            user_agent: None,
+            timeout: Some(Duration::from_secs(3)),
+            proxy_url: Some(&proxy_url),
+            no_proxy: false,
+            allow_idle_pool: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let pt = fetch_origin_with_client(
+            &client,
+            "http://ipwho.example/",
+            "http://ipapi.example/json/",
+        )
+        .await
+        .expect("authenticated proxy must return origin point");
+        assert_eq!(pt.country_code.as_deref(), Some("RU"));
+        assert_eq!(pt.city.as_deref(), Some("Moscow"));
+        let raw_req = proxy.await.unwrap();
+        assert!(raw_req.to_ascii_lowercase().contains(&format!(
+            "proxy-authorization: {}",
+            expected_auth.to_ascii_lowercase()
+        )));
     }
 }

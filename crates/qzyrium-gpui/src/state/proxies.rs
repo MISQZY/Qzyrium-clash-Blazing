@@ -7,7 +7,9 @@ use qzyrium_core::converter::{
     download_emoji_svg, download_profile_logo, emoji_cache_path, logo_cache_path,
     parse_offline_proxies, split_emoji_segments,
 };
-use qzyrium_core::geo::{fetch_direct_origin, resolve_globe_chains, LocalGeoIp};
+use qzyrium_core::geo::{
+    fetch_direct_origin_via, resolve_globe_chains, save_cached_globe_origin, LocalGeoIp,
+};
 use qzyrium_core::service_check::{
     default_service_check_targets, remnawave_geocheck_targets, run_service_checks_for_node,
 };
@@ -28,38 +30,93 @@ impl AppState {
         })
     }
 
+    pub(super) fn mark_tun_activation(&mut self) {
+        self.globe_origin_direct_gen = self.globe_origin_direct_gen.wrapping_add(1);
+    }
+
+    fn is_tun_active_or_starting(&self) -> bool {
+        self.tun_enabled && matches!(self.core_status, CoreState::Starting | CoreState::Running)
+    }
+
+    fn resolve_safe_globe_origin_transport(&self) -> Option<Option<String>> {
+        if self.is_tun_active_or_starting() {
+            // Never perform a plain `no_proxy` origin lookup while TUN is active/starting:
+            // OS packets still enter TUN and get routed through a proxy node in Rule/Global mode.
+            // Require the core's authenticated loopback `proxy: DIRECT` probe listener instead.
+            self.services.hooks.direct_probe_proxy_url().map(Some)
+        } else {
+            Some(None)
+        }
+    }
+
     pub fn ensure_globe_origin(&mut self, cx: &mut Context<Self>) {
         if self.is_view_inactive()
             || self.active_tab != NavTab::Dashboard
             || self.lite_dashboard
-            || self.globe_origin.is_some()
             || self.globe_origin_inflight
+            || (self.globe_origin.is_some() && !self.globe_origin_stale)
         {
             return;
         }
+        let Some(direct_probe) = self.resolve_safe_globe_origin_transport() else {
+            return;
+        };
         if self
             .globe_origin_last_attempt
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
         {
             return;
         }
-        self.refresh_globe_origin(cx);
+        self.refresh_globe_origin_with(direct_probe, cx);
     }
 
     pub fn refresh_globe_origin(&mut self, cx: &mut Context<Self>) {
         if self.globe_origin_inflight {
             return;
         }
+        let Some(direct_probe) = self.resolve_safe_globe_origin_transport() else {
+            return;
+        };
+        self.refresh_globe_origin_with(direct_probe, cx);
+    }
+
+    fn refresh_globe_origin_with(&mut self, direct_probe: Option<String>, cx: &mut Context<Self>) {
+        if self.globe_origin_inflight {
+            return;
+        }
+        let used_direct_probe = direct_probe.is_some();
+        let expected_direct_gen = self.globe_origin_direct_gen;
         self.globe_origin_inflight = true;
         self.globe_origin_last_attempt = Some(std::time::Instant::now());
         self.spawn_tokio_default(
             cx,
-            |_| async move { fetch_direct_origin().await },
-            |origin, s, cx| {
+            move |services| async move {
+                let origin = fetch_direct_origin_via(direct_probe.as_deref()).await;
+                (origin, services.data_dir.clone())
+            },
+            move |(origin, data_dir), s, cx| {
                 s.globe_origin_inflight = false;
-                if origin.is_some() {
-                    s.globe_origin = origin;
+                if !used_direct_probe
+                    && (s.globe_origin_direct_gen != expected_direct_gen
+                        || s.is_tun_active_or_starting())
+                {
+                    // TUN started while an unproxied `no_proxy` origin check was in flight;
+                    // discard the potentially TUN-routed result and allow an immediate retry
+                    // via the authenticated `DIRECT` probe once TUN is ready.
+                    s.globe_origin_last_attempt = None;
+                    s.ensure_globe_origin(cx);
+                    return;
+                }
+                if let Some(pt) = origin {
+                    let pt_for_save = pt.clone();
+                    s.globe_origin = Some(pt);
+                    s.globe_origin_stale = false;
                     s.recompute_globe_locations(cx);
+                    s.services.tokio.spawn_blocking(move || {
+                        if let Err(err) = save_cached_globe_origin(&data_dir, &pt_for_save) {
+                            tracing::warn!("Failed to save globe origin cache: {err}");
+                        }
+                    });
                     cx.notify();
                 }
             },

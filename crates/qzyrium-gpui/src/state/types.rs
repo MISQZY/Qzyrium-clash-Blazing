@@ -150,6 +150,11 @@ pub trait DesktopHooks: Send + Sync {
     }
     fn set_sys_proxy(&self, enabled: bool) -> BoxFuture<Result<()>>;
     fn is_core_running(&self) -> BoxFuture<bool>;
+    /// Authenticated loopback HTTP proxy (`proxy: DIRECT`) hosted by the running Mihomo core
+    /// while TUN is enabled, allowing direct origin geolocation to bypass TUN & Global mode.
+    fn direct_probe_proxy_url(&self) -> Option<String> {
+        None
+    }
     fn is_elevated(&self) -> bool {
         false
     }

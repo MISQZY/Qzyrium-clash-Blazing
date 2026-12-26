@@ -265,6 +265,7 @@ pub(crate) fn run_app() -> Result<()> {
         using_service: using_service.clone(),
         core_epoch_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         core_epoch_tx,
+        direct_probe_endpoint: Arc::new(RwLock::new(None)),
         active_binary_path,
         data_dir: data_dir.clone(),
         settings: settings.clone(),

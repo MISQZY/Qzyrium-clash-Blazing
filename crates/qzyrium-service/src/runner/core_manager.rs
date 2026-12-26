@@ -1,7 +1,7 @@
 use crate::protocol::{CoreHandleInfo, ServiceStatus, PROTOCOL_VERSION, SERVICE_REVISION};
 use crate::security::{verify_manifest_and_mihomo, KillOnCloseJob};
 use anyhow::{bail, Context, Result};
-use qzyrium_core::config_builder::ActiveConfigBuilder;
+use qzyrium_core::config_builder::{allocate_direct_probe_port, ActiveConfigBuilder};
 use qzyrium_core::models::{CustomRuleItem, EffectiveCoreSummary};
 use qzyrium_core::process::{build_mihomo_command, ConfigStager};
 use qzyrium_core::settings::{generate_controller_secret, validate_settings_value};
@@ -96,6 +96,7 @@ struct RunningCore {
     pid: u32,
     controller_port: u16,
     mixed_port: u16,
+    direct_probe_port: Option<u16>,
     secret: String,
     low_mem: bool,
 }
@@ -140,6 +141,7 @@ impl CoreManager {
             core_pid: self.running.as_ref().map(|c| c.pid),
             controller_port: self.running.as_ref().map(|c| c.controller_port),
             mixed_port: self.running.as_ref().map(|c| c.mixed_port),
+            direct_probe_port: self.running.as_ref().and_then(|c| c.direct_probe_port),
             mihomo_version: self.mihomo_version.clone(),
         }
     }
@@ -210,6 +212,7 @@ impl CoreManager {
         custom_rules: &[CustomRuleItem],
         runtime_secret: &str,
         required_ctrl_port: Option<u16>,
+        preferred_probe_port: Option<u16>,
     ) -> Result<Option<PreparedConfig>> {
         // Verify pinned admin-only mihomo.exe SHA-256 on blocking pool before touching any running core
         let root_for_verify = self.root_dir.clone();
@@ -243,9 +246,21 @@ impl CoreManager {
         let profile_yaml_owned = profile_yaml.to_string();
         let custom_rules_owned = custom_rules.to_vec();
         let (rendered, effective) = tokio::task::spawn_blocking(move || {
-            let builder =
+            let base_builder =
                 ActiveConfigBuilder::from_settings(settings).with_strict_service_mode(true);
-            builder.render_with_rules_and_effective(&profile_yaml_owned, &custom_rules_owned)
+            let preview = base_builder.resolve_effective_core(&profile_yaml_owned);
+            let probe_port = if preview.tun_enabled {
+                preferred_probe_port
+                    .filter(|&p| p > 0 && p != preview.mixed_port && p != preview.controller_port)
+                    .or_else(|| {
+                        allocate_direct_probe_port(&[preview.mixed_port, preview.controller_port])
+                    })
+            } else {
+                None
+            };
+            base_builder
+                .with_direct_probe_port(probe_port)
+                .render_with_rules_and_effective(&profile_yaml_owned, &custom_rules_owned)
         })
         .await
         .context("Config render worker panicked")??;
@@ -403,6 +418,7 @@ impl CoreManager {
             pid,
             controller_port: prepared.effective.controller_port,
             mixed_port: prepared.effective.mixed_port,
+            direct_probe_port: prepared.effective.direct_probe_port,
             secret: runtime_secret.clone(),
             low_mem,
         });
@@ -412,6 +428,7 @@ impl CoreManager {
             controller_port: prepared.effective.controller_port,
             mixed_port: prepared.effective.mixed_port,
             secret: runtime_secret,
+            direct_probe_port: prepared.effective.direct_probe_port,
         })
     }
 
@@ -436,6 +453,7 @@ impl CoreManager {
                 settings,
                 custom_rules,
                 &runtime_secret,
+                None,
                 None,
             )
             .await?
@@ -463,6 +481,7 @@ impl CoreManager {
         ctrl_port: u16,
         runtime_secret: &str,
         new_mixed_port: u16,
+        new_direct_probe_port: Option<u16>,
     ) -> Result<Option<CoreHandleInfo>> {
         let stager_p = stager.clone();
         let had_backup = tokio::task::spawn_blocking(move || stager_p.promote())
@@ -480,11 +499,13 @@ impl CoreManager {
                 cleanup_backup_async(stager).await;
                 if let Some(ref mut c) = self.running {
                     c.mixed_port = new_mixed_port;
+                    c.direct_probe_port = new_direct_probe_port;
                     let info = CoreHandleInfo {
                         pid: c.pid,
                         controller_port: c.controller_port,
                         mixed_port: c.mixed_port,
                         secret: c.secret.clone(),
+                        direct_probe_port: c.direct_probe_port,
                     };
                     self.publish_snapshot();
                     return Ok(Some(info));
@@ -531,6 +552,7 @@ impl CoreManager {
         // Preserve the active runtime secret & verify whether controller port changed
         let runtime_secret = core.secret.clone();
         let current_ctrl_port = core.controller_port;
+        let current_probe_port = core.direct_probe_port;
 
         let Some(prepared) = self
             .prepare_and_validate_config(
@@ -539,6 +561,7 @@ impl CoreManager {
                 custom_rules,
                 &runtime_secret,
                 Some(current_ctrl_port),
+                current_probe_port,
             )
             .await?
         else {
@@ -558,6 +581,7 @@ impl CoreManager {
                 current_ctrl_port,
                 &runtime_secret,
                 prepared.effective.mixed_port,
+                prepared.effective.direct_probe_port,
             )
             .await?
         {
@@ -626,6 +650,7 @@ mod tests {
             core_pid: None,
             controller_port: None,
             mixed_port: None,
+            direct_probe_port: None,
             mihomo_version: None,
         }));
         let mut mgr = CoreManager::new(root_dir, sha, logs, snap);
@@ -636,6 +661,7 @@ mod tests {
             pid,
             controller_port: ctrl_port,
             mixed_port,
+            direct_probe_port: None,
             secret: "test-runtime-secret".to_string(),
             low_mem: false,
         });
@@ -662,7 +688,7 @@ mod tests {
             .unwrap();
 
         let err = mgr
-            .apply_promoted_reload(&stager, ctrl_port, "test-runtime-secret", 7896)
+            .apply_promoted_reload(&stager, ctrl_port, "test-runtime-secret", 7896, None)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("500"));
@@ -806,6 +832,7 @@ mod tests {
             core_pid: None,
             controller_port: None,
             mixed_port: None,
+            direct_probe_port: None,
             mihomo_version: None,
         }));
         let mut mgr = CoreManager::new(root.clone(), "0".repeat(64), logs, snap);
@@ -822,6 +849,7 @@ mod tests {
                 mode: "global".into(),
                 tun_enabled: false,
                 allow_lan: false,
+                direct_probe_port: None,
             },
         };
 
@@ -885,6 +913,7 @@ mod tests {
                 mode: "global".into(),
                 tun_enabled: false,
                 allow_lan: false,
+                direct_probe_port: None,
             },
         };
 
@@ -954,6 +983,7 @@ mod tests {
                 mode: "global".into(),
                 tun_enabled: false,
                 allow_lan: false,
+                direct_probe_port: None,
             },
         };
 

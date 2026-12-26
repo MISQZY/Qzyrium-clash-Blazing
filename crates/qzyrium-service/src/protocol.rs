@@ -11,7 +11,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Monotonic revision of the `qzyrium-service` runtime/security implementation.
 /// Bump ONLY when `qzyrium-service` itself changes so UI-only desktop releases do not
 /// trigger unnecessary UAC reinstall prompts for an already compatible TUN service.
-pub const SERVICE_REVISION: u32 = 3;
+pub const SERVICE_REVISION: u32 = 4;
 pub const MAX_IPC_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +35,8 @@ pub struct ServiceStatus {
     pub core_pid: Option<u32>,
     pub controller_port: Option<u16>,
     pub mixed_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_probe_port: Option<u16>,
     pub mihomo_version: Option<String>,
 }
 
@@ -45,6 +47,8 @@ pub struct CoreHandleInfo {
     pub controller_port: u16,
     pub mixed_port: u16,
     pub secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_probe_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,16 +165,17 @@ mod tests {
         assert_eq!(legacy.service_revision, 0);
         assert!(!legacy.is_compatible_revision());
 
-        // Older revisions (1, 2) are incompatible with revision 3 so upgrades refresh the service.
+        // Older revisions are incompatible with the current revision so upgrades refresh the service.
         let prev_rev = ServiceStatus {
             protocol_version: PROTOCOL_VERSION,
-            service_revision: 2,
+            service_revision: SERVICE_REVISION - 1,
             service_version: "0.4.0".to_string(),
             mihomo_sha256: "abc".to_string(),
             core_running: false,
             core_pid: None,
             controller_port: None,
             mixed_port: None,
+            direct_probe_port: None,
             mihomo_version: None,
         };
         assert!(!prev_rev.is_compatible_revision());
@@ -185,6 +190,7 @@ mod tests {
             core_pid: None,
             controller_port: None,
             mixed_port: None,
+            direct_probe_port: None,
             mihomo_version: None,
         };
         assert!(current.is_compatible_revision());

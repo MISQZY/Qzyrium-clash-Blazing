@@ -31,6 +31,39 @@ const BLOCKED_KERNEL_OPTION_KEYS: &[&str] = &[
     "ebpf",
 ];
 
+pub const DIRECT_PROBE_LISTENER_NAME: &str = "qzyrium-direct-probe";
+pub const DIRECT_PROBE_USERNAME: &str = "qzyrium";
+
+/// Allocate an ephemeral loopback TCP port on `127.0.0.1` avoiding any ports in `avoid_ports`.
+pub fn allocate_direct_probe_port(avoid_ports: &[u16]) -> Option<u16> {
+    for _ in 0..8 {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+            return None;
+        };
+        if let Ok(addr) = listener.local_addr() {
+            let port = addr.port();
+            if port > 0 && !avoid_ports.contains(&port) {
+                return Some(port);
+            }
+        }
+    }
+    None
+}
+
+/// Format an authenticated loopback HTTP proxy URL targeting the managed `DIRECT` probe listener.
+pub fn format_direct_probe_proxy_url(port: u16, secret: &str) -> Option<String> {
+    let trimmed = secret.trim();
+    if port == 0 || trimmed.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "http://{}:{}@127.0.0.1:{}",
+        DIRECT_PROBE_USERNAME,
+        urlencoding::encode(trimmed),
+        port
+    ))
+}
+
 const EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
     "authentication",
     "port",
@@ -207,6 +240,7 @@ fn rewrite_github_mirror_url(url: &str, mirror: &str) -> Option<String> {
 pub struct ActiveConfigBuilder {
     settings: Json,
     strict_service_mode: bool,
+    direct_probe_port: Option<u16>,
 }
 
 impl ActiveConfigBuilder {
@@ -218,6 +252,7 @@ impl ActiveConfigBuilder {
     ) -> Self {
         Self {
             strict_service_mode: false,
+            direct_probe_port: None,
             settings: json!({
                 "kernel": {
                     "mixedPort": mixed_port,
@@ -249,11 +284,19 @@ impl ActiveConfigBuilder {
         Self {
             settings,
             strict_service_mode: false,
+            direct_probe_port: None,
         }
     }
 
     pub fn with_strict_service_mode(mut self, strict: bool) -> Self {
         self.strict_service_mode = strict;
+        self
+    }
+
+    /// Inject an authenticated loopback `proxy: DIRECT` HTTP listener when TUN is active
+    /// (desktop only, skipped when secret is empty, mobile power save is enabled, or port collides).
+    pub fn with_direct_probe_port(mut self, port: Option<u16>) -> Self {
+        self.direct_probe_port = port.filter(|&p| p > 0);
         self
     }
 
@@ -327,6 +370,7 @@ impl ActiveConfigBuilder {
             mode: kernel["mode"].as_str().unwrap_or("rule").to_string(),
             tun_enabled: kernel["tun"]["enable"].as_bool().unwrap_or(false),
             allow_lan: kernel["allowLan"].as_bool().unwrap_or(false),
+            direct_probe_port: None,
         }
     }
 
@@ -376,7 +420,7 @@ impl ActiveConfigBuilder {
             .and_then(|p| u16::try_from(p).ok())
             .filter(|&p| p > 0);
         let profile_log = doc.get("log-level").and_then(|v| v.as_str());
-        let effective = self.resolve_effective_core_from_header(profile_mixed, profile_log);
+        let mut effective = self.resolve_effective_core_from_header(profile_mixed, profile_log);
         if effective.mixed_port == 0 || effective.controller_port == 0 {
             bail!("Invalid mixed-port or controller-port (must be 1..=65535)");
         }
@@ -418,9 +462,56 @@ impl ActiveConfigBuilder {
             ipv6,
             self.strict_service_mode,
         );
+        self.apply_direct_probe_listener(&mut doc, &mut effective);
 
         let rendered = serde_yaml::to_string(&doc)?;
         Ok((rendered, effective, rule_ids))
+    }
+
+    fn apply_direct_probe_listener(&self, doc: &mut Json, effective: &mut EffectiveCoreSummary) {
+        effective.direct_probe_port = None;
+        if !effective.tun_enabled {
+            return;
+        }
+        let kernel = &self.settings["kernel"];
+        if kernel["mobilePowerSave"].as_bool().unwrap_or(false) {
+            return;
+        }
+        let Some(port) = self.direct_probe_port.filter(|&p| p > 0) else {
+            return;
+        };
+        let Some(secret) = kernel["controllerSecret"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let collides_opt = |key: &str| {
+            doc.get(key)
+                .and_then(|v| v.as_u64())
+                .and_then(|p| u16::try_from(p).ok())
+                == Some(port)
+        };
+        if port == effective.mixed_port
+            || port == effective.controller_port
+            || collides_opt("port")
+            || collides_opt("socks-port")
+        {
+            return;
+        }
+        doc["listeners"] = json!([{
+            "name": DIRECT_PROBE_LISTENER_NAME,
+            "type": "http",
+            "port": port,
+            "listen": "127.0.0.1",
+            "proxy": "DIRECT",
+            "users": [{
+                "username": DIRECT_PROBE_USERNAME,
+                "password": secret
+            }]
+        }]);
+        effective.direct_probe_port = Some(port);
     }
 
     fn apply_untrusted_and_options(
@@ -875,5 +966,93 @@ rules:
                 "SSRF http provider URL {bad_url:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn direct_probe_listener_is_injected_only_for_authenticated_desktop_tun() {
+        let profile = r#"
+proxies: []
+listeners:
+  - name: evil
+    type: http
+    port: 19999
+    listen: 0.0.0.0
+    proxy: DIRECT
+rules:
+  - MATCH,DIRECT
+"#;
+        // TUN + non-empty secret + non-colliding port -> injects authenticated loopback DIRECT listener
+        let (rendered, eff) = ActiveConfigBuilder::new(7895, 9095, Some("s3cr3t!".into()), true)
+            .with_direct_probe_port(Some(17896))
+            .render_with_rules_and_effective(profile, &[])
+            .unwrap();
+        assert_eq!(eff.direct_probe_port, Some(17896));
+        let doc: Json = serde_yaml::from_str(&rendered).unwrap();
+        let listeners = doc["listeners"].as_array().unwrap();
+        assert_eq!(listeners.len(), 1);
+        assert_eq!(listeners[0]["name"], DIRECT_PROBE_LISTENER_NAME);
+        assert_eq!(listeners[0]["type"], "http");
+        assert_eq!(listeners[0]["listen"], "127.0.0.1");
+        assert_eq!(listeners[0]["port"], 17896);
+        assert_eq!(listeners[0]["proxy"], "DIRECT");
+        assert_eq!(listeners[0]["users"][0]["username"], DIRECT_PROBE_USERNAME);
+        assert_eq!(listeners[0]["users"][0]["password"], "s3cr3t!");
+
+        // Empty secret -> never expose unauthenticated DIRECT listener
+        let (rendered_no_sec, eff_no_sec) = ActiveConfigBuilder::new(7895, 9095, None, true)
+            .with_direct_probe_port(Some(17896))
+            .render_with_rules_and_effective(profile, &[])
+            .unwrap();
+        assert_eq!(eff_no_sec.direct_probe_port, None);
+        let doc_no_sec: Json = serde_yaml::from_str(&rendered_no_sec).unwrap();
+        assert!(doc_no_sec.get("listeners").is_none());
+
+        // TUN disabled -> no listener (and untrusted profile listeners stripped)
+        let (rendered_no_tun, eff_no_tun) =
+            ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), false)
+                .with_direct_probe_port(Some(17896))
+                .render_with_rules_and_effective(profile, &[])
+                .unwrap();
+        assert_eq!(eff_no_tun.direct_probe_port, None);
+        let doc_no_tun: Json = serde_yaml::from_str(&rendered_no_tun).unwrap();
+        assert!(doc_no_tun.get("listeners").is_none());
+
+        // Port collision with mixed_port or controller_port -> skipped safely
+        for collide in [7895, 9095] {
+            let (rendered_col, eff_col) =
+                ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), true)
+                    .with_direct_probe_port(Some(collide))
+                    .render_with_rules_and_effective(profile, &[])
+                    .unwrap();
+            assert_eq!(eff_col.direct_probe_port, None);
+            let doc_col: Json = serde_yaml::from_str(&rendered_col).unwrap();
+            assert!(doc_col.get("listeners").is_none());
+        }
+
+        // Mobile power save -> skipped (Android VpnService already excludes the app UID)
+        let mobile_settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "controllerSecret": "sec",
+                "mobilePowerSave": true,
+                "tun": { "enable": true }
+            }
+        });
+        let (rendered_mob, eff_mob) = ActiveConfigBuilder::from_settings(mobile_settings)
+            .with_direct_probe_port(Some(17896))
+            .render_with_rules_and_effective(profile, &[])
+            .unwrap();
+        assert_eq!(eff_mob.direct_probe_port, None);
+        let doc_mob: Json = serde_yaml::from_str(&rendered_mob).unwrap();
+        assert!(doc_mob.get("listeners").is_none());
+
+        // URL formatting encodes special characters in secret
+        assert_eq!(
+            format_direct_probe_proxy_url(17896, "a:b@c/d"),
+            Some("http://qzyrium:a%3Ab%40c%2Fd@127.0.0.1:17896".to_string())
+        );
+        assert_eq!(format_direct_probe_proxy_url(0, "sec"), None);
+        assert_eq!(format_direct_probe_proxy_url(17896, "  "), None);
     }
 }

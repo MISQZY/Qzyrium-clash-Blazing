@@ -653,6 +653,8 @@ pub struct EffectiveCoreSummary {
     pub mode: String,
     pub tun_enabled: bool,
     pub allow_lan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_probe_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

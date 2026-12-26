@@ -7,7 +7,11 @@ mod profile_header;
 
 pub use countries::{guess_country_from_name, lookup_country_center};
 #[cfg(feature = "geo-mmdb")]
-pub use globe::{fetch_direct_origin, resolve_globe_chains, resolve_globe_locations_for_mode};
+pub use globe::{
+    fetch_direct_origin, fetch_direct_origin_via, is_cached_origin_fresh, load_cached_globe_origin,
+    resolve_globe_chains, resolve_globe_locations_for_mode, save_cached_globe_origin,
+    CachedGlobeOrigin, GLOBE_ORIGIN_CACHE_FILE, GLOBE_ORIGIN_CACHE_TTL,
+};
 #[cfg(feature = "geo-mmdb")]
 pub use mmdb::LocalGeoIp;
 pub use profile_header::{parse_profile_header_fast, CachedProfileHeader};

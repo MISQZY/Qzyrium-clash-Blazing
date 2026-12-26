@@ -105,3 +105,128 @@ async fn test_tun_config_validates_with_dedicated_device_name() {
         .await
         .expect("Mihomo -t must accept generated TUN config with device: Qzyrium");
 }
+
+#[tokio::test]
+async fn test_tun_config_with_direct_probe_listener_validates_and_enforces_auth() {
+    let binary = sidecar_binary();
+    if !binary.is_file() {
+        return;
+    }
+    let tmp = tempdir().expect("create tempdir");
+    let work_dir = tmp.path();
+
+    // 1. Validate generated TUN config with authenticated DIRECT probe listener via `mihomo -t`.
+    let tun_cfg_path = work_dir.join("tun_direct_probe.yaml");
+    let probe_port = free_port();
+    let (tun_rendered, tun_eff) = ActiveConfigBuilder::new(
+        free_port(),
+        free_port(),
+        Some("probe-secret-123".into()),
+        true,
+    )
+    .with_direct_probe_port(Some(probe_port))
+    .render_with_rules_and_effective("proxies: []\nrules:\n  - MATCH,REJECT\n", &[])
+    .expect("render TUN config with direct probe");
+    assert_eq!(tun_eff.direct_probe_port, Some(probe_port));
+    fs::write(&tun_cfg_path, tun_rendered).expect("write TUN direct probe config");
+
+    let supervisor = MihomoSupervisor::with_binary(binary.clone());
+    supervisor
+        .validate_config(work_dir, &tun_cfg_path)
+        .await
+        .expect("Mihomo -t must accept TUN config with qzyrium-direct-probe listener");
+
+    // 2. Start an unprivileged Mihomo in `mode: global` (with REJECT default) plus the exact
+    //    qzyrium-direct-probe listener, and confirm unauthenticated requests get 407 while
+    //    authenticated requests bypass `mode: global` via `proxy: DIRECT`.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let origin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_port = origin_listener.local_addr().unwrap().port();
+    let origin_server = tokio::spawn(async move {
+        let (mut sock, _) = origin_listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        let body = r#"{"ok":true}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+
+    let live_cfg_path = work_dir.join("live_direct_probe.yaml");
+    let ctrl_port = free_port();
+    let mixed_port = free_port();
+    let live_probe_port = free_port();
+    let secret = "live-probe-secret";
+    let live_yaml = format!(
+        r#"mixed-port: {mixed_port}
+external-controller: 127.0.0.1:{ctrl_port}
+secret: {secret}
+mode: global
+listeners:
+  - name: {listener_name}
+    type: http
+    port: {live_probe_port}
+    listen: 127.0.0.1
+    proxy: DIRECT
+    users:
+      - username: {username}
+        password: {secret}
+proxies: []
+rules:
+  - MATCH,REJECT
+"#,
+        listener_name = qzyrium_core::config_builder::DIRECT_PROBE_LISTENER_NAME,
+        username = qzyrium_core::config_builder::DIRECT_PROBE_USERNAME,
+    );
+    fs::write(&live_cfg_path, live_yaml).expect("write live config");
+
+    let live_sup = MihomoSupervisor::with_binary(binary);
+    live_sup
+        .start(work_dir, &live_cfg_path)
+        .await
+        .expect("start Mihomo with direct probe");
+    let api = MihomoApiClient::new(ctrl_port, Some(secret.into()));
+    live_sup
+        .wait_controller_ready(&api, Duration::from_secs(15))
+        .await
+        .expect("controller ready");
+    // Point GLOBAL to REJECT so any request not using `proxy: DIRECT` is blocked.
+    api.select_proxy("GLOBAL", "REJECT")
+        .await
+        .expect("select REJECT in GLOBAL");
+
+    let target_url = format!("http://127.0.0.1:{origin_port}/probe");
+
+    // Unauthenticated client -> 407 Proxy Authentication Required
+    let unauth_client = qzyrium_core::net::build_client(qzyrium_core::net::HttpClientOpts {
+        proxy_url: Some(&format!("http://127.0.0.1:{live_probe_port}")),
+        timeout: Some(Duration::from_secs(5)),
+        allow_idle_pool: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let unauth_resp = unauth_client.get(&target_url).send().await.unwrap();
+    assert_eq!(unauth_resp.status().as_u16(), 407);
+
+    // Authenticated direct-probe client -> 200 OK bypassing GLOBAL=REJECT
+    let auth_proxy =
+        qzyrium_core::config_builder::format_direct_probe_proxy_url(live_probe_port, secret)
+            .unwrap();
+    let auth_client = qzyrium_core::net::build_client(qzyrium_core::net::HttpClientOpts {
+        proxy_url: Some(&auth_proxy),
+        timeout: Some(Duration::from_secs(5)),
+        allow_idle_pool: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let auth_resp = auth_client.get(&target_url).send().await.unwrap();
+    assert_eq!(auth_resp.status().as_u16(), 200);
+    assert_eq!(auth_resp.text().await.unwrap(), r#"{"ok":true}"#);
+
+    origin_server.await.unwrap();
+    live_sup.stop().await.expect("stop live Mihomo");
+}

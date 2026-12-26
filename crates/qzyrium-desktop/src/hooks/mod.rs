@@ -41,6 +41,7 @@ pub(crate) struct DesktopBridgeHooks {
     pub(crate) using_service: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) core_epoch_counter: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) core_epoch_tx: watch::Sender<Option<CoreEpoch>>,
+    pub(crate) direct_probe_endpoint: Arc<std::sync::RwLock<Option<(u16, String)>>>,
     pub(crate) active_binary_path: Arc<std::sync::RwLock<PathBuf>>,
     pub(crate) data_dir: PathBuf,
     pub(crate) settings: Arc<SettingService>,
@@ -64,7 +65,27 @@ impl DesktopBridgeHooks {
             .send(Some(CoreEpoch { seq, service_pid }));
     }
 
+    pub(super) fn set_direct_probe(&self, port: Option<u16>, secret: Option<&str>) {
+        let next = port.filter(|&p| p > 0).and_then(|p| {
+            secret
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| (p, s.to_string()))
+        });
+        if let Ok(mut guard) = self.direct_probe_endpoint.write() {
+            *guard = next;
+        }
+    }
+
+    pub(super) fn current_direct_probe_port(&self) -> Option<u16> {
+        self.direct_probe_endpoint
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(p, _)| *p))
+    }
+
     pub(super) fn mark_core_stopped(&self) {
+        self.set_direct_probe(None, None);
         let _ = self.core_epoch_tx.send(None);
     }
 
@@ -193,6 +214,14 @@ impl DesktopHooks for DesktopBridgeHooks {
             let allow_clear = this.operation.try_lock().is_ok();
             this.is_any_core_running_with_clear(allow_clear, Some(epoch_before))
                 .await
+        })
+    }
+
+    fn direct_probe_proxy_url(&self) -> Option<String> {
+        self.direct_probe_endpoint.read().ok().and_then(|g| {
+            g.as_ref().and_then(|(port, secret)| {
+                qzyrium_core::config_builder::format_direct_probe_proxy_url(*port, secret)
+            })
         })
     }
 
