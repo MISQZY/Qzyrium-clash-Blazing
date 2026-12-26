@@ -10,8 +10,8 @@ use crate::components::modal_backdrop;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window,
+    div, prelude::FluentBuilder as _, px, Context, IntoElement, ParentElement, SharedString,
+    Styled, Window,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ProfileItem;
@@ -118,7 +118,6 @@ impl ProfilesPageView {
                 ))
                 .child(
                     div()
-                        .id("prof-settings-scroll")
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
@@ -266,7 +265,11 @@ impl ProfilesPageView {
                                 adv_body,
                             ))
                         })
-                        .overflow_y_scrollbar(),
+                        .overflow_y_scrollbar()
+                        .id(SharedString::from(format!(
+                            "prof-settings-scroll-{}",
+                            prof.id
+                        ))),
                 )
                 .child(
                     dialog_footer(

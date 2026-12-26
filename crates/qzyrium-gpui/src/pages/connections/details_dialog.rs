@@ -270,7 +270,6 @@ pub(super) fn render_connection_details_dialog(
             // 5 Structured Sections
             .child(
                 div()
-                    .id("conn-det-scroll")
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
@@ -279,6 +278,7 @@ pub(super) fn render_connection_details_dialog(
                     .flex_col()
                     .gap(px(10.0))
                     .overflow_y_scrollbar()
+                    .id(SharedString::from(format!("conn-det-scroll-{}", conn.id)))
                     .child(render_section(
                         cx.t("connections", "destination"),
                         vec![

@@ -674,7 +674,7 @@ impl Render for ProfilesPageView {
                     .enumerate()
                     .map(|(idx, prof)| {
                         let is_active = active_id.as_deref() == Some(prof.id.as_str());
-                        let open_menu_up = !is_cards && item_count >= 3 && idx + 2 >= item_count;
+                        let open_menu_up = !is_cards && idx > 0 && idx + 2 >= item_count;
                         self.render_profile_card(
                             prof,
                             is_active,
@@ -689,9 +689,9 @@ impl Render for ProfilesPageView {
                         )
                     })
                     .collect();
+                let seasonal_top_pad = p.seasonal_effect.is_some();
                 if is_cards {
                     div()
-                        .id("profiles-scroll-cards")
                         .flex_1()
                         .min_h(px(0.0))
                         .h_full()
@@ -699,22 +699,25 @@ impl Render for ProfilesPageView {
                         .flex_row()
                         .items_stretch()
                         .gap(px(16.0))
+                        .when(seasonal_top_pad, |el| el.pt(px(8.0)))
                         .pb(px(crate::components::SCROLLBAR_GUTTER))
                         .children(rendered_cards)
                         .overflow_x_scrollbar()
+                        .id("profiles-scroll-cards")
                         .into_any_element()
                 } else {
                     div()
-                        .id("profiles-scroll-list")
                         .w_full()
                         .flex_1()
                         .min_h(px(0.0))
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
+                        .when(seasonal_top_pad, |el| el.pt(px(8.0)))
                         .pr(px(crate::components::SCROLLBAR_GUTTER))
                         .children(rendered_cards)
                         .overflow_y_scrollbar()
+                        .id("profiles-scroll-list")
                         .into_any_element()
                 }
             })

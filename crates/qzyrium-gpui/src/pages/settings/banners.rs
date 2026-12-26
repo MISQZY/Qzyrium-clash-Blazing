@@ -232,7 +232,6 @@ pub(super) fn subpage_shell(
             .id((scroll_id, 1usize)),
     );
     let body = div()
-        .id(scroll_id)
         .w_full()
         .flex_1()
         .min_h(px(0.0))
@@ -245,7 +244,7 @@ pub(super) fn subpage_shell(
         .size_full()
         .flex()
         .flex_col()
-        .child(body.overflow_y_scrollbar())
+        .child(body.overflow_y_scrollbar().id(scroll_id))
         .when_some(footer, |page, bar| page.child(bar))
 }
 

@@ -44,6 +44,7 @@ pub(super) fn render_service_check_dialog(
     let st_tab_custom = state_entity.clone();
     let node_geo = node.clone();
     let node_custom = node.clone();
+    let scroll_id = SharedString::from(format!("svc-results-scroll-{}-{:?}", node, tab));
 
     modal_backdrop(
         "service-check-backdrop",
@@ -220,7 +221,6 @@ pub(super) fn render_service_check_dialog(
             // Results list
             .child(
                 div()
-                    .id("svc-results-scroll")
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
@@ -229,6 +229,7 @@ pub(super) fn render_service_check_dialog(
                     .flex_col()
                     .gap(px(6.0))
                     .overflow_y_scrollbar()
+                    .id(scroll_id)
                     .when(running, |col| {
                         col.items_center()
                             .justify_center()

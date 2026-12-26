@@ -5,8 +5,8 @@ use crate::format::format_bytes_locale;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, App, Div, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled,
+    div, prelude::FluentBuilder as _, px, App, Div, Hsla, IntoElement, ParentElement, SharedString,
+    Styled,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::StyledExt;
@@ -77,7 +77,6 @@ impl ProfilesPageView {
         let meta_line = meta_parts.join(" · ");
 
         div()
-            .id(SharedString::from(format!("prof-card-body-{}", prof.id)))
             .flex_1()
             .min_h(px(0.0))
             .flex()
@@ -234,6 +233,7 @@ impl ProfilesPageView {
             )
             .pr(px(crate::components::SCROLLBAR_GUTTER))
             .overflow_y_scrollbar()
+            .id(SharedString::from(format!("prof-card-body-{}", prof.id)))
     }
 
     pub(super) fn render_card_body_list(

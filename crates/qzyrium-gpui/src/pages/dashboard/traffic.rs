@@ -84,31 +84,39 @@ pub(super) fn render_announce_box(
     centered_mb: Option<f32>,
 ) -> impl IntoElement {
     div()
-        .id(id)
         .relative()
         .min_w(px(0.0))
         .max_w(px(max_w))
         .max_h(px(max_h))
-        .line_height(px(15.525))
-        .when_some(centered_mb, |el, mb| {
-            el.flex_shrink_0().mb(px(mb)).text_center()
-        })
-        .pl(px(10.0))
-        .pr(px(crate::components::SCROLLBAR_GUTTER))
-        .py(px(6.0))
+        .when_some(centered_mb, |el, mb| el.flex_shrink_0().mb(px(mb)))
         .rounded(px(12.0))
         .bg(p.card)
         .border_1()
         .border_color(crate::components::card_border_color(p))
+        .flex()
+        .flex_col()
         .when(p.seasonal_effect.is_some(), |el| {
             el.child(crate::components::seasonal::card_seasonal_overlay(
                 p, 12.0, true,
             ))
         })
-        .text_size(px(11.5))
-        .text_color(p.foreground)
-        .child(msg)
-        .overflow_y_scrollbar()
+        .child(
+            div()
+                .w_full()
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .line_height(px(15.525))
+                .when(centered_mb.is_some(), |el| el.text_center())
+                .pl(px(10.0))
+                .pr(px(crate::components::SCROLLBAR_GUTTER))
+                .py(px(6.0))
+                .text_size(px(11.5))
+                .text_color(p.foreground)
+                .child(msg)
+                .overflow_y_scrollbar()
+                .id(id),
+        )
 }
 
 // Match AutoFitTrafficText's thresholds, then fit the actual glyph advances.

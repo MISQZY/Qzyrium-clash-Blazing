@@ -120,23 +120,8 @@ pub(super) fn render_control_panel(
     let support_entity = state_entity.clone();
 
     let has_seasonal = p.seasonal_effect.is_some();
-    let panel = div()
-        .id("overview-control-panel")
-        .relative()
-        .w(px(layout.panel_width))
-        .max_w_full()
-        .flex_shrink_1()
-        .min_h(px(0.0))
-        .rounded(px(16.0))
-        .bg(if layout.lite_mode {
-            p.card
-        } else {
-            p.card.opacity(0.95)
-        })
-        .when(has_seasonal, |el| {
-            el.border_1()
-                .border_color(crate::components::card_border_color(&p))
-        })
+    let panel_body = div()
+        .w_full()
         .flex()
         .flex_col()
         // Power section
@@ -349,11 +334,36 @@ pub(super) fn render_control_panel(
                     ),
             )
         });
-    let panel_el = if !layout.stacked && !layout.lite_mode {
-        panel.overflow_y_scrollbar().into_any_element()
-    } else {
-        panel.into_any_element()
-    };
+    let panel_el = div()
+        .relative()
+        .w(px(layout.panel_width))
+        .max_w_full()
+        .flex_shrink_1()
+        .min_h(px(0.0))
+        .rounded(px(16.0))
+        .bg(if layout.lite_mode {
+            p.card
+        } else {
+            p.card.opacity(0.95)
+        })
+        .when(has_seasonal, |el| {
+            el.border_1()
+                .border_color(crate::components::card_border_color(&p))
+        })
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(if !layout.stacked && !layout.lite_mode {
+            panel_body
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scrollbar()
+                .id("overview-control-panel")
+                .into_any_element()
+        } else {
+            panel_body.into_any_element()
+        })
+        .into_any_element();
 
     if has_seasonal {
         // Reserve 8px headroom above the power card so unclipped seasonal caps sit cleanly on its

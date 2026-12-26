@@ -409,7 +409,6 @@ impl Render for ProfileConfigPageView {
             // Scrollable section body with visual scrollbar
             .child(
                 div()
-                    .id("pc-scroll")
                     .w_full()
                     .flex_1()
                     .min_h(px(0.0))
@@ -500,7 +499,8 @@ impl Render for ProfileConfigPageView {
                                 self.append_resources_section(col, &p, cx)
                             }),
                     )
-                    .overflow_y_scrollbar(),
+                    .overflow_y_scrollbar()
+                    .id(gpui::SharedString::from(format!("pc-scroll-{}", tab.id()))),
             )
             // Floating SaveBar
             .when(dirty || self.status != SaveStatus::Idle, |page| {

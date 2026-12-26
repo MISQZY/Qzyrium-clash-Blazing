@@ -223,24 +223,11 @@ impl ProfilesPageView {
             .flatten()
             .filter(|u| !u.trim().is_empty());
 
-        let menu = div()
-            .id(SharedString::from(format!("prof-menu-{}", pid)))
-            .absolute()
-            .when(open_menu_up, |m| m.bottom(px(34.0)))
-            .when(!open_menu_up, |m| m.top(px(34.0)))
-            .right_0()
-            .min_w(px(236.0))
-            .max_h(px(320.0))
-            .overflow_y_scrollbar()
+        let menu_items = div()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.0))
             .p(px(5.0))
-            .rounded(px(14.0))
-            .bg(p.popover)
-            .border_1()
-            .border_color(crate::components::card_border_color(p))
-            .shadow_lg()
-            .occlude()
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -355,6 +342,29 @@ impl ProfilesPageView {
                     });
                 }),
             ));
+        let menu = div()
+            .id(SharedString::from(format!("prof-menu-{}", pid)))
+            .absolute()
+            .when(open_menu_up, |m| m.bottom(px(34.0)))
+            .when(!open_menu_up, |m| m.top(px(34.0)))
+            .right_0()
+            .min_w(px(236.0))
+            .max_h(px(320.0))
+            .rounded(px(14.0))
+            .bg(p.popover)
+            .border_1()
+            .border_color(crate::components::card_border_color(p))
+            .shadow_lg()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .child(
+                menu_items
+                    .overflow_y_scrollbar()
+                    .id(SharedString::from(format!("prof-menu-scroll-{}", pid))),
+            );
         let menu_el = if crate::components::reduced_motion() {
             menu.into_any_element()
         } else {

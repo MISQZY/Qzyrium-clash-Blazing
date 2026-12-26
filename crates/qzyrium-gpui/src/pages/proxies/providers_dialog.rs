@@ -84,7 +84,6 @@ pub fn render_providers_dialog(
             ))
             .child(
                 div()
-                    .id("providers-scroll")
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
@@ -93,6 +92,11 @@ pub fn render_providers_dialog(
                     .flex_col()
                     .gap(px(8.0))
                     .overflow_y_scrollbar()
+                    .id(if is_proxy {
+                        "providers-scroll-proxy"
+                    } else {
+                        "providers-scroll-rule"
+                    })
                     .when(list.is_empty(), |col| {
                         let is_err = !is_loading && load_error.is_some();
                         let empty_msg = if is_loading {

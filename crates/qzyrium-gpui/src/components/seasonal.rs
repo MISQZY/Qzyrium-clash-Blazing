@@ -1683,6 +1683,7 @@ pub fn render_seasonal_mascot_greeting(state_entity: Entity<AppState>, cx: &App)
             || s.whats_new_open
             || s.sysproxy_tun_warning_open
             || s.has_page_modal_open()
+            || s.clipboard_url.is_some()
             || s.is_seasonal_greeting_dismissed(spec)
     };
     if should_hide {
@@ -1716,6 +1717,9 @@ pub fn render_seasonal_mascot_greeting(state_entity: Entity<AppState>, cx: &App)
         .border_1()
         .border_color(border_col)
         .shadow_lg()
+        .occlude()
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .flex()
         .flex_row()
         .items_center()
