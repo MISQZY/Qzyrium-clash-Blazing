@@ -50,6 +50,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumGlobe
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
@@ -225,6 +226,7 @@ internal fun TvDashboardLayout(
                         DesktopPowerButton(
                             state = slice.vpnState,
                             onClick = onToggleVpn,
+                            modifier = Modifier.tourTarget("connect"),
                             size = 112.dp,
                             focusRequester = powerFocusRequester,
                             onInteractionPreviewChanged = onPowerPreviewChanged,
@@ -306,7 +308,7 @@ internal fun TvDashboardLayout(
                             }
                             onSelectMode(nextMode)
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).tourTarget("routing"),
                     )
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_settings,

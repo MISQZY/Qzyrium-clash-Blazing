@@ -51,10 +51,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.qzyrium.vpn.R
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.QzyriumColors
 import com.qzyrium.vpn.ui.theme.SeasonalEffect
 import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.resStr
 import com.qzyrium.vpn.ui.theme.seasonalThemeById
 import kotlin.math.PI
 import kotlin.math.cos
@@ -1046,169 +1048,17 @@ internal fun SeasonalOverlay(
 }
 
 /**
- * Compact vector Cyber-Cat mascot badge wearing the active seasonal accessory (Santa hat,
- * floating heart, sakura flower, summer shades + firefly, maple leaf, or witch hat).
+ * Maps each seasonal effect to the festive mascot pose matching Desktop `components/seasonal.rs`.
  */
-@Composable
-private fun SeasonalMiniMascotBadge(
-    effect: SeasonalEffect,
-    colors: QzyriumColors,
-    modifier: Modifier = Modifier,
-) {
-    Spacer(
-        modifier = modifier
-            .size(44.dp)
-            .drawWithCache {
-                val s = size.minDimension / 44f
-                val fur = mixColor(colors.card, 0.35f, colors.foreground)
-                val edge = colors.border
-                val accent = colors.primary
-                val ink = colors.background
-
-                val earStroke = Stroke(width = 1.2f * s, join = StrokeJoin.Round)
-                val headStroke = Stroke(width = 1.3f * s)
-                val leftEar = Path().apply {
-                    moveTo(9f * s, 21f * s)
-                    lineTo(7f * s, 9f * s)
-                    lineTo(18f * s, 15f * s)
-                    close()
-                }
-                val rightEar = Path().apply {
-                    moveTo(35f * s, 21f * s)
-                    lineTo(37f * s, 9f * s)
-                    lineTo(26f * s, 15f * s)
-                    close()
-                }
-                val innerL = Path().apply {
-                    moveTo(10.5f * s, 19f * s)
-                    lineTo(9.5f * s, 12.2f * s)
-                    lineTo(15.5f * s, 15.8f * s)
-                    close()
-                }
-                val innerR = Path().apply {
-                    moveTo(33.5f * s, 19f * s)
-                    lineTo(34.5f * s, 12.2f * s)
-                    lineTo(28.5f * s, 15.8f * s)
-                    close()
-                }
-                val santaCone = if (effect == SeasonalEffect.SNOW) {
-                    Path().apply {
-                        moveTo(14f * s, 15f * s)
-                        cubicTo(17f * s, 5f * s, 27f * s, 3f * s, 32f * s, 8f * s)
-                        lineTo(29f * s, 15f * s)
-                        close()
-                    }
-                } else {
-                    null
-                }
-                val witchCone = if (effect == SeasonalEffect.SPOOKY) {
-                    Path().apply {
-                        moveTo(14.5f * s, 14.5f * s)
-                        lineTo(21.5f * s, 2.5f * s)
-                        lineTo(29.5f * s, 14.5f * s)
-                        close()
-                    }
-                } else {
-                    null
-                }
-                val scratchPath = Path()
-
-                onDrawBehind {
-                    drawPath(leftEar, fur)
-                    drawPath(rightEar, fur)
-                    drawPath(leftEar, edge, style = earStroke)
-                    drawPath(rightEar, edge, style = earStroke)
-                    drawPath(innerL, accent.copy(alpha = 0.72f))
-                    drawPath(innerR, accent.copy(alpha = 0.72f))
-
-                    drawOval(
-                        color = fur,
-                        topLeft = Offset(7f * s, 14f * s),
-                        size = Size(30f * s, 25f * s),
-                    )
-                    drawOval(
-                        color = edge,
-                        topLeft = Offset(7f * s, 14f * s),
-                        size = Size(30f * s, 25f * s),
-                        style = headStroke,
-                    )
-
-                    if (effect == SeasonalEffect.FIREFLIES) {
-                        drawRoundRect(
-                            color = Color(0xFF0B1F1C),
-                            topLeft = Offset(10.5f * s, 22f * s),
-                            size = Size(10f * s, 6.5f * s),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.5f * s, 2.5f * s),
-                        )
-                        drawRoundRect(
-                            color = Color(0xFF0B1F1C),
-                            topLeft = Offset(23.5f * s, 22f * s),
-                            size = Size(10f * s, 6.5f * s),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.5f * s, 2.5f * s),
-                        )
-                        drawLine(colors.warning, Offset(20.5f * s, 24.5f * s), Offset(23.5f * s, 24.5f * s), strokeWidth = 1.4f * s)
-                    } else {
-                        drawCircle(Color.White, radius = 3.2f * s, center = Offset(16f * s, 25.5f * s))
-                        drawCircle(Color.White, radius = 3.2f * s, center = Offset(28f * s, 25.5f * s))
-                        drawCircle(accent, radius = 1.9f * s, center = Offset(16.3f * s, 25.5f * s))
-                        drawCircle(accent, radius = 1.9f * s, center = Offset(28.3f * s, 25.5f * s))
-                        drawCircle(ink, radius = 0.9f * s, center = Offset(16.5f * s, 25.5f * s))
-                        drawCircle(ink, radius = 0.9f * s, center = Offset(28.5f * s, 25.5f * s))
-                    }
-                    drawCircle(accent, radius = 1.2f * s, center = Offset(22f * s, 30.2f * s))
-
-                    when (effect) {
-                        SeasonalEffect.SNOW -> {
-                            if (santaCone != null) drawPath(santaCone, Color(0xFFDC2626))
-                            drawRoundRect(
-                                color = Color(0xFFF1F7FF),
-                                topLeft = Offset(12.5f * s, 13.2f * s),
-                                size = Size(19f * s, 3.6f * s),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f * s, 2f * s),
-                            )
-                            drawCircle(Color(0xFFF1F7FF), radius = 2.6f * s, center = Offset(32.5f * s, 8.5f * s))
-                        }
-                        SeasonalEffect.HEARTS -> {
-                            drawCircle(Color(0xFFF472B6).copy(alpha = 0.35f), radius = 2.6f * s, center = Offset(11.5f * s, 30f * s))
-                            drawCircle(Color(0xFFF472B6).copy(alpha = 0.35f), radius = 2.6f * s, center = Offset(32.5f * s, 30f * s))
-                            drawHeartParticle(23f * s, 8.5f * s, 4.8f * s, 10f, Color(0xFFF472B6), false, scratchPath)
-                        }
-                        SeasonalEffect.SAKURA -> {
-                            for (k in 0 until 5) {
-                                val a = (k * 72.0 * PI / 180.0).toFloat()
-                                drawCircle(
-                                    Color(0xFFF9A8D4),
-                                    radius = 2.4f * s,
-                                    center = Offset(30.5f * s + cos(a) * 3.1f * s, 13.5f * s + sin(a) * 3.1f * s),
-                                )
-                            }
-                            drawCircle(Color(0xFFFCD34D), radius = 1.8f * s, center = Offset(30.5f * s, 13.5f * s))
-                        }
-                        SeasonalEffect.FIREFLIES -> {
-                            drawCircle(Color(0xFFFBBF24).copy(alpha = 0.28f), radius = 4.5f * s, center = Offset(35f * s, 8f * s))
-                            drawCircle(Color(0xFFFEF08A), radius = 2.0f * s, center = Offset(35f * s, 8f * s))
-                        }
-                        SeasonalEffect.LEAVES -> {
-                            drawLeafParticle(22f * s, 10f * s, 6.0f * s, -14f, Color(0xFFF59E0B), true, scratchPath)
-                        }
-                        SeasonalEffect.SPOOKY -> {
-                            if (witchCone != null) drawPath(witchCone, Color(0xFF3B0764))
-                            drawRoundRect(
-                                color = Color(0xFF2E1065),
-                                topLeft = Offset(10.5f * s, 13.5f * s),
-                                size = Size(23f * s, 3.2f * s),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.6f * s, 1.6f * s),
-                            )
-                            drawLine(Color(0xFFFB923C), Offset(15.5f * s, 13.4f * s), Offset(28.5f * s, 13.4f * s), strokeWidth = 1.9f * s)
-                        }
-                    }
-                }
-            },
-    )
+internal fun seasonalGreetingMascotPose(effect: SeasonalEffect): MascotPose = when (effect) {
+    SeasonalEffect.SNOW, SeasonalEffect.SAKURA -> MascotPose.PEACE
+    SeasonalEffect.FIREFLIES -> MascotPose.COOL
+    SeasonalEffect.HEARTS, SeasonalEffect.LEAVES, SeasonalEffect.SPOOKY -> MascotPose.SMIRK
 }
 
 /**
  * Compact dismissible festive mascot greeting card shown during active seasonal holidays.
+ * Uses the full vector [TourMascot] matching Desktop `render_seasonal_mascot_greeting`.
  * Persists dismissal per season key so it won't reappear until the next season.
  */
 @Composable
@@ -1218,12 +1068,14 @@ internal fun SeasonalGreetingBanner(
     isRussian: Boolean,
     onDismiss: (String) -> Unit,
     modifier: Modifier = Modifier,
+    suppressed: Boolean = false,
 ) {
     val colors = LocalQzyriumColors.current
     val effect = colors.seasonalEffect ?: return
     val spec = remember(themeId) { seasonalThemeById(themeId) } ?: return
     val dismissKey = remember(spec.id) { spec.currentDismissKey() }
-    val visible = !dismissedKeys.contains(dismissKey)
+    val visible = !suppressed && !dismissedKeys.contains(dismissKey)
+    val mascotName = resStr(R.string.tour_mascot_name)
 
     AnimatedVisibility(
         visible = visible,
@@ -1234,7 +1086,7 @@ internal fun SeasonalGreetingBanner(
         val (title, body) = remember(spec.id, isRussian) { spec.localizedGreeting(isRussian) }
         val borderCol = mixColor(colors.primary, 0.34f, colors.border)
         Surface(
-            modifier = Modifier.widthIn(max = 310.dp),
+            modifier = Modifier.widthIn(max = 320.dp),
             shape = RoundedCornerShape(14.dp),
             color = colors.popover.copy(alpha = 0.96f),
             border = BorderStroke(1.dp, borderCol),
@@ -1245,7 +1097,13 @@ internal fun SeasonalGreetingBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SeasonalMiniMascotBadge(effect = effect, colors = colors)
+                TourMascot(
+                    pose = seasonalGreetingMascotPose(effect),
+                    mascotName = mascotName,
+                    height = 58.dp,
+                    colors = colors,
+                    seasonalEffect = effect,
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),

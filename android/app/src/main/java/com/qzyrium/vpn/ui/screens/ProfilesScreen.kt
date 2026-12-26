@@ -43,6 +43,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.SectionTitle
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
@@ -266,7 +267,7 @@ private fun ProfilesScreenContent(
                     icon = Icons.Rounded.Add,
                     active = true,
                     onClick = { showAddDialog = true },
-                    modifier = Modifier.align(Alignment.CenterVertically),
+                    modifier = Modifier.align(Alignment.CenterVertically).tourTarget("add-profile"),
                 )
             }
         }

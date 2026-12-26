@@ -44,6 +44,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,9 +68,14 @@ import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.components.DesktopRoutingToggle
 import com.qzyrium.vpn.ui.components.BackgroundCropDialog
+import com.qzyrium.vpn.ui.components.LocalTourOpen
+import com.qzyrium.vpn.ui.components.LocalTourTargetRegistry
+import com.qzyrium.vpn.ui.components.MascotTourOverlay
 import com.qzyrium.vpn.ui.components.PageBackgroundLayer
 import com.qzyrium.vpn.ui.components.SeasonalGreetingBanner
 import com.qzyrium.vpn.ui.components.SeasonalOverlay
+import com.qzyrium.vpn.ui.components.TourTargetRegistry
+import com.qzyrium.vpn.ui.components.tourTarget
 import kotlinx.coroutines.flow.StateFlow
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.VpnStatusDot
@@ -164,10 +170,16 @@ internal fun AdaptiveQzyriumShell(
     } else {
         Modifier
     }
+    val tourRegistry = remember { TourTargetRegistry() }
 
-    Scaffold(
-        containerColor = c.background,
-        snackbarHost = { SnackbarHost(snackbarHostState, modifier = snackbarPaddingMod) },
+    CompositionLocalProvider(
+        LocalTourTargetRegistry provides tourRegistry,
+        LocalTourOpen provides state.tourOpen,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = c.background,
+                snackbarHost = { SnackbarHost(snackbarHostState, modifier = snackbarPaddingMod) },
         topBar = {
             if (!isWide) {
                 PhoneDesktopTopBar(
@@ -299,6 +311,7 @@ internal fun AdaptiveQzyriumShell(
                     dismissedKeys = state.settings.dismissedSeasonalGreetings,
                     isRussian = state.settings.language.startsWith("ru", ignoreCase = true),
                     onDismiss = viewModel::dismissSeasonalGreeting,
+                    suppressed = state.tourOpen,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(horizontal = 14.dp, vertical = 14.dp),
@@ -368,6 +381,18 @@ internal fun AdaptiveQzyriumShell(
                         .imePadding(),
                 )
             }
+        }
+            }
+
+            MascotTourOverlay(
+                tourOpen = state.tourOpen,
+                tourStep = state.tourStep,
+                registry = tourRegistry,
+                tvOverscanPadding = state.settings.tvOverscanPadding,
+                onNext = viewModel::nextTourStep,
+                onPrev = viewModel::prevTourStep,
+                onClose = viewModel::closeTour,
+            )
         }
     }
 
@@ -518,6 +543,7 @@ internal fun QzyriumDestinationContent(
             onImportBackup = onImportBackup,
             onCheckAppUpdate = viewModel::checkAppUpdate,
             onDownloadAppUpdate = onDownloadAppUpdate,
+            onRestartTour = viewModel::startTour,
         )
     }
 }
@@ -623,6 +649,7 @@ private fun PhoneDesktopTopBar(
                 DesktopRoutingToggle(
                     selected = mode,
                     onSelect = onSelectMode,
+                    modifier = Modifier.tourTarget("routing"),
                 )
             }
         }
@@ -660,6 +687,7 @@ private fun PhoneDesktopBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                .tourTarget("navigation")
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly,

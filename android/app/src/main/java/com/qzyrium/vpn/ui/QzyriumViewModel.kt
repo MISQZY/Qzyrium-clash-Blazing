@@ -52,6 +52,7 @@ import com.qzyrium.vpn.data.visibleGroups
 import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.tv.TvWebImportServer
+import com.qzyrium.vpn.ui.components.MASCOT_TOUR_STEPS
 import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
@@ -158,6 +159,8 @@ data class QzyriumUiState(
     val checkingAppUpdate: Boolean = false,
     val downloadingAppUpdate: Boolean = false,
     val appUpdateDownloadProgress: Int? = null,
+    val tourOpen: Boolean = false,
+    val tourStep: Int = 0,
     val appUpdateVersion: String? = null,
     val appUpdateUrl: String? = null,
     val appUpdateSha256: String? = null,
@@ -426,6 +429,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _uiState.update { cur ->
                     val effectiveSettings = if (settingsCoalescer.currentVersion > 0L) cur.settings else settings
+                    val shouldAutoStartTour = !effectiveSettings.tourCompleted && profiles.isEmpty()
                     cur.copy(
                         initialDataLoaded = true,
                         settings = effectiveSettings,
@@ -434,6 +438,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                         activeProfileId = activeId,
                         coreVersion = coreVer,
                         geoFileSizes = geoSizes,
+                        tourOpen = cur.tourOpen || shouldAutoStartTour,
+                        tourStep = if (shouldAutoStartTour && !cur.tourOpen) 0 else cur.tourStep,
                     )
                 }
                 if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
@@ -973,6 +979,36 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         } else {
             val next = (cur.dismissedSeasonalGreetings + key).distinct().sorted().takeLast(16)
             cur.copy(dismissedSeasonalGreetings = next)
+        }
+    }
+
+    fun startTour() {
+        selectDestination(NavDestination.DASHBOARD)
+        _uiState.update { it.copy(tourOpen = true, tourStep = 0) }
+    }
+
+    fun nextTourStep() {
+        val cur = _uiState.value
+        val next = cur.tourStep + 1
+        if (next < MASCOT_TOUR_STEPS.size) {
+            selectDestination(MASCOT_TOUR_STEPS[next].destination)
+            _uiState.update { it.copy(tourStep = next) }
+        } else {
+            closeTour()
+        }
+    }
+
+    fun prevTourStep() {
+        val cur = _uiState.value
+        val prev = (cur.tourStep - 1).coerceAtLeast(0)
+        selectDestination(MASCOT_TOUR_STEPS[prev].destination)
+        _uiState.update { it.copy(tourStep = prev) }
+    }
+
+    fun closeTour() {
+        _uiState.update { it.copy(tourOpen = false) }
+        updateSettings { cur ->
+            if (cur.tourCompleted) cur else cur.copy(tourCompleted = true)
         }
     }
     fun setUseDynamicTheme(enabled: Boolean) = updateSettings { it.copy(useDynamicTheme = enabled) }

@@ -130,6 +130,15 @@ data class QzyriumColors(
     val logRule: Color,
     val logProxy: Color,
     val logNode: Color,
+    val mascotFurTop: Color = Color(0xFF16102A),
+    val mascotFurBottom: Color = Color(0xFF08060E),
+    val mascotPaws: Color = Color(0xFF0E0A18),
+    val mascotTag: Color = Color(0xFF12101E),
+    val mascotInk: Color = Color(0xFF040208),
+    val mascotEdge: Color = Color(0xFFD3D9F2),
+    val mascotVisor: Color = Color(0xFF0C0816),
+    val mascotEyeWhite: Color = Color(0xFFF0E6FF),
+    val mascotGlitch: Color = Color(0xFF8CDDF8),
     val seasonalEffect: SeasonalEffect? = null,
 ) {
     val surface: Color get() = card
@@ -195,6 +204,15 @@ val QzyriumDarkColors: QzyriumColors = run {
         logRule = oklchColor(0.75f, 0.15f, 300f),
         logProxy = primary,
         logNode = oklchColor(0.80f, 0.14f, 65f),
+        mascotFurTop = mixColor(primary, 0.06f, Color(0xFF16102A)),
+        mascotFurBottom = Color(0xFF08060E),
+        mascotPaws = Color(0xFF0E0A18),
+        mascotTag = Color(0xFF12101E),
+        mascotInk = Color(0xFF040208),
+        mascotEdge = mixColor(primary, 0.65f, Color(0xFFD3D9F2)),
+        mascotVisor = Color(0xFF0C0816),
+        mascotEyeWhite = mixColor(primary, 0.20f, Color(0xFFF0E6FF)),
+        mascotGlitch = mixColor(primary, 0.45f, Color(0xFF8CDDF8)),
     )
 }
 
@@ -256,6 +274,15 @@ val QzyriumLightColors: QzyriumColors = run {
         logRule = oklchColor(0.50f, 0.16f, 300f),
         logProxy = primary,
         logNode = oklchColor(0.55f, 0.14f, 55f),
+        mascotFurTop = mixColor(primary, 0.07f, Color(0xFFFFFFFF)),
+        mascotFurBottom = mixColor(primary, 0.13f, Color(0xFFD7DFEB)),
+        mascotPaws = mixColor(primary, 0.09f, Color(0xFFEEF1F8)),
+        mascotTag = Color(0xFFF9FAFC),
+        mascotInk = Color(0xFF222532),
+        mascotEdge = mixColor(primary, 0.50f, Color(0xFF35394A)),
+        mascotVisor = mixColor(primary, 0.15f, Color(0xFFC5CEDC)),
+        mascotEyeWhite = mixColor(primary, 0.07f, Color(0xFFFFFFFF)),
+        mascotGlitch = mixColor(primary, 0.45f, Color(0xFF547BB8)),
     )
 }
 
@@ -385,6 +412,15 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
         logRule = ensureReadableContrast(base.logRule, card, 3.0f, backdrop),
         logProxy = primary,
         logNode = ensureReadableContrast(base.logNode, card, 3.0f, backdrop),
+        mascotFurTop = if (isDark) mixColor(primary, 0.06f, Color(0xFF16102A)) else mixColor(primary, 0.07f, Color(0xFFFFFFFF)),
+        mascotFurBottom = if (isDark) Color(0xFF08060E) else mixColor(primary, 0.13f, Color(0xFFD7DFEB)),
+        mascotPaws = if (isDark) Color(0xFF0E0A18) else mixColor(primary, 0.09f, Color(0xFFEEF1F8)),
+        mascotTag = if (isDark) Color(0xFF12101E) else Color(0xFFF9FAFC),
+        mascotInk = if (isDark) Color(0xFF040208) else Color(0xFF222532),
+        mascotEdge = if (isDark) mixColor(primary, 0.65f, Color(0xFFD3D9F2)) else mixColor(primary, 0.50f, Color(0xFF35394A)),
+        mascotVisor = if (isDark) Color(0xFF0C0816) else mixColor(primary, 0.15f, Color(0xFFC5CEDC)),
+        mascotEyeWhite = if (isDark) mixColor(primary, 0.20f, Color(0xFFF0E6FF)) else mixColor(primary, 0.07f, Color(0xFFFFFFFF)),
+        mascotGlitch = if (isDark) mixColor(primary, 0.45f, Color(0xFF8CDDF8)) else mixColor(primary, 0.45f, Color(0xFF547BB8)),
     )
 }
 
@@ -449,6 +485,15 @@ private fun paletteFromResolvedArgb(dto: ResolvedPaletteArgbDto): QzyriumColors 
         logRule = Color(dto.logRule.toInt()),
         logProxy = Color(dto.logProxy.toInt()),
         logNode = Color(dto.logNode.toInt()),
+        mascotFurTop = if (dto.mascotFurTop != 0L) Color(dto.mascotFurTop.toInt()) else if (isDark) mixColor(primary, 0.06f, Color(0xFF16102A)) else mixColor(primary, 0.07f, Color(0xFFFFFFFF)),
+        mascotFurBottom = if (dto.mascotFurBottom != 0L) Color(dto.mascotFurBottom.toInt()) else if (isDark) Color(0xFF08060E) else mixColor(primary, 0.13f, Color(0xFFD7DFEB)),
+        mascotPaws = if (dto.mascotPaws != 0L) Color(dto.mascotPaws.toInt()) else if (isDark) Color(0xFF0E0A18) else mixColor(primary, 0.09f, Color(0xFFEEF1F8)),
+        mascotTag = if (dto.mascotTag != 0L) Color(dto.mascotTag.toInt()) else if (isDark) Color(0xFF12101E) else Color(0xFFF9FAFC),
+        mascotInk = if (dto.mascotInk != 0L) Color(dto.mascotInk.toInt()) else if (isDark) Color(0xFF040208) else Color(0xFF222532),
+        mascotEdge = if (dto.mascotEdge != 0L) Color(dto.mascotEdge.toInt()) else if (isDark) mixColor(primary, 0.65f, Color(0xFFD3D9F2)) else mixColor(primary, 0.50f, Color(0xFF35394A)),
+        mascotVisor = if (dto.mascotVisor != 0L) Color(dto.mascotVisor.toInt()) else if (isDark) Color(0xFF0C0816) else mixColor(primary, 0.15f, Color(0xFFC5CEDC)),
+        mascotEyeWhite = if (dto.mascotEyeWhite != 0L) Color(dto.mascotEyeWhite.toInt()) else if (isDark) mixColor(primary, 0.20f, Color(0xFFF0E6FF)) else mixColor(primary, 0.07f, Color(0xFFFFFFFF)),
+        mascotGlitch = if (dto.mascotGlitch != 0L) Color(dto.mascotGlitch.toInt()) else if (isDark) mixColor(primary, 0.45f, Color(0xFF8CDDF8)) else mixColor(primary, 0.45f, Color(0xFF547BB8)),
         seasonalEffect = SeasonalEffect.fromWire(dto.seasonalEffect),
     )
 }

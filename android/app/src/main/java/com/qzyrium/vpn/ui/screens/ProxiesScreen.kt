@@ -45,6 +45,7 @@ import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
 import com.qzyrium.vpn.ui.components.SectionTitle
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.R
@@ -348,7 +349,7 @@ private fun ProxiesListContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().tourTarget("proxies"),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {

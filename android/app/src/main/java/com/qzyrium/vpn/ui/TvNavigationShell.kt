@@ -66,6 +66,7 @@ import com.qzyrium.vpn.ui.components.DesktopRoutingToggle
 import com.qzyrium.vpn.ui.components.VpnStatusDot
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
@@ -250,6 +251,7 @@ internal fun DesktopSidebar(
         Column(
             modifier = Modifier
                 .weight(1f)
+                .tourTarget("navigation")
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -367,6 +369,7 @@ internal fun DesktopSidebar(
                     selected = mode,
                     onSelect = onSelectMode,
                     enabled = expanded,
+                    modifier = if (!collapsibleTvRail) Modifier.tourTarget("routing") else Modifier,
                 )
             }
         }

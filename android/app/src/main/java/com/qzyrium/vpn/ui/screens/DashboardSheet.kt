@@ -72,6 +72,7 @@ import com.qzyrium.vpn.data.formatSpeed
 import com.qzyrium.vpn.ui.components.DesktopPowerButton
 import com.qzyrium.vpn.ui.components.ProfileAvatar
 import com.qzyrium.vpn.ui.components.QzyriumGlobe
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
@@ -569,6 +570,7 @@ private fun CollapsedControlBar(
         DesktopPowerButton(
             state = slice.vpnState,
             onClick = onToggleVpn,
+            modifier = if (slice.dashboardSheetCollapsed) Modifier.tourTarget("connect") else Modifier,
             size = 64.dp,
             onInteractionPreviewChanged = onPowerPreviewChanged,
         )

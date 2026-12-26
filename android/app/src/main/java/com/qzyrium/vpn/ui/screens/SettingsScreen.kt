@@ -1,21 +1,33 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.ProfileAutoTestSummary
@@ -29,8 +41,14 @@ import com.qzyrium.vpn.data.TunStack
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnDiagnosticsSnapshot
 import com.qzyrium.vpn.ui.QzyriumUiState
+import com.qzyrium.vpn.ui.components.MascotPose
+import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
+import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.SectionTitle
+import com.qzyrium.vpn.ui.components.TourMascot
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.vpn.HevTunBridge
 import com.qzyrium.vpn.R
@@ -56,6 +74,8 @@ private data class SettingsUiSlice(
     val vpnDiagnostics: VpnDiagnosticsSnapshot,
     val manualDelayProbeCount: Long,
     val autoTestSummary: ProfileAutoTestSummary,
+    val tourOpen: Boolean,
+    val tourStep: Int,
 )
 
 /**
@@ -110,6 +130,7 @@ fun SettingsScreen(
     onImportBackup: (String) -> Unit,
     onCheckAppUpdate: () -> Unit,
     onDownloadAppUpdate: () -> Unit,
+    onRestartTour: () -> Unit,
 ) {
     var showAppPicker by remember { mutableStateOf(false) }
 
@@ -135,6 +156,8 @@ fun SettingsScreen(
         state.vpn.diagnostics,
         state.manualDelayProbeCount,
         state.autoTestSummary,
+        state.tourOpen,
+        state.tourStep,
     ) {
         SettingsUiSlice(
             settings = state.settings,
@@ -155,6 +178,8 @@ fun SettingsScreen(
             vpnDiagnostics = state.vpn.diagnostics,
             manualDelayProbeCount = state.manualDelayProbeCount,
             autoTestSummary = state.autoTestSummary,
+            tourOpen = state.tourOpen,
+            tourStep = state.tourStep,
         )
     }
 
@@ -201,6 +226,7 @@ fun SettingsScreen(
         onImportBackup = onImportBackup,
         onCheckAppUpdate = onCheckAppUpdate,
         onDownloadAppUpdate = onDownloadAppUpdate,
+        onRestartTour = onRestartTour,
         onOpenAppPicker = { showAppPicker = true },
     )
 
@@ -261,18 +287,33 @@ private fun SettingsScreenContent(
     onImportBackup: (String) -> Unit,
     onCheckAppUpdate: () -> Unit,
     onDownloadAppUpdate: () -> Unit,
+    onRestartTour: () -> Unit,
     onOpenAppPicker: () -> Unit,
 ) {
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
     val s = slice.settings
     val hevAvailable = remember { HevTunBridge.isLibraryAvailable() }
+    val listState = rememberLazyListState()
 
     var customThemesExpanded by remember { mutableStateOf(false) }
     var networkExpanded by remember { mutableStateOf(false) }
     var dnsSnifferExpanded by remember { mutableStateOf(false) }
     var corePortsExpanded by remember { mutableStateOf(false) }
     var resourcesExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(slice.tourOpen, slice.tourStep) {
+        if (!slice.tourOpen) return@LaunchedEffect
+        when (slice.tourStep) {
+            4 -> {
+                networkExpanded = true
+                listState.animateScrollToItem(5)
+            }
+            8 -> {
+                listState.animateScrollToItem(9)
+            }
+        }
+    }
     var showPasteThemeDialog by remember { mutableStateOf(false) }
     var showTvPortsDialog by remember { mutableStateOf(false) }
     var showTvGeoMirrorDialog by remember { mutableStateOf(false) }
@@ -332,6 +373,7 @@ private fun SettingsScreenContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = if (isTv) 24.dp else 14.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -414,14 +456,16 @@ private fun SettingsScreenContent(
 
         // 4. Collapsible: Connection Mode & Network
         item(key = "settings-network-collapsible", contentType = "settings-network") {
-            SettingsNetworkCard(
-                settings = s,
-                expanded = networkExpanded,
-                onToggleExpanded = { networkExpanded = !networkExpanded },
-                onSetTun = onSetTun,
-                onSetIpv6 = onSetIpv6,
-                onSetAllowLan = onSetAllowLan,
-            )
+            Box(modifier = Modifier.tourTarget("capture")) {
+                SettingsNetworkCard(
+                    settings = s,
+                    expanded = networkExpanded,
+                    onToggleExpanded = { networkExpanded = !networkExpanded },
+                    onSetTun = onSetTun,
+                    onSetIpv6 = onSetIpv6,
+                    onSetAllowLan = onSetAllowLan,
+                )
+            }
         }
 
         // 5. Collapsible: DNS & Sniffer
@@ -500,6 +544,14 @@ private fun SettingsScreenContent(
                 onImportBackup = onImportBackup,
             )
         }
+
+        // 8. Interactive Tour Mascot Card (matching Desktop `hub_overview.rs::render_tour_mascot_card`)
+        item(key = "settings-tour-card", contentType = "settings-tour-card") {
+            SettingsTourMascotCard(
+                onRestartTour = onRestartTour,
+                modifier = Modifier.tourTarget("restart-tour"),
+            )
+        }
     }
 
     if (showTvPortsDialog) {
@@ -552,5 +604,55 @@ private fun SettingsScreenContent(
             onLoadConfig = onBuildActiveConfigPreview,
             onDismiss = { showConfigPreviewDialog = false },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsTourMascotCard(
+    onRestartTour: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    QzyriumFocusableCard(modifier = modifier.fillMaxWidth()) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                TourMascot(
+                    pose = MascotPose.SMIRK,
+                    mascotName = resStr(R.string.tour_mascot_name),
+                    height = 68.dp,
+                )
+                Column(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = resStr(R.string.tour_settings_title),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.foreground,
+                    )
+                    Text(
+                        text = resStr(R.string.tour_settings_description),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = c.mutedForeground,
+                    )
+                }
+            }
+            QzyriumFocusableChip(
+                label = resStr(R.string.tour_restart),
+                active = false,
+                onClick = onRestartTour,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        }
     }
 }

@@ -63,6 +63,7 @@ import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.SectionTitle
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
@@ -248,6 +249,7 @@ private fun ConnectionsScreenContent(
             options = protoOptions,
             selectedIndex = protoIdx,
             onSelect = { protoIdx = it },
+            modifier = Modifier.tourTarget("connections"),
         )
 
         if (filtered.isEmpty()) {

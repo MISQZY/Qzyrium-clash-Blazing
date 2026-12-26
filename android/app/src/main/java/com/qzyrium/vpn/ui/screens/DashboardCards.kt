@@ -71,6 +71,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
+import com.qzyrium.vpn.ui.components.tourTarget
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
@@ -211,6 +212,7 @@ internal fun DesktopControlPanelBody(
             DesktopPowerButton(
                 state = slice.vpnState,
                 onClick = onToggleVpn,
+                modifier = if (!compact || !slice.dashboardSheetCollapsed) Modifier.tourTarget("connect") else Modifier,
                 size = if (compact) 96.dp else 132.dp,
                 focusRequester = powerFocusRequester,
                 onInteractionPreviewChanged = onPowerPreviewChanged,

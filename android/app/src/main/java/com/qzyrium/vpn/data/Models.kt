@@ -155,6 +155,7 @@ data class AppSettings(
     val activeThemeId: String = "dark", // "dark" | "light" | "system" | custom pack id
     val seasonalThemes: Boolean = true,
     val dismissedSeasonalGreetings: List<String> = emptyList(),
+    val tourCompleted: Boolean = false,
     val useDynamicTheme: Boolean = true,
     val mode: RoutingMode = RoutingMode.RULE,
     val mixedPort: Int = AppConstants.DEFAULT_MIXED_PORT,
