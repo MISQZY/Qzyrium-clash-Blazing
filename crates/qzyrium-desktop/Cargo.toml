@@ -53,7 +53,7 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_System_Threading"
 ] }
-winreg = "0.52"
+winreg = "0.56"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
