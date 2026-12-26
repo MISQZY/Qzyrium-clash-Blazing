@@ -5475,7 +5475,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5504,7 +5504,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-desktop"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5535,7 +5535,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-gpui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5560,7 +5560,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-mobile"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "jni",
  "libc",
@@ -5572,7 +5572,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-service"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "futures-util",
