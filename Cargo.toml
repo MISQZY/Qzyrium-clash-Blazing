@@ -25,7 +25,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
-base64 = "0.22"
+base64 = "0.23"
 urlencoding = "2.1"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 hex = "0.4"
