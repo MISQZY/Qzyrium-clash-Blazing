@@ -65,12 +65,17 @@ pub(super) fn render_proxy_node_card(
                 | "relay"
                 | "smart"
         );
-    let is_selector = st_read
+    let parent_group = st_read
         .proxies_ui
         .groups
         .iter()
-        .find(|g| g.name == group_name)
-        .is_some_and(|g| g.group_type.eq_ignore_ascii_case("selector"));
+        .find(|g| g.name == group_name);
+    let is_selectable =
+        parent_group.is_some_and(|g| qzyrium_core::is_manually_selectable_group(&g.group_type));
+    let is_fixed_node = parent_group.is_some_and(|g| {
+        qzyrium_core::is_manual_override_group(&g.group_type)
+            && g.fixed.as_deref() == Some(node_name)
+    });
     let delay = st_read.proxies_ui.delays.get(node_name).copied();
     let is_testing = st_read.proxies_ui.testing_nodes.contains(node_name);
 
@@ -80,16 +85,22 @@ pub(super) fn render_proxy_node_card(
     let nname_svc = node_name.to_string();
     let nname_pin = node_name.to_string();
     let st_sel = state_entity.clone();
+    let st_unfix = state_entity.clone();
     let st_ping = state_entity.clone();
     let st_pin = state_entity.clone();
     let st_svc = state_entity;
     let p_c = p.clone();
-    let selected_bg = crate::theme::mix_hsla(p_c.primary, 0.08, p_c.card);
-    let selected_hover_bg = crate::theme::mix_hsla(p_c.primary, 0.12, p_c.card);
-    let selected_active_bg = crate::theme::mix_hsla(p_c.primary, 0.16, p_c.card);
+    let accent = if is_fixed_node {
+        p_c.warning
+    } else {
+        p_c.primary
+    };
+    let selected_bg = crate::theme::mix_hsla(accent, 0.08, p_c.card);
+    let selected_hover_bg = crate::theme::mix_hsla(accent, 0.12, p_c.card);
+    let selected_active_bg = crate::theme::mix_hsla(accent, 0.16, p_c.card);
     let unselected_hover_bg = crate::components::tonal_well_bg(&p_c);
     let unselected_active_bg = crate::components::tonal_control_bg(&p_c);
-    let overlay_bg = if is_selected {
+    let overlay_bg = if is_selected || is_fixed_node {
         selected_hover_bg
     } else {
         unselected_hover_bg
@@ -114,9 +125,15 @@ pub(super) fn render_proxy_node_card(
         .overflow_hidden()
         .px(px(12.0))
         .rounded(px(12.0))
-        .bg(if is_selected { selected_bg } else { p_c.card })
+        .bg(if is_selected || is_fixed_node {
+            selected_bg
+        } else {
+            p_c.card
+        })
         .border_1()
-        .border_color(if is_selected {
+        .border_color(if is_fixed_node {
+            p_c.warning.opacity(0.60)
+        } else if is_selected {
             p_c.primary.opacity(0.55)
         } else if is_pinned {
             p_c.primary.opacity(0.35)
@@ -132,13 +149,13 @@ pub(super) fn render_proxy_node_card(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .when(is_selector, |card| {
+        .when(is_selectable, |card| {
             card.cursor_pointer()
-                .when(is_selected, |card| {
+                .when(is_selected || is_fixed_node, |card| {
                     card.hover(move |st| st.bg(selected_hover_bg))
                         .active(move |st| st.bg(selected_active_bg))
                 })
-                .when(!is_selected, |card| {
+                .when(!is_selected && !is_fixed_node, |card| {
                     card.hover(move |st| st.bg(unselected_hover_bg))
                         .active(move |st| st.bg(unselected_active_bg))
                 })
@@ -183,9 +200,11 @@ pub(super) fn render_proxy_node_card(
                                 .w_full()
                                 .min_w(px(0.0))
                                 .text_xs()
-                                .when(is_selected, |el| el.font_semibold())
-                                .when(!is_selected, |el| el.font_medium())
-                                .text_color(if is_selected {
+                                .when(is_selected || is_fixed_node, |el| el.font_semibold())
+                                .when(!is_selected && !is_fixed_node, |el| el.font_medium())
+                                .text_color(if is_fixed_node {
+                                    p_c.warning
+                                } else if is_selected {
                                     p_c.primary
                                 } else {
                                     p_c.foreground
@@ -249,6 +268,33 @@ pub(super) fn render_proxy_node_card(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
+                .when(is_fixed_node, |row| {
+                    let gname_unfix = group_name.to_string();
+                    let unfix_tooltip = cx.t("proxies", "resetToAutoTooltip");
+                    let unfix_hover_bg = p_c.warning.opacity(0.22);
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("unfix-node-{}", node_key)))
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(p_c.warning.opacity(0.14))
+                            .cursor_pointer()
+                            .tooltip(app_tooltip(unfix_tooltip))
+                            .hover(move |st| st.bg(unfix_hover_bg))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                st_unfix.update(cx, |s, cx| {
+                                    s.clear_fixed_proxy(gname_unfix.clone(), cx);
+                                });
+                            })
+                            .child(lucide_icon("rotate-ccw", px(12.5), p_c.warning)),
+                    )
+                })
                 .child(render_delay_badge(
                     &p_c,
                     node_key.clone(),

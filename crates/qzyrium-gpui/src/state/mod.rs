@@ -43,10 +43,16 @@ pub(super) type SettingsWriteTx = tokio::sync::mpsc::UnboundedSender<SettingsWri
 
 pub const TRAFFIC_HISTORY_CAPACITY: usize = 60;
 
+pub(crate) enum ProxySelectIntent {
+    Select(String),
+    ClearFixed,
+}
+
 pub(crate) struct ProxySelectFlight {
     pub(crate) confirmed_now: String,
+    pub(crate) confirmed_fixed: Option<String>,
     pub(crate) confirmed_setting: Option<Value>,
-    pub(crate) pending_proxy: Option<String>,
+    pub(crate) pending_intent: Option<ProxySelectIntent>,
 }
 
 pub struct AppState {

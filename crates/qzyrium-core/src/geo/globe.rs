@@ -270,12 +270,15 @@ fn collect_ranked_globe_paths<'a>(
         add(path, count);
     }
 
-    for group in groups {
-        if group.name.eq_ignore_ascii_case("GLOBAL") != (mode == crate::VpnMode::Global)
-            || (group.hidden && mode != crate::VpnMode::Global)
-        {
-            continue;
-        }
+    let mut candidate_groups: Vec<&ProxyGroup> = groups
+        .iter()
+        .filter(|group| {
+            group.name.eq_ignore_ascii_case("GLOBAL") == (mode == crate::VpnMode::Global)
+                && (!group.hidden || mode == crate::VpnMode::Global)
+        })
+        .collect();
+    candidate_groups.sort_by_key(|g| crate::models::proxy_group_priority_tier(g));
+    for group in candidate_groups {
         let leaf = resolve_leaf_node(&group.now, groups, 0);
         if is_tunnel_node(&leaf, groups, nodes) {
             add(vec![leaf], 0);

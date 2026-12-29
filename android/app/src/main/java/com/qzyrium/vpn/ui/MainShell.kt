@@ -441,6 +441,7 @@ internal fun QzyriumDestinationContent(
         NavDestination.PROXIES -> ProxiesScreen(
             state = state,
             onSelectNode = viewModel::selectProxyNode,
+            onClearFixed = viewModel::clearFixedProxy,
             onTestGroupDelays = viewModel::testGroupDelays,
             onTestAllDelays = viewModel::testAllGroupsDelays,
             onOpenServiceCheck = onOpenServiceCheck,

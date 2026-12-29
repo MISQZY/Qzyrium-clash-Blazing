@@ -47,9 +47,15 @@ impl DesktopBridgeHooks {
                     .into_iter()
                     .filter(|(group, target)| {
                         groups.iter().any(|g| {
+                            let needs_apply =
+                                if qzyrium_core::is_manual_override_group(&g.group_type) {
+                                    g.fixed.as_deref() != Some(target.as_str())
+                                } else {
+                                    g.now != *target
+                                };
                             g.name == *group
-                                && g.group_type.eq_ignore_ascii_case("selector")
-                                && g.now != *target
+                                && qzyrium_core::is_manually_selectable_group(&g.group_type)
+                                && needs_apply
                                 && g.all.iter().any(|cand| cand == target)
                         })
                     })

@@ -204,7 +204,16 @@ fn build_proxy_group(
         }
     }
 
-    let now = resolve_selected_proxy(selected, &name, &all, "");
+    let saved = selected
+        .get(&name)
+        .filter(|sel| all.iter().any(|x| x == *sel))
+        .cloned();
+    let fixed = if crate::models::is_manual_override_group(&group_type) {
+        saved.clone()
+    } else {
+        None
+    };
+    let now = saved.or_else(|| all.first().cloned()).unwrap_or_default();
     let hidden = g.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false);
     let icon = g
         .get("icon")
@@ -217,6 +226,7 @@ fn build_proxy_group(
         name,
         group_type,
         now,
+        fixed,
         all,
         icon,
         hidden,
@@ -243,6 +253,7 @@ fn build_synthetic_global_group(
         name: "GLOBAL".to_string(),
         group_type: "Selector".to_string(),
         now,
+        fixed: None,
         all,
         icon: None,
         hidden: false,
@@ -415,5 +426,47 @@ mod tests {
             .iter()
             .any(|g| g.name == "PROXY" && g.all == ["EU-1"]));
         assert!(nodes.iter().any(|n| n.name == "EU-1"));
+    }
+
+    #[test]
+    fn parse_offline_proxies_preserves_subscription_order_and_tracks_fixed() {
+        let yaml = r#"
+proxies:
+  - { name: DE-1, type: ss, server: 1.1.1.1, port: 443, cipher: aes-256-gcm, password: p }
+  - { name: NL-1, type: ss, server: 1.1.1.2, port: 443, cipher: aes-256-gcm, password: p }
+proxy-groups:
+  - name: Auto
+    type: url-test
+    proxies: [DE-1, NL-1]
+  - name: Reserve
+    type: fallback
+    proxies: [Auto, DE-1, NL-1]
+  - name: Основная прокси-группа
+    type: select
+    proxies: [Auto, DE-1, NL-1]
+rules:
+  - MATCH,Основная прокси-группа
+"#;
+        let selected = HashMap::from([
+            ("Reserve".to_string(), "NL-1".to_string()),
+            ("Основная прокси-группа".to_string(), "DE-1".to_string()),
+        ]);
+        let (groups, _) = parse_offline_proxies(yaml, Path::new(""), &selected);
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Auto", "Reserve", "Основная прокси-группа", "GLOBAL"]
+        );
+        assert_eq!(groups[0].now, "DE-1");
+        assert_eq!(groups[0].fixed, None);
+        assert_eq!(groups[1].now, "NL-1");
+        assert_eq!(groups[1].fixed.as_deref(), Some("NL-1"));
+        assert_eq!(groups[2].now, "DE-1");
+        assert_eq!(groups[2].fixed, None);
+        assert_eq!(
+            crate::models::resolve_primary_proxy_group(&groups, crate::VpnMode::Rule)
+                .map(|g| g.name.as_str()),
+            Some("Основная прокси-группа")
+        );
     }
 }

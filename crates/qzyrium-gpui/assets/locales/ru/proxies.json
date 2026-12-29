@@ -35,5 +35,7 @@
   "geocheckTab": "GeoCheck",
   "customEndpointsTab": "Эндпоинты",
   "copyIp": "Скопировать IP",
-  "ipCopied": "Скопировано!"
+  "ipCopied": "Скопировано!",
+  "resetToAuto": "Авто",
+  "resetToAutoTooltip": "Вернуть группу в автоматический режим"
 }

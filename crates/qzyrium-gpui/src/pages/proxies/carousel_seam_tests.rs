@@ -17,6 +17,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: (1..=6).map(|i| format!("EU-{i}")).collect(),
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "Germany".to_string(),
@@ -25,6 +26,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: (1..=6).map(|i| format!("DE-{i}")).collect(),
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "Finland".to_string(),
@@ -33,6 +35,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: (1..=6).map(|i| format!("FI-{i}")).collect(),
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "Netherlands".to_string(),
@@ -41,6 +44,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: vec!["NL-1".to_string(), "NL-2".to_string()],
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "Sweden".to_string(),
@@ -49,6 +53,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: vec!["SE-1".to_string(), "SE-2".to_string()],
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "Poland".to_string(),
@@ -57,6 +62,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: vec!["PL-1".to_string(), "PL-2".to_string()],
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "UK".to_string(),
@@ -65,6 +71,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: vec!["UK-1".to_string(), "UK-2".to_string()],
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "US".to_string(),
@@ -73,6 +80,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: vec!["US-1".to_string(), "US-2".to_string()],
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "EmptyGroup".to_string(),
@@ -81,6 +89,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: Vec::new(),
             hidden: false,
             icon: None,
+            fixed: None,
         },
         ProxyGroup {
             name: "Fallback".to_string(),
@@ -89,6 +98,7 @@ fn sample_groups() -> Vec<ProxyGroup> {
             all: vec!["Auto".to_string(), "DIRECT".to_string()],
             hidden: false,
             icon: None,
+            fixed: None,
         },
     ]
 }

@@ -47,6 +47,7 @@ import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
+import com.qzyrium.vpn.data.primaryProxyGroup
 import com.qzyrium.vpn.data.primaryProxyTarget
 import com.qzyrium.vpn.data.visibleGroups
 import com.qzyrium.vpn.data.isActive
@@ -174,12 +175,8 @@ data class QzyriumUiState(
     fun visibleProxyGroups(respectGlobalMode: Boolean = true): List<ProxyGroup> =
         proxyGroups.visibleGroups(if (respectGlobalMode) settings.mode else RoutingMode.RULE)
 
-    fun primaryProxyGroup(): ProxyGroup? {
-        val visible = visibleProxyGroups(respectGlobalMode = false)
-        return visible.firstOrNull { it.type.equals("Selector", ignoreCase = true) }
-            ?: visible.firstOrNull()
-            ?: proxyGroups.firstOrNull()
-    }
+    fun primaryProxyGroup(): ProxyGroup? =
+        proxyGroups.primaryProxyGroup(RoutingMode.RULE)
 
     val primaryProxyTarget: String
         get() = proxyGroups.primaryProxyTarget(RoutingMode.RULE)
@@ -936,6 +933,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(selectedGroupName = groupName) }
     }
     fun selectProxyNode(groupName: String, nodeName: String) = performSelectProxyNode(groupName, nodeName)
+    fun clearFixedProxy(groupName: String) = performClearFixedProxy(groupName)
     fun testGroupDelays(groupName: String) = performTestGroupDelays(groupName)
     fun testAllGroupsDelays() = performTestAllGroupsDelays()
     fun cancelAllDelayTests() = performCancelAllDelayTests()

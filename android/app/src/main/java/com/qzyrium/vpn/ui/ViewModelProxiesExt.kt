@@ -25,13 +25,16 @@ import com.qzyrium.vpn.R
 
 internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName: String) {
     val group = _uiState.value.proxyGroups.firstOrNull { it.name == groupName }
-    if (group != null && !group.type.equals("Selector", ignoreCase = true)) {
+    if (group != null && !group.isManuallySelectable) {
         showToast(
             str(R.string.vm_proxies_group_selects_nodes_automatically, groupName, group.type),
         )
         return
     }
+    val isOverride = group?.isManualOverrideType == true
     val previousNow = group?.now
+    val previousFixed = group?.fixed
+    val previousSetting = _uiState.value.settings.selectedGroupProxies[groupName]
     updateSettings { cur ->
         val trimmed = if (cur.selectedGroupProxies.size > 64) {
             cur.selectedGroupProxies.entries.toList().takeLast(63).associate { it.key to it.value }
@@ -43,7 +46,11 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
     _uiState.update { st ->
         st.copy(
             proxyGroups = st.proxyGroups.map { g ->
-                if (g.name == groupName) g.copy(now = nodeName) else g
+                if (g.name == groupName) {
+                    g.copy(now = nodeName, fixed = if (isOverride) nodeName else g.fixed)
+                } else {
+                    g
+                }
             },
         )
     }
@@ -58,15 +65,40 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
                 if (ok) {
                     apiClient.closeAllConnections()
                     if (isActive) {
-                        recomputeGlobeLocations()
+                        if (isOverride) {
+                            // Refresh live groups so Mihomo's actual `fixed`/`now` (e.g. if Fallback cleared a dead pin) is shown.
+                            refreshLiveProxies()
+                        } else {
+                            recomputeGlobeLocations()
+                        }
                     }
                 } else {
-                    val stillCurrent = _uiState.value.proxyGroups
-                        .firstOrNull { it.name == groupName }?.now == nodeName
+                    val currentGroup = _uiState.value.proxyGroups.firstOrNull { it.name == groupName }
+                    val stillCurrent = if (isOverride) {
+                        currentGroup?.fixed == nodeName
+                    } else {
+                        currentGroup?.now == nodeName
+                    }
                     if (stillCurrent) {
+                        updateSettings { cur ->
+                            val restored = if (previousSetting != null) {
+                                cur.selectedGroupProxies + (groupName to previousSetting)
+                            } else {
+                                cur.selectedGroupProxies - groupName
+                            }
+                            cur.copy(selectedGroupProxies = restored)
+                        }
                         if (previousNow != null) {
-                            updateSettings { cur ->
-                                cur.copy(selectedGroupProxies = cur.selectedGroupProxies + (groupName to previousNow))
+                            _uiState.update { st ->
+                                st.copy(
+                                    proxyGroups = st.proxyGroups.map { g ->
+                                        if (g.name == groupName) {
+                                            g.copy(now = previousNow, fixed = previousFixed)
+                                        } else {
+                                            g
+                                        }
+                                    },
+                                )
                             }
                         }
                         refreshLiveProxies()
@@ -80,6 +112,78 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
             }
         }
         proxySelectJobs.put(groupName, selectJob)?.cancel()
+    } else {
+        proxySelectJobs.remove(groupName)?.cancel()
+    }
+}
+
+internal fun QzyriumViewModel.performClearFixedProxy(groupName: String) {
+    val group = _uiState.value.proxyGroups.firstOrNull { it.name == groupName } ?: return
+    if (!group.isManualOverrideType || group.fixed.isNullOrBlank()) return
+    val previousNow = group.now
+    val previousFixed = group.fixed
+    val previousSetting = _uiState.value.settings.selectedGroupProxies[groupName]
+    val connected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED
+
+    updateSettings { cur ->
+        cur.copy(selectedGroupProxies = cur.selectedGroupProxies - groupName)
+    }
+    _uiState.update { st ->
+        st.copy(
+            proxyGroups = st.proxyGroups.map { g ->
+                if (g.name == groupName) {
+                    val offlineNow = if (!connected) g.all.firstOrNull() ?: g.now else g.now
+                    g.copy(now = offlineNow, fixed = null)
+                } else {
+                    g
+                }
+            },
+        )
+    }
+
+    if (connected) {
+        globeUnchangedPolls.set(0)
+        lateinit var clearJob: Job
+        clearJob = viewModelScope.launch {
+            try {
+                val ok = apiClient.clearFixedProxy(groupName)
+                if (!isActive) return@launch
+                if (ok) {
+                    apiClient.closeAllConnections()
+                    if (isActive) {
+                        refreshLiveProxies()
+                    }
+                } else {
+                    val stillCleared = _uiState.value.proxyGroups
+                        .firstOrNull { it.name == groupName }?.fixed == null
+                    if (stillCleared) {
+                        if (previousSetting != null) {
+                            updateSettings { cur ->
+                                cur.copy(selectedGroupProxies = cur.selectedGroupProxies + (groupName to previousSetting))
+                            }
+                        }
+                        _uiState.update { st ->
+                            st.copy(
+                                proxyGroups = st.proxyGroups.map { g ->
+                                    if (g.name == groupName) {
+                                        g.copy(now = previousNow, fixed = previousFixed)
+                                    } else {
+                                        g
+                                    }
+                                },
+                            )
+                        }
+                        refreshLiveProxies()
+                        showToast(
+                            str(R.string.vm_proxies_failed_to_switch_node_in, groupName),
+                        )
+                    }
+                }
+            } finally {
+                proxySelectJobs.remove(groupName, clearJob)
+            }
+        }
+        proxySelectJobs.put(groupName, clearJob)?.cancel()
     } else {
         proxySelectJobs.remove(groupName)?.cancel()
     }
@@ -233,6 +337,9 @@ internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
                     }
                 },
             )
+            if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                refreshLiveProxies()
+            }
         } catch (e: CancellationException) {
             throw e
         } finally {
@@ -298,6 +405,9 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
                     }
                 },
             )
+            if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                refreshLiveProxies()
+            }
         } catch (e: CancellationException) {
             throw e
         } finally {
@@ -379,6 +489,9 @@ internal fun QzyriumViewModel.refreshOfflineProxies() {
                         ?: (o["type"] as? JsonPrimitive)?.contentOrNull
                         ?: "Selector",
                     now = (o["now"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                    fixed = (o["fixed"] as? JsonPrimitive)?.contentOrNull
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() },
                     all = (o["all"] as? JsonArray)
                         ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                         ?.distinct()

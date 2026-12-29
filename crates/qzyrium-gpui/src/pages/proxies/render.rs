@@ -138,6 +138,8 @@ impl Render for ProxiesPageView {
         let p_list = p.clone();
         let timeout_lbl: SharedString = cx.t("proxies", "timeout").into();
         let test_group_lbl: SharedString = cx.t("proxies", "testGroup").into();
+        let reset_auto_lbl: SharedString = cx.t("proxies", "resetToAuto").into();
+        let reset_auto_tooltip: SharedString = cx.t("proxies", "resetToAutoTooltip").into();
 
         div()
             .relative()
@@ -179,6 +181,8 @@ impl Render for ProxiesPageView {
                             timeout_lbl,
                             testing_lbl,
                             test_group_lbl,
+                            reset_auto_lbl,
+                            reset_auto_tooltip,
                         };
                         el.child(
                             div()

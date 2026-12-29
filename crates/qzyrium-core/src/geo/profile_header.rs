@@ -8,6 +8,7 @@ pub struct CachedProfileHeader {
     pub mixed_port: Option<u16>,
     pub log_level: Option<String>,
     pub server_map: HashMap<String, (String, Option<String>)>,
+    pub proxy_group_order: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,10 +62,30 @@ pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
     }
     let Ok(val) = crate::config_builder::parse_yaml_top_keys_to_json(
         cleaned,
-        &["mixed-port", "log-level", "proxies", "proxy-providers"],
+        &[
+            "mixed-port",
+            "log-level",
+            "proxies",
+            "proxy-groups",
+            "proxy-providers",
+        ],
     ) else {
         return CachedProfileHeader::default();
     };
+    let proxy_group_order = val
+        .get("proxy-groups")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    item.get("name")
+                        .and_then(|n| n.as_str())
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let Ok(doc) = serde_json::from_value::<MinimalProfileDoc>(val) else {
         return CachedProfileHeader::default();
     };
@@ -102,5 +123,6 @@ pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
         mixed_port: doc.mixed_port,
         log_level: doc.log_level,
         server_map,
+        proxy_group_order,
     }
 }

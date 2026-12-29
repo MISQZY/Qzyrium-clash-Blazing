@@ -24,6 +24,7 @@ pub(super) struct ProxyRow {
     #[serde(rename = "type")]
     pub(super) kind: String,
     pub(super) now: Option<String>,
+    pub(super) fixed: Option<String>,
     pub(super) all: Option<Vec<String>>,
     pub(super) history: Option<Vec<DelaySample>>,
     pub(super) icon: Option<String>,

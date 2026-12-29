@@ -27,21 +27,23 @@ pub const TRAY_POPUP_RADIUS: f32 = 10.0;
 pub type OpenMainCallback = Arc<dyn Fn(&mut gpui::App) + Send + Sync>;
 pub type ClosePopupCallback = Arc<dyn Fn(&mut Window, &mut gpui::App) + Send + Sync>;
 
-/// Resolve the primary selectable proxy group (respecting the `GLOBAL` filter when not in Global mode).
+/// Resolve the primary selectable proxy group (preferring visible `Selector` > `Fallback` > `URLTest`
+/// in Rule/Direct mode, or `GLOBAL` in Global mode).
 pub(crate) fn primary_selector_group(
     groups: &[qzyrium_core::ProxyGroup],
     mode: TunnelMode,
 ) -> Option<&qzyrium_core::ProxyGroup> {
-    groups
-        .iter()
-        .find(|g| {
-            g.group_type.eq_ignore_ascii_case("Selector")
-                && (mode == TunnelMode::Global || g.name != "GLOBAL")
+    qzyrium_core::resolve_primary_proxy_group(groups, mode)
+        .filter(|g| qzyrium_core::is_manually_selectable_group(&g.group_type))
+        .or_else(|| {
+            groups
+                .iter()
+                .find(|g| !g.hidden && qzyrium_core::is_manually_selectable_group(&g.group_type))
         })
         .or_else(|| {
             groups
                 .iter()
-                .find(|g| g.group_type.eq_ignore_ascii_case("Selector"))
+                .find(|g| qzyrium_core::is_manually_selectable_group(&g.group_type))
         })
 }
 

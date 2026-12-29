@@ -103,6 +103,7 @@ class MihomoApiClient(
             val type: String = "",
             val all: List<String>? = null,
             val now: String = "",
+            val fixed: String? = null,
             val udp: Boolean = false,
             val hidden: Boolean = false,
             val icon: String? = null,
@@ -412,6 +413,7 @@ class MihomoApiClient(
             val type = obj.type
             val all = obj.all?.distinct() ?: emptyList()
             val now = obj.now
+            val fixed = obj.fixed?.trim()?.takeIf { it.isNotEmpty() }
             val udp = obj.udp
             val hidden = obj.hidden
             val icon = obj.icon?.trim()?.takeIf { it.isNotEmpty() }
@@ -424,6 +426,7 @@ class MihomoApiClient(
                     name = name,
                     type = type,
                     now = now,
+                    fixed = fixed,
                     all = all,
                     icon = icon,
                     hidden = hidden,
@@ -464,6 +467,13 @@ class MihomoApiClient(
             .toRequestBody(mediaTypeJson)
         return executeSuccess(requestBuilder("proxies", group).put(payload).build())
     }
+
+    /**
+     * Clear a manual `fixed` override on a `Fallback` or `URLTest` group (`DELETE /proxies/{group}`)
+     * so Mihomo resumes automatic selection.
+     */
+    suspend fun clearFixedProxy(group: String): Boolean =
+        executeSuccess(requestBuilder("proxies", group).delete().build())
 
     suspend fun testNodeDelay(
         node: String,

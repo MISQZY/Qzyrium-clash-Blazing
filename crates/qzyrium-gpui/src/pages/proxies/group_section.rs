@@ -3,7 +3,7 @@
 use super::carousel::{CarouselRowTransform, CYCLE_DIVIDER_HEIGHT, EMPTY_GROUP_BOX_HEIGHT};
 use super::node_card::render_proxy_node_card;
 use super::ProxiesPageView;
-use crate::components::{lucide_icon, render_emoji_text, stable_label};
+use crate::components::{app_tooltip, lucide_icon, render_emoji_text, stable_label};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
@@ -105,6 +105,7 @@ pub(super) enum ProxyListRow {
         name: String,
         group_type: String,
         now: String,
+        fixed: Option<String>,
         icon: Option<String>,
         expanded: bool,
         empty: bool,
@@ -134,6 +135,8 @@ pub(super) struct ProxyListRenderCtx {
     pub timeout_lbl: SharedString,
     pub testing_lbl: SharedString,
     pub test_group_lbl: SharedString,
+    pub reset_auto_lbl: SharedString,
+    pub reset_auto_tooltip: SharedString,
 }
 
 pub(super) fn render_proxy_list_row(
@@ -182,6 +185,7 @@ pub(super) fn render_proxy_list_row(
             name,
             group_type,
             now,
+            fixed,
             icon,
             expanded,
             empty,
@@ -191,8 +195,11 @@ pub(super) fn render_proxy_list_row(
             let test_progress = st_read.proxies_ui.testing_group_progress.get(name).copied();
             let gname_toggle = name.clone();
             let gname_test = name.clone();
+            let gname_reset = name.clone();
             let st_toggle = ctx.state.clone();
             let st_test = ctx.state.clone();
+            let st_reset = ctx.state.clone();
+            let is_fixed = fixed.is_some() && qzyrium_core::is_manual_override_group(group_type);
             let p_c = ctx.palette.clone();
             let group_icon_path = icon
                 .as_deref()
@@ -339,7 +346,24 @@ pub(super) fn render_proxy_list_row(
                                                         .font_family(crate::theme::mono_font(cx))
                                                         .text_color(p_c.muted_foreground)
                                                         .child(group_type.clone()),
-                                                ),
+                                                )
+                                                .when(is_fixed, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .size(px(20.0))
+                                                            .rounded(px(6.0))
+                                                            .bg(p_c.warning.opacity(0.14))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(lucide_icon(
+                                                                "pin",
+                                                                px(11.0),
+                                                                p_c.warning,
+                                                            )),
+                                                    )
+                                                }),
                                         )
                                         .when(!now.is_empty(), |col| {
                                             col.child(
@@ -360,13 +384,46 @@ pub(super) fn render_proxy_list_row(
                         )
                         .child({
                             let p_h = p_c.clone();
+                            let p_reset = p_c.clone();
                             let grp_busy = is_testing || testing_all;
                             let disabled = grp_busy || *empty;
+                            let reset_tip = ctx.reset_auto_tooltip.to_string();
                             div()
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
+                                .when(is_fixed, |row| {
+                                    row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "reset-auto-group-{copy_idx}-{gname_reset}"
+                                            )))
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .px(px(10.0))
+                                            .h(px(32.0))
+                                            .rounded_full()
+                                            .bg(p_c.warning.opacity(0.14))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .text_size(px(12.0))
+                                            .font_medium()
+                                            .text_color(p_c.warning)
+                                            .cursor_pointer()
+                                            .tooltip(app_tooltip(reset_tip.clone()))
+                                            .hover(move |st| st.bg(p_reset.warning.opacity(0.24)))
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                st_reset.update(cx, |s, cx| {
+                                                    s.clear_fixed_proxy(gname_reset.clone(), cx);
+                                                });
+                                            })
+                                            .child(lucide_icon("rotate-ccw", px(13.0), p_c.warning))
+                                            .child(ctx.reset_auto_lbl.clone()),
+                                    )
+                                })
                                 .when(running, |row| {
                                     row.child(
                                         div()

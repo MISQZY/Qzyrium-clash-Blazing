@@ -211,6 +211,8 @@
     <string name="proxies_try_adjusting_your_search_or_filter">Попробуйте изменить поисковый запрос или фильтр.</string>
     <string name="proxy_list_items_cancel_group_latency_test">Остановить тест пинга группы</string>
     <string name="proxy_list_items_test_group_latency">Тест пинга группы</string>
+    <string name="proxy_list_items_reset_to_auto">Авто</string>
+    <string name="proxy_list_items_reset_to_auto_desc">Вернуть группу в автоматический режим</string>
     <string name="rules_direct">DIRECT (Напрямую)</string>
     <string name="rules_reject">REJECT (Блок)</string>
     <string name="rules_action">ДЕЙСТВИЕ</string>

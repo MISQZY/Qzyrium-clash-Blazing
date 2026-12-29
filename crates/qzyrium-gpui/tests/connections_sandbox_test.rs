@@ -145,6 +145,7 @@ fn sample_proxy_groups() -> Vec<ProxyGroup> {
             all: vec![format!("Node #{i}"), "DIRECT".to_string()],
             hidden: false,
             icon: None,
+            fixed: None,
         })
         .collect()
 }

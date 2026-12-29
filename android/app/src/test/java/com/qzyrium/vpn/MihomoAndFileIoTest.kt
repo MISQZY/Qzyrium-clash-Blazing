@@ -6,8 +6,12 @@ import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.primaryProxyGroup
+import com.qzyrium.vpn.data.primaryProxyTarget
 import com.qzyrium.vpn.data.sanitizeLogLevel
+import com.qzyrium.vpn.data.visibleGroups
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
@@ -238,5 +242,38 @@ class MihomoAndFileIoTest {
 
         // Empty input returns 0 bytes
         assertEquals(0, FileIoUtils.readBytesBounded(ByteArrayInputStream(ByteArray(0)), 1024L).size)
+    }
+
+    @Test
+    fun proxyGroupPreservesSubscriptionOrderAndResolvesPrimarySelectorAndManualOverride() {
+        val auto = ProxyGroup(name = "Auto", type = "URLTest", now = "DE-1", all = listOf("DE-1", "NL-1"))
+        val fallback = ProxyGroup(name = "Reserve", type = "Fallback", now = "Auto", fixed = "NL-1", all = listOf("Auto", "DE-1", "NL-1"))
+        val main = ProxyGroup(name = "Основная прокси-группа", type = "Selector", now = "Auto", all = listOf("Auto", "DE-1"))
+        val global = ProxyGroup(name = "GLOBAL", type = "Selector", now = "Основная прокси-группа", all = listOf("Auto", "Reserve", "Основная прокси-группа"))
+        val lb = ProxyGroup(name = "LB", type = "LoadBalance", now = "DE-1", all = listOf("DE-1", "NL-1"))
+
+        val raw = listOf(auto, fallback, main, lb, global)
+
+        assertEquals("Основная прокси-группа", raw.primaryProxyGroup(RoutingMode.RULE)?.name)
+        assertEquals("Основная прокси-группа", raw.primaryProxyTarget(RoutingMode.RULE))
+        assertEquals("GLOBAL", raw.primaryProxyGroup(RoutingMode.GLOBAL)?.name)
+        assertEquals("GLOBAL", raw.primaryProxyTarget(RoutingMode.GLOBAL))
+        assertEquals(
+            listOf("GLOBAL", "Auto", "Reserve", "Основная прокси-группа", "LB"),
+            raw.visibleGroups(RoutingMode.GLOBAL).map { it.name },
+        )
+        assertEquals(
+            listOf("Auto", "Reserve", "Основная прокси-группа", "LB"),
+            raw.visibleGroups(RoutingMode.RULE).map { it.name },
+        )
+
+        assertTrue(main.isManuallySelectable)
+        assertFalse(main.isManualOverrideType)
+        assertTrue(fallback.isManuallySelectable)
+        assertTrue(fallback.isManualOverrideType)
+        assertTrue(auto.isManuallySelectable)
+        assertTrue(auto.isManualOverrideType)
+        assertFalse(lb.isManuallySelectable)
+        assertFalse(lb.isManualOverrideType)
     }
 }

@@ -39,6 +39,7 @@ import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.primaryProxyGroup
 import com.qzyrium.vpn.data.visibleGroups
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
@@ -73,6 +74,7 @@ private data class PreparedProxyGroup(
 fun ProxiesScreen(
     state: QzyriumUiState,
     onSelectNode: (group: String, node: String) -> Unit,
+    onClearFixed: (group: String) -> Unit,
     onTestGroupDelays: (groupName: String) -> Unit,
     onTestAllDelays: () -> Unit,
     onOpenServiceCheck: () -> Unit,
@@ -111,6 +113,7 @@ fun ProxiesScreen(
     ProxiesListContent(
         slice = slice,
         onSelectNode = onSelectNode,
+        onClearFixed = onClearFixed,
         onTestGroupDelays = onTestGroupDelays,
         onTestAllDelays = onTestAllDelays,
         onOpenServiceCheck = onOpenServiceCheck,
@@ -172,6 +175,7 @@ fun ProxiesScreen(
 private fun ProxiesListContent(
     slice: ProxiesUiSlice,
     onSelectNode: (group: String, node: String) -> Unit,
+    onClearFixed: (group: String) -> Unit,
     onTestGroupDelays: (groupName: String) -> Unit,
     onTestAllDelays: () -> Unit,
     onOpenServiceCheck: () -> Unit,
@@ -208,9 +212,10 @@ private fun ProxiesListContent(
         visibleGroups.any { !it.icon.isNullOrBlank() }
     }
 
-    LaunchedEffect(visibleGroups) {
+    LaunchedEffect(visibleGroups, slice.routingMode) {
         if (!didAutoExpandFirst && visibleGroups.isNotEmpty()) {
-            expandedGroups = setOf(visibleGroups.first().name)
+            val primary = visibleGroups.primaryProxyGroup(slice.routingMode) ?: visibleGroups.first()
+            expandedGroups = setOf(primary.name)
             didAutoExpandFirst = true
         } else if (visibleGroups.isNotEmpty()) {
             val validNames = visibleGroups.mapTo(HashSet(visibleGroups.size)) { it.name }
@@ -271,6 +276,7 @@ private fun ProxiesListContent(
                         groupName = group.name,
                         groupType = group.type,
                         currentNode = group.now,
+                        isFixed = group.isManualOverrideType && !group.fixed.isNullOrBlank(),
                         iconUrl = group.icon,
                         visibleCount = prepared.nodes.size,
                         expanded = isExpanded,
@@ -304,6 +310,7 @@ private fun ProxiesListContent(
                                     delayMs = info?.delay,
                                     iconUrl = nodeIconUrl,
                                     selected = group.now == nodeName,
+                                    fixed = group.isManualOverrideType && group.fixed == nodeName,
                                 ),
                             )
                         }
@@ -481,6 +488,7 @@ private fun ProxiesListContent(
                                 proxyPort = slice.proxyPort,
                                 showIconPlaceholder = anyGroupHasIcon,
                                 onToggleExpand = onToggleExpand,
+                                onClearFixed = onClearFixed,
                                 onTestGroup = onTestGroupDelays,
                                 modifier = itemAnimMod,
                             )
@@ -493,6 +501,7 @@ private fun ProxiesListContent(
                                 proxyPort = slice.proxyPort,
                                 isTv = isTv,
                                 onSelectNode = onSelectNode,
+                                onClearFixed = onClearFixed,
                                 modifier = itemAnimMod,
                             )
                         }

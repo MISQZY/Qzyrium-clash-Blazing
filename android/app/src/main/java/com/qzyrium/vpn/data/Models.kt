@@ -197,27 +197,60 @@ data class ProxyGroup(
     val name: String,
     val type: String = "Selector",
     val now: String = "",
+    val fixed: String? = null,
     val all: List<String> = emptyList(),
     val icon: String? = null,
     val hidden: Boolean = false,
     val testUrl: String? = null,
     val expectedStatus: String? = null,
-)
+) {
+    val isSelector: Boolean
+        get() = type.equals("Selector", ignoreCase = true) || type.equals("select", ignoreCase = true)
 
-fun List<ProxyGroup>.visibleGroups(mode: RoutingMode = RoutingMode.RULE): List<ProxyGroup> =
-    filter { g ->
-        !g.hidden &&
-            g.name != "DIRECT" &&
-            g.name != "REJECT" &&
-            (mode == RoutingMode.GLOBAL || g.name != "GLOBAL")
+    val isManualOverrideType: Boolean
+        get() = type.equals("Fallback", ignoreCase = true) ||
+            type.equals("URLTest", ignoreCase = true) ||
+            type.equals("url-test", ignoreCase = true)
+
+    val isManuallySelectable: Boolean
+        get() = isSelector || isManualOverrideType
+
+    fun priorityTier(): Int = when {
+        name.equals("GLOBAL", ignoreCase = true) -> 3
+        isSelector -> 0
+        type.equals("Fallback", ignoreCase = true) -> 1
+        else -> 2
     }
-
-fun List<ProxyGroup>.primaryProxyTarget(mode: RoutingMode = RoutingMode.RULE): String {
-    val visible = visibleGroups(mode)
-    return visible.firstOrNull { g -> g.name != "GLOBAL" }?.name
-        ?: visible.firstOrNull()?.name
-        ?: "PROXY"
 }
+
+fun List<ProxyGroup>.visibleGroups(mode: RoutingMode = RoutingMode.RULE): List<ProxyGroup> {
+    val filtered = filter { g ->
+        !g.hidden &&
+            !g.name.equals("DIRECT", ignoreCase = true) &&
+            !g.name.equals("REJECT", ignoreCase = true) &&
+            (mode == RoutingMode.GLOBAL || !g.name.equals("GLOBAL", ignoreCase = true))
+    }
+    if (mode != RoutingMode.GLOBAL) return filtered
+    val globalIdx = filtered.indexOfFirst { it.name.equals("GLOBAL", ignoreCase = true) }
+    if (globalIdx <= 0) return filtered
+    return buildList(filtered.size) {
+        add(filtered[globalIdx])
+        filtered.forEachIndexed { idx, g -> if (idx != globalIdx) add(g) }
+    }
+}
+
+fun List<ProxyGroup>.primaryProxyGroup(mode: RoutingMode = RoutingMode.RULE): ProxyGroup? {
+    if (mode == RoutingMode.GLOBAL) {
+        firstOrNull { it.name.equals("GLOBAL", ignoreCase = true) }?.let { return it }
+    }
+    val visible = visibleGroups(RoutingMode.RULE)
+    return visible.minByOrNull { it.priorityTier() }
+        ?: firstOrNull { !it.hidden }
+        ?: firstOrNull()
+}
+
+fun List<ProxyGroup>.primaryProxyTarget(mode: RoutingMode = RoutingMode.RULE): String =
+    primaryProxyGroup(mode)?.name ?: "PROXY"
 
 @Immutable
 @Serializable

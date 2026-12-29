@@ -178,12 +178,17 @@ impl MihomoApiClient {
                     "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Relay" | "Smart"
                 )
             {
+                let fixed = data
+                    .fixed
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
                 group_map.insert(
                     name.clone(),
                     ProxyGroup {
                         name,
                         group_type: data.kind,
                         now: data.now.unwrap_or_default(),
+                        fixed,
                         all: data.all.unwrap_or_default(),
                         icon,
                         hidden: data.hidden,
@@ -228,6 +233,17 @@ impl MihomoApiClient {
             self.request_for(reqwest::Method::PUT, &format!("/proxies/{}", encoded_group))
                 .json(&body),
         )
+        .await
+    }
+
+    /// Clear a manual `fixed` override on a `Fallback` or `URLTest` group (`DELETE /proxies/{group}`)
+    /// so Mihomo resumes automatic node selection.
+    pub async fn clear_fixed_proxy(&self, group: &str) -> Result<()> {
+        let encoded_group = Self::encode_path_segment(group)?;
+        self.send_ok(self.request_for(
+            reqwest::Method::DELETE,
+            &format!("/proxies/{}", encoded_group),
+        ))
         .await
     }
 

@@ -131,10 +131,14 @@ impl AppState {
         self.proxies_ui.nodes = Arc::new(nodes.into_iter().map(|n| (n.name.clone(), n)).collect());
         self.proxies_ui.groups = Arc::new(groups);
         if self.proxies_ui.expanded_groups.is_empty() {
-            let first = self
-                .selectable_proxy_groups()
-                .next()
-                .map(|g| g.name.clone());
+            let first =
+                qzyrium_core::resolve_primary_proxy_group(&self.proxies_ui.groups, self.mode)
+                    .map(|g| g.name.clone())
+                    .or_else(|| {
+                        self.selectable_proxy_groups()
+                            .next()
+                            .map(|g| g.name.clone())
+                    });
             if let Some(name) = first {
                 self.proxies_ui.expanded_groups.insert(name);
             }
@@ -544,16 +548,21 @@ impl AppState {
                     if s.core_status != CoreState::Running {
                         return;
                     }
-                    // Preserve optimistic `now` for proxy groups whose switch request is still in flight.
+                    // Preserve optimistic `now`/`fixed` for proxy groups whose switch/reset request is still in flight.
                     if !s.proxy_select_inflight.is_empty() {
-                        if let Some(sel_map) = s.settings["selectedGroupProxies"].as_object() {
-                            for g in &mut groups {
-                                if s.proxy_select_inflight.contains_key(&g.name) {
-                                    if let Some(opt_now) =
-                                        sel_map.get(&g.name).and_then(|v| v.as_str())
-                                    {
-                                        g.now = opt_now.to_string();
+                        let sel_map = s.settings["selectedGroupProxies"].as_object();
+                        for g in &mut groups {
+                            if s.proxy_select_inflight.contains_key(&g.name) {
+                                if let Some(opt_now) = sel_map
+                                    .and_then(|m| m.get(&g.name))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    g.now = opt_now.to_string();
+                                    if qzyrium_core::is_manual_override_group(&g.group_type) {
+                                        g.fixed = Some(opt_now.to_string());
                                     }
+                                } else if qzyrium_core::is_manual_override_group(&g.group_type) {
+                                    g.fixed = None;
                                 }
                             }
                         }
@@ -563,6 +572,10 @@ impl AppState {
                             s.proxies_ui.delays.insert(node.name.clone(), d as i64);
                         }
                     }
+                    qzyrium_core::order_proxy_groups_by_profile(
+                        &mut groups,
+                        &s.cached_profile_header.proxy_group_order,
+                    );
                     s.proxies_ui.nodes =
                         Arc::new(nodes.into_iter().map(|n| (n.name.clone(), n)).collect());
                     s.proxies_ui.groups = Arc::new(groups);
@@ -572,7 +585,12 @@ impl AppState {
                         &s.proxies_ui.groups,
                     );
                     if s.proxies_ui.expanded_groups.is_empty() {
-                        let first = s.selectable_proxy_groups().next().map(|g| g.name.clone());
+                        let first =
+                            qzyrium_core::resolve_primary_proxy_group(&s.proxies_ui.groups, s.mode)
+                                .map(|g| g.name.clone())
+                                .or_else(|| {
+                                    s.selectable_proxy_groups().next().map(|g| g.name.clone())
+                                });
                         if let Some(name) = first {
                             s.proxies_ui.expanded_groups.insert(name);
                         }
@@ -630,12 +648,19 @@ impl AppState {
         let Some(target_group) = self.proxies_ui.groups.iter().find(|g| g.name == group) else {
             return;
         };
-        if !target_group.group_type.eq_ignore_ascii_case("selector") {
+        if !qzyrium_core::is_manually_selectable_group(&target_group.group_type) {
             return;
         }
+        let is_override = qzyrium_core::is_manual_override_group(&target_group.group_type);
         let already_inflight = self.proxy_select_inflight.contains_key(&group);
         let current_now = target_group.now.clone();
-        if !already_inflight && current_now == proxy {
+        let current_fixed = target_group.fixed.clone();
+        let already_selected = if is_override {
+            current_fixed.as_deref() == Some(proxy.as_str())
+        } else {
+            current_now == proxy
+        };
+        if !already_inflight && already_selected {
             return;
         }
         let prev_setting = self.settings["selectedGroupProxies"].get(&group).cloned();
@@ -644,6 +669,9 @@ impl AppState {
             .find(|g| g.name == group)
         {
             g.now = proxy.clone();
+            if is_override {
+                g.fixed = Some(proxy.clone());
+            }
             self.proxies_version = self.proxies_version.wrapping_add(1);
         }
         self.settings_mutation_gen = self.settings_mutation_gen.wrapping_add(1);
@@ -655,25 +683,81 @@ impl AppState {
         cx.notify();
 
         if let Some(flight) = self.proxy_select_inflight.get_mut(&group) {
-            flight.pending_proxy = Some(proxy);
+            flight.pending_intent = Some(super::ProxySelectIntent::Select(proxy));
             return;
         }
         self.proxy_select_inflight.insert(
             group.clone(),
             super::ProxySelectFlight {
                 confirmed_now: current_now,
+                confirmed_fixed: current_fixed,
                 confirmed_setting: prev_setting,
-                pending_proxy: None,
+                pending_intent: None,
             },
         );
         let session_gen = self.session_gen;
-        self.dispatch_proxy_select(group, proxy, session_gen, cx);
+        self.dispatch_proxy_select(
+            group,
+            super::ProxySelectIntent::Select(proxy),
+            session_gen,
+            cx,
+        );
+    }
+
+    pub fn clear_fixed_proxy(&mut self, group: String, cx: &mut Context<Self>) {
+        let Some(target_group) = self.proxies_ui.groups.iter().find(|g| g.name == group) else {
+            return;
+        };
+        if !qzyrium_core::is_manual_override_group(&target_group.group_type) {
+            return;
+        }
+        let already_inflight = self.proxy_select_inflight.contains_key(&group);
+        let current_now = target_group.now.clone();
+        let current_fixed = target_group.fixed.clone();
+        if !already_inflight && current_fixed.is_none() {
+            return;
+        }
+        let prev_setting = self.settings["selectedGroupProxies"].get(&group).cloned();
+        let running = self.core_status == CoreState::Running;
+        if let Some(g) = Arc::make_mut(&mut self.proxies_ui.groups)
+            .iter_mut()
+            .find(|g| g.name == group)
+        {
+            g.fixed = None;
+            if !running {
+                if let Some(first) = g.all.first() {
+                    g.now = first.clone();
+                }
+            }
+            self.proxies_version = self.proxies_version.wrapping_add(1);
+        }
+        self.settings_mutation_gen = self.settings_mutation_gen.wrapping_add(1);
+        if let Some(map) = self.settings["selectedGroupProxies"].as_object_mut() {
+            map.remove(&group);
+        }
+        cx.notify();
+
+        if let Some(flight) = self.proxy_select_inflight.get_mut(&group) {
+            flight.pending_intent = Some(super::ProxySelectIntent::ClearFixed);
+            return;
+        }
+        self.proxy_select_inflight.insert(
+            group.clone(),
+            super::ProxySelectFlight {
+                confirmed_now: current_now,
+                confirmed_fixed: current_fixed,
+                confirmed_setting: prev_setting,
+                pending_intent: None,
+            },
+        );
+        let session_gen = self.session_gen;
+        self.dispatch_proxy_select(group, super::ProxySelectIntent::ClearFixed, session_gen, cx);
     }
 
     fn dispatch_proxy_select(
         &mut self,
         group: String,
-        proxy: String,
+        intent: super::ProxySelectIntent,
         session_gen: u64,
         cx: &mut Context<Self>,
     ) {
@@ -689,24 +773,35 @@ impl AppState {
         let running = self.core_status == CoreState::Running;
         let write_tx = self.settings_write_tx.clone();
         let group_c = group.clone();
-        let proxy_c = proxy.clone();
         let group_cb = group.clone();
-        let proxy_cb = proxy.clone();
+        let intent_for_task = match &intent {
+            super::ProxySelectIntent::Select(p) => Some(p.clone()),
+            super::ProxySelectIntent::ClearFixed => None,
+        };
+        let intent_for_cb = intent_for_task.clone();
 
         self.spawn_tokio(
             cx,
             move |services| async move {
                 if running {
-                    if let Err(e) = services.api_client.select_proxy(&group, &proxy).await {
+                    let api_res = match &intent_for_task {
+                        Some(proxy) => services.api_client.select_proxy(&group, proxy).await,
+                        None => services.api_client.clear_fixed_proxy(&group).await,
+                    };
+                    if let Err(e) = api_res {
                         return Ok(SelectOutcome::PutFailed(e));
                     }
                     if auto_close {
                         let _ = services.api_client.close_all_connections().await;
                     }
                 }
+                let patch_val = match intent_for_task {
+                    Some(proxy) => json!(proxy),
+                    None => serde_json::Value::Null,
+                };
                 match super::settings::write_settings_via_queue(
                     &write_tx,
-                    json!({ "selectedGroupProxies": { group_c: proxy_c } }),
+                    json!({ "selectedGroupProxies": { group_c: patch_val } }),
                 )
                 .await
                 {
@@ -722,28 +817,51 @@ impl AppState {
                 if s.session_gen != session_gen {
                     return;
                 }
+                let is_override_group = s
+                    .proxies_ui
+                    .groups
+                    .iter()
+                    .find(|g| g.name == group_cb)
+                    .is_some_and(|g| qzyrium_core::is_manual_override_group(&g.group_type));
                 let next_pending = s
                     .proxy_select_inflight
                     .get_mut(&group_cb)
                     .and_then(|flight| {
                         match &outcome {
-                            SelectOutcome::Ok(_, _) => {
-                                flight.confirmed_now = proxy_cb.clone();
-                                flight.confirmed_setting = Some(json!(proxy_cb));
-                            }
-                            SelectOutcome::PutOkSaveFailed(_) => {
-                                flight.confirmed_now = proxy_cb.clone();
-                            }
+                            SelectOutcome::Ok(_, _) => match &intent_for_cb {
+                                Some(proxy_cb) => {
+                                    flight.confirmed_now = proxy_cb.clone();
+                                    if is_override_group {
+                                        flight.confirmed_fixed = Some(proxy_cb.clone());
+                                    }
+                                    flight.confirmed_setting = Some(json!(proxy_cb));
+                                }
+                                None => {
+                                    flight.confirmed_fixed = None;
+                                    flight.confirmed_setting = None;
+                                }
+                            },
+                            SelectOutcome::PutOkSaveFailed(_) => match &intent_for_cb {
+                                Some(proxy_cb) => {
+                                    flight.confirmed_now = proxy_cb.clone();
+                                    if is_override_group {
+                                        flight.confirmed_fixed = Some(proxy_cb.clone());
+                                    }
+                                }
+                                None => {
+                                    flight.confirmed_fixed = None;
+                                }
+                            },
                             SelectOutcome::PutFailed(_) => {}
                         }
-                        flight.pending_proxy.take()
+                        flight.pending_intent.take()
                     });
 
-                if let Some(next_proxy) = next_pending {
+                if let Some(next_intent) = next_pending {
                     if let SelectOutcome::Ok(seq, updated) = outcome {
                         s.apply_persisted_settings(seq, updated);
                     }
-                    s.dispatch_proxy_select(group_cb, next_proxy, session_gen, cx);
+                    s.dispatch_proxy_select(group_cb, next_intent, session_gen, cx);
                     return;
                 }
 
@@ -751,10 +869,20 @@ impl AppState {
                 match outcome {
                     SelectOutcome::Ok(seq, updated) => {
                         s.apply_persisted_settings(seq, updated);
+                        if (intent_for_cb.is_none() || is_override_group)
+                            && s.core_status == CoreState::Running
+                        {
+                            s.fetch_proxies(cx);
+                        }
                     }
                     SelectOutcome::PutOkSaveFailed(e) => {
                         // Core already switched; keep UI selection intact and warn about persistence.
                         s.push_toast(e.to_string(), ToastKind::Warning, cx);
+                        if (intent_for_cb.is_none() || is_override_group)
+                            && s.core_status == CoreState::Running
+                        {
+                            s.fetch_proxies(cx);
+                        }
                     }
                     SelectOutcome::PutFailed(e) => {
                         if let Some(flight) = flight {
@@ -763,6 +891,7 @@ impl AppState {
                                 .find(|g| g.name == group_cb)
                             {
                                 g.now = flight.confirmed_now;
+                                g.fixed = flight.confirmed_fixed;
                                 s.proxies_version = s.proxies_version.wrapping_add(1);
                             }
                             if let Some(map) = s.settings["selectedGroupProxies"].as_object_mut() {
@@ -980,7 +1109,12 @@ impl AppState {
                     s.proxies_ui.testing_nodes.remove(n);
                 }
                 s.delays_version = s.delays_version.wrapping_add(1);
-                s.recompute_globe_locations(cx);
+                if s.core_status == CoreState::Running {
+                    // Refresh live groups so URLTest/Fallback `now` and `fixed` reflect Mihomo's latest health checks.
+                    s.fetch_proxies(cx);
+                } else {
+                    s.recompute_globe_locations(cx);
+                }
                 cx.notify();
             });
         })

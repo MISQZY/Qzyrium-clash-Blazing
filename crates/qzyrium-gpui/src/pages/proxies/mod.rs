@@ -244,8 +244,34 @@ impl ProxiesPageView {
                 .map(|(idx, _)| idx)
                 .collect();
 
+            // Match Koala Clash: in Global mode, GLOBAL is the active top-level selector and sits first.
+            if mode == VpnMode::Global {
+                if let Some(pos) = visible_group_indices
+                    .iter()
+                    .position(|&idx| s.proxies_ui.groups[idx].name.eq_ignore_ascii_case("GLOBAL"))
+                {
+                    if pos > 0 {
+                        let global_idx = visible_group_indices.remove(pos);
+                        visible_group_indices.insert(0, global_idx);
+                    }
+                }
+            }
+
             if cache_key.active_display_mode == "single" && visible_group_indices.len() > 1 {
-                visible_group_indices.truncate(1);
+                let primary_name =
+                    qzyrium_core::resolve_primary_proxy_group(&s.proxies_ui.groups, mode)
+                        .map(|g| g.name.as_str());
+                if let Some(pos) = primary_name.and_then(|pname| {
+                    visible_group_indices
+                        .iter()
+                        .position(|&idx| s.proxies_ui.groups[idx].name == pname)
+                }) {
+                    let chosen = visible_group_indices[pos];
+                    visible_group_indices.clear();
+                    visible_group_indices.push(chosen);
+                } else {
+                    visible_group_indices.truncate(1);
+                }
             }
 
             let mut group_nodes: Vec<(usize, Vec<String>)> =
@@ -379,6 +405,7 @@ impl ProxiesPageView {
                 name: group.name.clone(),
                 group_type: group.group_type.clone(),
                 now: group.now.clone(),
+                fixed: group.fixed.clone(),
                 icon: group.icon.clone(),
                 expanded: is_expanded,
                 empty: filtered_nodes.is_empty(),

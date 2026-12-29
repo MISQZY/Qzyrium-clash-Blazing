@@ -35,5 +35,7 @@
   "geocheckTab": "GeoCheck",
   "customEndpointsTab": "Endpoints",
   "copyIp": "Copy IP",
-  "ipCopied": "Copied!"
+  "ipCopied": "Copied!",
+  "resetToAuto": "Auto",
+  "resetToAutoTooltip": "Return group to automatic selection"
 }

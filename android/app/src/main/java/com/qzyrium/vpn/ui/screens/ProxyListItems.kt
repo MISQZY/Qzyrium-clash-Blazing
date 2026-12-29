@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -73,6 +75,7 @@ internal data class ProxyNodeCell(
     val delayMs: Int?,
     val iconUrl: String?,
     val selected: Boolean,
+    val fixed: Boolean = false,
 )
 
 @Immutable
@@ -86,6 +89,7 @@ internal sealed interface ProxyListItem {
         val groupName: String,
         val groupType: String,
         val currentNode: String,
+        val isFixed: Boolean = false,
         val iconUrl: String?,
         val visibleCount: Int,
         val expanded: Boolean,
@@ -115,6 +119,7 @@ internal fun ProxyGroupHeaderRow(
     proxyPort: Int?,
     showIconPlaceholder: Boolean,
     onToggleExpand: (String) -> Unit,
+    onClearFixed: (String) -> Unit,
     onTestGroup: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -228,6 +233,22 @@ internal fun ProxyGroupHeaderRow(
                                     .padding(horizontal = 6.dp, vertical = 1.dp),
                             )
                         }
+                        if (item.isFixed) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(TypeBadgeShape)
+                                    .background(c.warning.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = null,
+                                    tint = c.warning,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -259,6 +280,14 @@ internal fun ProxyGroupHeaderRow(
                         )
                     }
                 }
+            }
+
+            if (item.isFixed) {
+                GroupResetAutoButton(
+                    groupName = item.groupName,
+                    isTv = isTv,
+                    onClearFixed = onClearFixed,
+                )
             }
 
             GroupPingButton(
@@ -308,6 +337,60 @@ private fun GroupTestingProgressBar(modifier: Modifier = Modifier) {
                 size = Size(clampedRight - clampedLeft, size.height),
             )
         }
+    }
+}
+
+@Composable
+private fun GroupResetAutoButton(
+    groupName: String,
+    isTv: Boolean,
+    onClearFixed: (String) -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+    val bg = if (focused) c.warning.copy(alpha = 0.24f) else c.warning.copy(alpha = 0.14f)
+    val onClick = remember(groupName, onClearFixed) {
+        { onClearFixed(groupName) }
+    }
+    val shape = CircleShape
+    val baseMod = Modifier.heightIn(min = 34.dp)
+    val interactiveMod = if (isTv) {
+        baseMod
+            .dpadFocusableSurface(
+                focused = focused,
+                shape = shape,
+                backgroundColor = bg,
+                focusedBackgroundColor = bg,
+                focusedBorderColor = c.warning,
+                focusedBorderWidth = 1.8.dp,
+            )
+            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
+    } else {
+        baseMod
+            .clip(shape)
+            .background(bg)
+            .clickable(onClick = onClick)
+    }
+
+    Row(
+        modifier = interactiveMod.padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Refresh,
+            contentDescription = resStr(R.string.proxy_list_items_reset_to_auto_desc),
+            tint = c.warning,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = resStr(R.string.proxy_list_items_reset_to_auto),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = c.warning,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -396,6 +479,7 @@ internal fun ProxyNodeRowItem(
     proxyPort: Int?,
     isTv: Boolean,
     onSelectNode: (group: String, node: String) -> Unit,
+    onClearFixed: (group: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -410,6 +494,7 @@ internal fun ProxyNodeRowItem(
                 proxyPort = proxyPort,
                 isTv = isTv,
                 onSelectNode = onSelectNode,
+                onClearFixed = onClearFixed,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -431,29 +516,34 @@ private fun ProxyNodeTile(
     proxyPort: Int?,
     isTv: Boolean,
     onSelectNode: (group: String, node: String) -> Unit,
+    onClearFixed: (group: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
     var focused by remember { mutableStateOf(false) }
 
+    val highlightAccent = if (cell.fixed) c.warning else c.primary
     val bgColor = when {
-        isTv && focused -> mixColor(c.primary, 0.12f, c.card)
-        cell.selected -> mixColor(c.primary, 0.08f, c.card)
+        isTv && focused -> mixColor(highlightAccent, 0.12f, c.card)
+        cell.fixed || cell.selected -> mixColor(highlightAccent, 0.08f, c.card)
         else -> c.card
     }
     val borderColor = when {
-        isTv && focused -> c.primary
-        cell.selected -> c.primary.copy(alpha = 0.60f)
+        isTv && focused -> highlightAccent
+        cell.fixed || cell.selected -> highlightAccent.copy(alpha = 0.60f)
         else -> cardBorderColor(c)
     }
     val borderWidth = when {
         isTv && focused -> 2.dp
-        cell.selected -> 1.25.dp
+        cell.fixed || cell.selected -> 1.25.dp
         else -> 1.dp
     }
 
     val clickAction = remember(cell.groupName, cell.nodeName, onSelectNode) {
         { onSelectNode(cell.groupName, cell.nodeName) }
+    }
+    val unfixAction = remember(cell.groupName, onClearFixed) {
+        { onClearFixed(cell.groupName) }
     }
     val tileModifier = modifier
         .clip(TileCardShape)
@@ -487,12 +577,33 @@ private fun ProxyNodeTile(
             Text(
                 text = cell.nodeName,
                 fontSize = if (isTv) 16.sp else 15.sp,
-                fontWeight = if (cell.selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (cell.selected) c.primary else c.foreground,
+                fontWeight = if (cell.fixed || cell.selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = when {
+                    cell.fixed -> c.warning
+                    cell.selected -> c.primary
+                    else -> c.foreground
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (cell.fixed && !isTv) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(c.warning.copy(alpha = 0.14f))
+                        .clickable(onClick = unfixAction),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = resStr(R.string.proxy_list_items_reset_to_auto_desc),
+                        tint = c.warning,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(6.dp))
         Row(

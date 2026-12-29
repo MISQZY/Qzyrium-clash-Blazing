@@ -517,6 +517,12 @@ fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
             }
         }
     }
+    if let Some(sel) = val
+        .get_mut("selectedGroupProxies")
+        .and_then(|v| v.as_object_mut())
+    {
+        sel.retain(|_, v| v.as_str().is_some_and(|s| !s.is_empty()));
+    }
 }
 
 pub(crate) fn is_valid_settings_bytes(bytes: &[u8]) -> bool {
@@ -694,6 +700,13 @@ mod tests {
             .unwrap();
         assert_eq!(updated["selectedGroupProxies"]["GroupA"], "Node1");
         assert_eq!(updated["selectedGroupProxies"]["GroupB"], "Node2");
+
+        let cleared = svc
+            .update_value(json!({ "selectedGroupProxies": { "GroupA": null } }))
+            .await
+            .unwrap();
+        assert!(cleared["selectedGroupProxies"].get("GroupA").is_none());
+        assert_eq!(cleared["selectedGroupProxies"]["GroupB"], "Node2");
     }
 
     #[test]

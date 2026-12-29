@@ -237,11 +237,99 @@ pub struct ProxyGroup {
     pub group_type: String,
     #[serde(deserialize_with = "null_to_default")]
     pub now: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
     #[serde(deserialize_with = "null_to_default")]
     pub all: Vec<String>,
     pub icon: Option<String>,
     #[serde(deserialize_with = "null_to_default")]
     pub hidden: bool,
+}
+
+/// Returns `true` for manual `Selector` proxy groups (`Selector` / `select`).
+pub fn is_selector_group(group_type: &str) -> bool {
+    matches!(
+        group_type.trim().to_ascii_lowercase().as_str(),
+        "selector" | "select"
+    )
+}
+
+/// Returns `true` for automatic groups that support Mihomo's manual `fixed` override
+/// (`PUT /proxies/{group}` to pin, `DELETE /proxies/{group}` to return to auto).
+pub fn is_manual_override_group(group_type: &str) -> bool {
+    matches!(
+        group_type.trim().to_ascii_lowercase().as_str(),
+        "fallback" | "urltest" | "url-test"
+    )
+}
+
+/// Returns `true` if the user can manually select a node in this proxy group
+/// (`Selector` switches directly; `Fallback` and `URLTest` set Mihomo's `fixed` override).
+pub fn is_manually_selectable_group(group_type: &str) -> bool {
+    is_selector_group(group_type) || is_manual_override_group(group_type)
+}
+
+/// Stable priority tier for ordering and resolving primary proxy groups:
+/// `Selector` (0) > `Fallback` (1) > `URLTest`/auto/other (2) > `GLOBAL` (3).
+pub fn proxy_group_priority_tier(group: &ProxyGroup) -> u8 {
+    if group.name.eq_ignore_ascii_case("GLOBAL") {
+        return 3;
+    }
+    if is_selector_group(&group.group_type) {
+        0
+    } else if group.group_type.trim().eq_ignore_ascii_case("fallback") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Reorder proxy groups to match the exact `proxy-groups:` declaration order from the active
+/// profile YAML, preserving relative order for any groups not listed (such as synthetic `GLOBAL`).
+pub fn order_proxy_groups_by_profile(groups: &mut [ProxyGroup], profile_order: &[String]) {
+    if profile_order.is_empty() || groups.len() <= 1 {
+        return;
+    }
+    let mut index_by_name: HashMap<&str, usize> = HashMap::with_capacity(profile_order.len());
+    for (idx, name) in profile_order.iter().enumerate() {
+        index_by_name.entry(name.as_str()).or_insert(idx);
+    }
+    groups.sort_by_key(|g| {
+        if g.name.eq_ignore_ascii_case("GLOBAL") {
+            usize::MAX
+        } else {
+            index_by_name
+                .get(g.name.as_str())
+                .copied()
+                .unwrap_or(usize::MAX - 1)
+        }
+    });
+}
+
+/// Resolve the primary proxy group for the current routing mode:
+/// - In `Global` mode, prefers `GLOBAL`.
+/// - Otherwise picks the first visible non-builtin group with the highest priority tier
+///   (`Selector` > `Fallback` > `URLTest`/auto), falling back to the first available group.
+pub fn resolve_primary_proxy_group(groups: &[ProxyGroup], mode: VpnMode) -> Option<&ProxyGroup> {
+    if mode == VpnMode::Global {
+        if let Some(global) = groups
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case("GLOBAL"))
+        {
+            return Some(global);
+        }
+    }
+    groups
+        .iter()
+        .filter(|g| {
+            !g.hidden
+                && !g.name.eq_ignore_ascii_case("GLOBAL")
+                && !g.name.eq_ignore_ascii_case("DIRECT")
+                && !g.name.eq_ignore_ascii_case("REJECT")
+        })
+        .min_by_key(|g| proxy_group_priority_tier(g))
+        .or_else(|| groups.iter().find(|g| !g.hidden))
+        .or_else(|| groups.first())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -46,8 +46,13 @@ impl AppState {
                     self.settings["selectedGroupProxies"].as_object(),
                 ) {
                     for group in self.proxy_select_inflight.keys() {
-                        if let Some(opt_val) = current.get(group) {
-                            incoming.insert(group.clone(), opt_val.clone());
+                        match current.get(group) {
+                            Some(opt_val) => {
+                                incoming.insert(group.clone(), opt_val.clone());
+                            }
+                            None => {
+                                incoming.remove(group);
+                            }
                         }
                     }
                 }

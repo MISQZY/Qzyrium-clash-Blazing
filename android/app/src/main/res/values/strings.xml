@@ -212,6 +212,8 @@
     <string name="proxies_try_adjusting_your_search_or_filter">Try adjusting your search or filter.</string>
     <string name="proxy_list_items_cancel_group_latency_test">Cancel group latency test</string>
     <string name="proxy_list_items_test_group_latency">Test group latency</string>
+    <string name="proxy_list_items_reset_to_auto">Auto</string>
+    <string name="proxy_list_items_reset_to_auto_desc">Return group to automatic selection</string>
     <string name="rules_direct">DIRECT</string>
     <string name="rules_reject">REJECT</string>
     <string name="rules_action">ACTION</string>
