@@ -31,7 +31,7 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 urlencoding = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
-tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
 
 tempfile = "3"
 
