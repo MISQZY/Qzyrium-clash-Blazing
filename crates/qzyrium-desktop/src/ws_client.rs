@@ -96,11 +96,11 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                     Duration::from_secs(5),
                     tokio_tungstenite::connect_async_with_config(
                         &url,
-                        Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-                            max_message_size: Some(1024 * 1024),
-                            max_frame_size: Some(1024 * 1024),
-                            ..Default::default()
-                        }),
+                        Some(
+                            tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+                                .max_message_size(Some(1024 * 1024))
+                                .max_frame_size(Some(1024 * 1024)),
+                        ),
                         false,
                     ),
                 ) => {

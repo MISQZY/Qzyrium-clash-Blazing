@@ -199,6 +199,23 @@ rules:
         .await
         .expect("select REJECT in GLOBAL");
 
+    // Wait for Mihomo's direct-probe HTTP listener to accept connections (it binds asynchronously
+    // after the external-controller port comes up, especially under load on Windows CI).
+    let probe_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", live_probe_port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < probe_deadline,
+            "direct-probe listener on port {live_probe_port} did not accept connections in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     let target_url = format!("http://127.0.0.1:{origin_port}/probe");
 
     // Unauthenticated client -> 407 Proxy Authentication Required

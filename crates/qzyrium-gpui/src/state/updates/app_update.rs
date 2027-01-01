@@ -236,7 +236,7 @@ async fn launch_downloaded_installer(
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
-            let _ = relaunch_silent;
+            let _ = (relaunch_silent, expected_sha256);
             open::that(&path)?;
             Ok(false)
         }
